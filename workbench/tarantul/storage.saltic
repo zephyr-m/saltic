@@ -1,0 +1,132 @@
+-- storage — что tarantul хранит на диске проекта (часть tarantul, вынесена
+-- 24.11.2026 по лимиту кода — своя ответственность): MANIFEST — что нужно
+-- проекту, LOCK — что приехало на самом деле; JSON, ключи английские.
+--
+-- Locked { name, version, source, print, asker } — строка замка
+-- json_of(path, missing) -> значение JSON или missing, если файла нет; BadJson
+-- members(item, key) -> члены объекта по ключу ([] — нет ключа); named(member) -> имя
+-- manifest() -> [[имя, версия]] из MANIFEST; NoManifest
+-- project_name() -> имя проекта из MANIFEST
+-- locks() -> группа Locked из LOCK; locked(entries, name) -> Locked или none
+-- quoted(text) -> строка JSON в кавычках; pinned(place) -> строка каталога в замке
+-- save_lock(entries, place) / save_manifest(wanted, place) — записать LOCK / MANIFEST
+-- MANIFEST, LOCK — имена файлов; PROJECT — ключ имени проекта и «кто попросил»
+
+use io
+use io.file
+use core.str
+use core.group
+use craft.protocols.data.json.value
+use craft.protocols.data.json.reader
+use craft.protocols.mrpc
+use craft.text.utf8
+use workbench.passport
+
+MANIFEST = "tarantul.json"
+LOCK = "tarantul.lock"
+PROJECT = "project"
+
+Locked = Box {
+    name = "",
+    version = "",
+    source = "",
+    print = "",
+    asker = ""
+}
+
+skill json_of(path, missing) {
+    @text = file.read(path) rescue |err| { out missing }
+    @parsed = reader.parse(text)
+    (parsed.ok == no) {
+        io.show("tarantul: {path} — не JSON: {parsed.message} (знак {parsed.index})")
+        out error.BadJson
+    }
+    out parsed.value
+}
+
+skill members(item, key) {
+    @found = value.get(item, key)
+    (found.found == no) { out [] }
+    out found.value.members
+}
+
+skill named(member) {
+    out mrpc.plain(value.string_text(member.name))
+}
+
+skill manifest() {
+    @made = json_of(MANIFEST, none)
+    (made == none) {
+        io.show("tarantul: нет {MANIFEST} в корне проекта — \{\"project\": имя, \"packages\": \{имя: версия\}\}")
+        out error.NoManifest
+    }
+    @found = []
+    drum (members(made, "packages")) { found = group.add(found, [named(beat), mrpc.plain(beat.value)]) }
+    out found
+}
+
+skill project_name() {
+    @made = json_of(MANIFEST, value.object([]))
+    out passport.field(made, PROJECT)
+}
+
+skill locks() {
+    @made = json_of(LOCK, value.object([]))
+    @found = []
+    drum (members(made, "packages")) {
+        @item = beat.value
+        found = group.add(found, Locked { name = named(beat), version = passport.field(item, "version"), source = passport.field(item, "source"), print = passport.field(item, "fingerprint"), asker = passport.field(item, "required_by") })
+    }
+    out found
+}
+
+skill locked(entries, name) {
+    drum (entries) {
+        (beat.name == name) { out beat }
+    }
+    out none
+}
+
+skill quoted(text) {
+    @made = mrpc.quoted_text(text)
+    out utf8.decode(made, 0, group.count(made))
+}
+
+skill pinned(place) {
+    (place.from == "") { out "" }
+    @from = quoted(place.from)
+    @commit = quoted(place.commit)
+    out "  \"catalog\": \{\"from\": {from}, \"commit\": {commit}\},\n"
+}
+
+skill save_lock(entries, place) {
+    @rows = []
+    drum (entries) {
+        @name = quoted(beat.name)
+        @version = quoted(beat.version)
+        @from = quoted(beat.source)
+        @print = quoted(beat.print)
+        @asker = quoted(beat.asker)
+        rows = group.add(rows, "    {name}: \{\"version\": {version}, \"source\": {from}, \"fingerprint\": {print}, \"required_by\": {asker}\}")
+    }
+    @inside = str.join(rows, ",\n")
+    @head = pinned(place)
+    out file.write(LOCK, "\{\n{head}  \"packages\": \{\n{inside}\n  \}\n\}\n")
+}
+
+skill save_manifest(wanted, place) {
+    @rows = []
+    drum (wanted) {
+        @name = quoted(group.get(beat, 0))
+        @version = quoted(group.get(beat, 1))
+        rows = group.add(rows, "    {name}: {version}")
+    }
+    @inside = str.join(rows, ",\n")
+    @title = quoted(project_name())
+    @from = ""
+    ((place.from == "") == no) {
+        @address = quoted(place.from)
+        from = "  \"catalog\": \{\"from\": {address}\},\n"
+    }
+    out file.write(MANIFEST, "\{\n  \"project\": {title},\n{from}  \"packages\": \{\n{inside}\n  \}\n\}\n")
+}

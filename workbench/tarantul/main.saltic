@@ -11,6 +11,8 @@
 -- и LOCK, копия в ~/.cache/tarantul/ — ребёнок tarantul/catalog).
 -- Внутри пакета пути реестра (registry.… и registry/…) переписываются на
 -- tarantul.<имя>; пакеты, которые он зовёт через use, привозятся тоже.
+-- Пакет-проект (24.11.2026) — свой MANIFEST в папке: зависимости — из него (use
+-- tarantul.X без строки — UndeclaredPackage), свои файлы — от своего корня.
 -- Отпечаток — CRC32 (formats/apk/zip) привезённых файлов по порядку имён:
 -- пакет той же версии изменился (в каталоге или руками в tarantul/) — ошибка
 -- с причиной, а не тихая подмена. get держится замка, update берёт версии
@@ -20,15 +22,12 @@
 -- Package { name, path, root, base, inside, version } — пакет каталога;
 --     inside = yes — вход в своей папке (<папка>/<имя>/<имя>), иначе вход и
 --     паспорт рядом с папкой (библиотека)
--- Locked { name, version, source, print, asker } — строка замка
 -- program(command) — get, update, list или check
 -- Внутри: shelf() -> Catalog из MANIFEST и LOCK; source(path) — путь в каталоге;
---     listed / find — пакеты каталога; manifest / project_name — MANIFEST;
---     locks / locked — замок; install(package, packages, asker, old) ->
---     Locked; fingerprint(folder) -> «crc32 XXXXXXXX»; closure(names,
---     packages) -> [[имя, кто попросил]]; save_lock / save_manifest — JSON,
---     pinned(place) — строка каталога в замке;
---     rewritten — пути реестра на tarantul; copy — файл, тексты переписанными
+--     listed / find — пакеты каталога; install(package, packages, asker, old) ->
+--     storage.Locked; fingerprint(folder) -> «crc32 XXXXXXXX»; closure(names,
+--     packages) -> [[имя, кто попросил]]; MANIFEST и LOCK на диске — ребёнок storage;
+--     rewritten / copy — пути на tarantul; declared / locals — пакет-проект
 
 use io
 use io.file
@@ -45,16 +44,17 @@ use craft.protocols.mrpc
 use craft.text.utf8
 use workbench.passport
 use workbench.tarantul.catalog
+use workbench.tarantul.storage
 
-MANIFEST = "tarantul.json"
-LOCK = "tarantul.lock"
+MANIFEST = storage.MANIFEST
+LOCK = storage.LOCK
 HOME = "tarantul"
 CATALOGS = ["registry/adapters/adapters.txt", "registry/libraries/libraries.txt"]
 IGNORE = ".gitignore"
 IGNORED = "/tarantul/"
 TEXTS = [".saltic", ".jtml", ".txt", ".md", ".json"]
 HEX = "0123456789abcdef"
-PROJECT = "project"
+PROJECT = storage.PROJECT
 
 Package = Box {
     name = "",
@@ -63,14 +63,6 @@ Package = Box {
     base = "",
     inside = no,
     version = ""
-}
-
-Locked = Box {
-    name = "",
-    version = "",
-    source = "",
-    print = "",
-    asker = ""
 }
 
 skill words(line) {
@@ -92,7 +84,7 @@ skill parent(path) {
 
 skill shelf() {
     @made = catalog.Catalog {}
-    made.settle(json_of(MANIFEST, value.object([])), json_of(LOCK, value.object([])))
+    made.settle(storage.json_of(MANIFEST, value.object([])), storage.json_of(LOCK, value.object([])))
     out made
 }
 
@@ -154,105 +146,11 @@ skill find(packages, name) {
     out error.UnknownPackage
 }
 
-skill json_of(path, missing) {
-    @text = file.read(path) rescue |err| { out missing }
-    @parsed = reader.parse(text)
-    (parsed.ok == no) {
-        io.show("tarantul: {path} — не JSON: {parsed.message} (знак {parsed.index})")
-        out error.BadJson
-    }
-    out parsed.value
-}
-
-skill members(item, key) {
-    @found = value.get(item, key)
-    (found.found == no) { out [] }
-    out found.value.members
-}
-
-skill named(member) {
-    out mrpc.plain(value.string_text(member.name))
-}
-
-skill manifest() {
-    @made = json_of(MANIFEST, none)
-    (made == none) {
-        io.show("tarantul: нет {MANIFEST} в корне проекта — \{\"project\": имя, \"packages\": \{имя: версия\}\}")
-        out error.NoManifest
-    }
-    @found = []
-    drum (members(made, "packages")) { found = group.add(found, [named(beat), mrpc.plain(beat.value)]) }
-    out found
-}
-
-skill project_name() {
-    @made = json_of(MANIFEST, value.object([]))
-    out passport.field(made, PROJECT)
-}
-
-skill locks() {
-    @made = json_of(LOCK, value.object([]))
-    @found = []
-    drum (members(made, "packages")) {
-        @item = beat.value
-        found = group.add(found, Locked { name = named(beat), version = passport.field(item, "version"), source = passport.field(item, "source"), print = passport.field(item, "fingerprint"), asker = passport.field(item, "required_by") })
-    }
-    out found
-}
-
-skill locked(entries, name) {
-    drum (entries) {
-        (beat.name == name) { out beat }
-    }
-    out none
-}
-
-skill quoted(text) {
-    @made = mrpc.quoted_text(text)
-    out utf8.decode(made, 0, group.count(made))
-}
-
-skill pinned(place) {
-    (place.from == "") { out "" }
-    @from = quoted(place.from)
-    @commit = quoted(place.commit)
-    out "  \"catalog\": \{\"from\": {from}, \"commit\": {commit}\},\n"
-}
-
-skill save_lock(entries, place) {
-    @rows = []
-    drum (entries) {
-        @name = quoted(beat.name)
-        @version = quoted(beat.version)
-        @from = quoted(beat.source)
-        @print = quoted(beat.print)
-        @asker = quoted(beat.asker)
-        rows = group.add(rows, "    {name}: \{\"version\": {version}, \"source\": {from}, \"fingerprint\": {print}, \"required_by\": {asker}\}")
-    }
-    @inside = str.join(rows, ",\n")
-    @head = pinned(place)
-    out file.write(LOCK, "\{\n{head}  \"packages\": \{\n{inside}\n  \}\n\}\n")
-}
-
-skill save_manifest(wanted, place) {
-    @rows = []
-    drum (wanted) {
-        @name = quoted(group.get(beat, 0))
-        @version = quoted(group.get(beat, 1))
-        rows = group.add(rows, "    {name}: {version}")
-    }
-    @inside = str.join(rows, ",\n")
-    @title = quoted(project_name())
-    @from = ""
-    ((place.from == "") == no) {
-        @address = quoted(place.from)
-        from = "  \"catalog\": \{\"from\": {address}\},\n"
-    }
-    out file.write(MANIFEST, "\{\n  \"project\": {title},\n{from}  \"packages\": \{\n{inside}\n  \}\n\}\n")
-}
-
-skill rewritten(text, packages) {
+skill rewritten(text, packages, local) {
     @made = text
+    drum (local) {
+        made = replaced(made, group.get(beat, 0), group.get(beat, 1))
+    }
     drum (packages) {
         @to_dot = "{HOME}.{beat.name}"
         @to_slash = "{HOME}/{beat.name}"
@@ -350,6 +248,10 @@ skill texts(package) {
 }
 
 skill needed(package, packages) {
+    @own = storage.json_of(source("{package.root}/{MANIFEST}"), none)
+    (own) |own| {
+        out declared(package, own, packages)
+    }
     @code = texts(package)
     @found = []
     drum (packages) {
@@ -359,6 +261,54 @@ skill needed(package, packages) {
         }
     }
     out found
+}
+
+skill declared(package, own, packages) {
+    @found = []
+    drum (storage.members(own, "packages")) {
+        @name = storage.named(beat)
+        @version = mrpc.plain(beat.value)
+        @wanted = find(packages, name)
+        ((wanted.version == version) == no) {
+            io.show("tarantul: «{package.name}» просит «{name}» {version}, в каталоге {wanted.version} — поднимите версию в его {MANIFEST}")
+            out error.VersionMismatch
+        }
+        found = group.add(found, name)
+    }
+    @parts = str.split(texts(package), "use {HOME}.")
+    drum (group.count(parts) - 1) {
+        @after = group.get(parts, beat + 1)
+        @name = group.get(str.split(after, "."), 0)
+        (group.contains(found, name) == no) {
+            io.show("tarantul: «{package.name}» зовёт «{name}» (use {HOME}.{name}…), а в его {MANIFEST} такого пакета нет")
+            out error.UndeclaredPackage
+        }
+    }
+    out found
+}
+
+skill locals(package) {
+    @own = storage.json_of(source("{package.root}/{MANIFEST}"), none)
+    (own == none) {
+        out []
+    }
+    @pairs = []
+    drum (file.list(source(package.root))) {
+        @entry = beat
+        @module = ""
+        (str.ends_with(entry, ".saltic") == yes) {
+            module = str.slice(entry, 0, str.bytes(entry) - 7)
+        }
+        ((str.contains(entry, ".") == no) ○ ((entry == HOME) == no)) {
+            module = entry
+        }
+        ((module == "") == no) {
+            @target = "{HOME}.{package.name}.{module}"
+            pairs = group.add(pairs, ["\nuse {module}\n", "\nuse {target}\n"])
+            pairs = group.add(pairs, ["\nuse {module}.", "\nuse {target}."])
+        }
+    }
+    out pairs
 }
 
 skill closure(names, packages) {
@@ -383,7 +333,7 @@ skill closure(names, packages) {
     out queue
 }
 
-skill copy(from, to, packages) {
+skill copy(from, to, packages, local) {
     @folder = parent(to)
     must(process.run(["mkdir", "-p", folder], "", []), "папка {folder}")
     drum (TEXTS) {
@@ -392,7 +342,7 @@ skill copy(from, to, packages) {
                 io.show("tarantul: не прочитан {from} ({err})")
                 out error.TarantulFailed
             }
-            out file.write(to, rewritten(text, packages))
+            out file.write(to, rewritten(text, packages, local))
         }
     }
     @data = file.read_bytes(from) rescue |err| {
@@ -407,10 +357,11 @@ skill install(package, packages, asker, old) {
     @fresh = "{HOME}/.{package.name}.new"
     must(process.run(["rm", "-rf", fresh], "", []), "убрать {fresh}")
     @from = source(package.root)
-    drum (files(from)) { copy(beat, str.concat(fresh, str.slice(beat, str.bytes(from), str.bytes(beat))), packages) }
+    @local = locals(package)
+    drum (files(from)) { copy(beat, str.concat(fresh, str.slice(beat, str.bytes(from), str.bytes(beat))), packages, local) }
     drum (outside(package)) {
         @target = group.get(beat, 1)
-        copy(group.get(beat, 0), "{fresh}/{target}", packages)
+        copy(group.get(beat, 0), "{fresh}/{target}", packages, local)
     }
     @print = fingerprint(fresh)
     (old) |old| {
@@ -424,7 +375,7 @@ skill install(package, packages, asker, old) {
     }
     must(process.run(["rm", "-rf", place], "", []), "убрать старый {place}")
     must(process.run(["mv", fresh, place], "", []), "положить {place}")
-    out Locked { name = package.name, version = package.version, source = package.root, print = print, asker = asker }
+    out storage.Locked { name = package.name, version = package.version, source = package.root, print = print, asker = asker }
 }
 
 skill ignored() {
@@ -444,8 +395,8 @@ skill fetch(fresh) {
     @place = shelf()
     place.bring(fresh)
     @packages = listed()
-    @wanted = manifest()
-    @previous = locks()
+    @wanted = storage.manifest()
+    @previous = storage.locks()
     (fresh == yes) { previous = [] }
     @names = []
     @kept = []
@@ -454,7 +405,7 @@ skill fetch(fresh) {
         @version = group.get(beat, 1)
         @package = find(packages, name)
         (fresh == yes) { version = package.version }
-        @old = locked(previous, name)
+        @old = storage.locked(previous, name)
         (old) |old| {
             ((old.version == version) == no) {
                 io.show("tarantul: «{name}» — в {MANIFEST} версия {version}, в замке {old.version}; `just tarantul update` возьмёт версии каталога")
@@ -476,11 +427,11 @@ skill fetch(fresh) {
         @package = find(packages, name)
         @number = beat + 1
         io.show("tarantul: {number}/{total} {name} {package.version} ← {package.root}")
-        made = group.add(made, install(package, packages, group.get(group.get(queue, beat), 1), locked(previous, name)))
+        made = group.add(made, install(package, packages, group.get(group.get(queue, beat), 1), storage.locked(previous, name)))
     }
-    save_lock(made, place)
+    storage.save_lock(made, place)
     (fresh == yes) {
-        save_manifest(kept, place)
+        storage.save_manifest(kept, place)
         io.show("tarantul: {MANIFEST} — версии каталога")
     }
     ignored()
@@ -488,7 +439,7 @@ skill fetch(fresh) {
 }
 
 skill list() {
-    @entries = locks()
+    @entries = storage.locks()
     @count = group.count(entries)
     io.show("tarantul: в замке {LOCK} — {count}")
     drum (entries) {
@@ -501,7 +452,7 @@ skill list() {
 }
 
 skill check() {
-    @entries = locks()
+    @entries = storage.locks()
     @problems = 0
     @place = shelf()
     ((place.from == "") == no) {
@@ -515,10 +466,10 @@ skill check() {
             { io.show("  каталог {place.from} — коммит {have}") }
         }
     }
-    drum (manifest()) {
+    drum (storage.manifest()) {
         @name = group.get(beat, 0)
         @version = group.get(beat, 1)
-        @old = locked(entries, name)
+        @old = storage.locked(entries, name)
         (old == none) {
             io.show("  {name}: нет в замке — just tarantul")
             problems = problems + 1
