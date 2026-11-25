@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tesseract</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+/* Tesseract — скелет машины: N измерений, в каждый момент три стоят в пространстве, остальные — срезом.
+   Пакетов нет — только каркас (этажи из docs/Этажи_экосистемы_от_подвала_до_среды.md).
+   Язык вида — docs/design/LANGUAGE.md: графит ступенями, высота — светом, цвет только по смыслу. */
+:root {
+  --ground: #07090d; --menu: #0c1018; --panel: #111723; --pop: #182030; --well: #090c12; --raise: #18202c;
+  --line: #222a37; --edge: #33405a; --ink: #eef1f6; --quiet: #8b94a4; --gutter: #5d6675;
+  --accent: #4ccdff; --mustard: #e4b740;
+  --mono: "JetBrains Mono", ui-monospace, monospace; --word: "Onest", system-ui, sans-serif;
+  --spring: cubic-bezier(.34, 1.56, .64, 1);
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 500 14px var(--word); overflow: hidden; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; cursor: grab; }
+canvas.drag { cursor: grabbing; }
+.side { position: fixed; left: 16px; top: 16px; width: 300px; max-height: calc(100% - 120px); overflow: auto; box-sizing: border-box;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+h1 { margin: 0; font: 700 26px var(--word); }
+.sub { margin: 4px 0 0; color: var(--quiet); font: 400 11px var(--mono); }
+h2 { display: flex; align-items: center; gap: 8px; margin: 22px 0 10px; color: var(--quiet);
+  font: 600 12px var(--word); text-transform: uppercase; letter-spacing: .14em; }
+h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.axis { display: grid; grid-template-columns: 22px 1fr; gap: 6px; align-items: start; margin-bottom: 8px; }
+.axis > b { font: 700 13px var(--mono); color: var(--gutter); padding-top: 5px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { border: 1px solid var(--line); background: var(--raise); color: var(--quiet); border-radius: 7px; padding: 4px 8px;
+  font: 500 12px var(--word); cursor: pointer; transition: border-color .2s, color .2s; }
+.chip:hover { border-color: var(--edge); color: var(--ink); }
+.chip[aria-pressed="true"] { border-color: rgba(76, 205, 255, .45); background: rgba(76, 205, 255, .08); color: var(--ink); }
+.chip:disabled { opacity: .4; cursor: default; }
+.slice { margin-bottom: 10px; }
+.slice > span { display: block; margin-bottom: 5px; color: var(--ink); font: 600 13px var(--word); }
+.slice > span small { color: var(--gutter); font: 400 11px var(--mono); margin-left: 6px; }
+.rule { margin: 0; padding: 9px 10px; border-radius: 10px; background: var(--well); color: var(--quiet); font: 400 12px/1.5 var(--word); }
+.rule b { color: var(--ink); font-weight: 600; }
+.card { position: fixed; right: 16px; top: 16px; width: 270px; box-sizing: border-box; background: var(--pop); border: 1px solid var(--line);
+  border-radius: 18px; padding: 14px 16px; box-shadow: 0 30px 80px rgba(0, 0, 0, .6); opacity: 0; transform: scale(.96);
+  transition: opacity .2s, transform .35s var(--spring); pointer-events: none; }
+.card.on { opacity: 1; transform: scale(1); }
+.card .row { display: grid; grid-template-columns: 86px 1fr; gap: 2px 8px; margin-top: 8px; }
+.card .row i { font: 400 11px var(--mono); color: var(--gutter); text-transform: uppercase; letter-spacing: .12em; font-style: normal; padding-top: 2px; }
+.card .row b { font: 600 13px var(--word); }
+.card .row small { grid-column: 2; color: var(--quiet); font: 400 12px var(--word); }
+.hint { position: fixed; right: 16px; bottom: 96px; color: var(--gutter); font: 400 11px var(--mono); text-align: right; }
+</style>
+</head>
+<body>
+<canvas id="space"></canvas>
+<aside class="side">
+  <h1>Tesseract</h1>
+  <p class="sub">скелет машины · N измерений → проекция в 3D · слои пирога, клетки-кубики · пакетов пока нет</p>
+  <h2>Оси пространства</h2>
+  <div id="axes"></div>
+  <h2>Вне пространства — срез</h2>
+  <div id="slices"></div>
+  <h2>Закон</h2>
+  <p class="rule">Каждый этаж — только из нижних: нити идут <b>вниз</b>. Железные типы — <b>только в подвале</b> (П0–П3). Число этажей не задано — его просит машина. Платформа — не измерение: она по ту сторону драйвера, скелет стоит на ней.</p>
+</aside>
+<div class="card" id="card"></div>
+<div class="hint">тянуть — повернуть · зажать колесо — сдвинуть · колесо — ближе / дальше</div>
+<script src="WHEEL-DATA.js"></script>
+<script>
+const DIMS = [
+  { key: "floor", name: "Этаж", values: [
+    ["П0", "голая машина: регистры, порты, память, адреса", "машина"], ["П1", "прошивка и шины: UEFI, PCI, прерывания", "прошивка"],
+    ["П2", "драйвер конкретной железки", "драйвер"], ["П3", "класс устройства: сеть, экран, указатель, диск", "устройства"],
+    ["1", "атомы языка: число, байты, текст, группа", "атомы"], ["2", "простые приёмы: hex, хеши, bignum", "приёмы"],
+    ["3", "молекулы: karatsuba, hmac, x25519", "молекулы"], ["4", "примитивы протоколов и форматов: rsa, tcp, png", "примитивы"],
+    ["5", "составные протоколы: tls, http, json, раскладка текста", "протоколы"], ["6", "движки: страницы, JS, база, 3D, нейросети", "движки"],
+    ["7", "решения под ключ: «показать страницу», «чат»", "под ключ"], ["8", "программы: браузер, мессенджер, IDE", "программы"],
+    ["9", "среда: рабочий стол, окно между ноутбуками", "среда"]] },
+  { key: "sector", name: "Сектор", values: HUMAN.map(([name, axes]) => [name, "оси: " + axes.join(", ")]) },
+  { key: "time", name: "Время", values: [
+    ["такт", "наносекунды: команда, метроном"], ["прерывание", "микросекунды: железо ждёт ответа"],
+    ["кадр", "миллисекунды: экран, звук, физика"], ["запрос", "секунды: сеть, человек нажал"],
+    ["сессия", "часы: программа открыта"], ["хранение", "годы: файлы, память"]] },
+  { key: "history", name: "История", values: [], note: "появится с пакетами" }
+];
+const BASEMENT = 4;
+const LETTERS = ["X", "Y", "Z"];
+const state = { axes: [1, 0, 2], cut: {}, yaw: -0.3, pitch: 0.3, dist: 5.2, fade: 0, panX: 0, panY: 0 };
+const canvas = document.getElementById("space");
+const pen = canvas.getContext("2d");
+const card = document.getElementById("card");
+
+// Точки — все сочетания значений всех измерений со значениями; место даёт тройка осей.
+const live = DIMS.map((d, k) => k).filter(k => DIMS[k].values.length > 0);
+const points = [];
+(function grow(at, chosen) {
+  if (at == live.length) { points.push({ v: chosen.slice(), p: [0, 0, 0], t: [0, 0, 0] }); return; }
+  DIMS[live[at]].values.forEach((_, i) => { chosen[live[at]] = i; grow(at + 1, chosen); });
+})(0, []);
+
+function spread(dim, i) {
+  const n = DIMS[dim].values.length;
+  return n == 1 ? 0 : i / (n - 1) * 2 - 1;
+}
+const STRETCH = [1.7, 1.35, 0.8];
+function place(v) { return state.axes.map((dim, a) => spread(dim, v[dim]) * STRETCH[a]); }
+function aim() { points.forEach(pt => { pt.t = place(pt.v); }); state.fade = 0; }
+points.forEach(pt => { pt.p = place(pt.v); pt.t = pt.p.slice(); });
+
+function shown(pt) {
+  return Object.entries(state.cut).every(([dim, i]) => pt.v[dim] == i);
+}
+
+// Панель: три оси и срезы остальных.
+function panel() {
+  document.getElementById("axes").innerHTML = state.axes.map((dim, a) =>
+    `<div class="axis"><b>${LETTERS[a]}</b><div class="chips">` + DIMS.map((d, k) =>
+      `<button class="chip" data-axis="${a}" data-dim="${k}" aria-pressed="${k == dim}"${d.values.length == 0 ? " disabled" : ""}>${d.name}</button>`
+    ).join("") + `</div></div>`).join("");
+  document.getElementById("slices").innerHTML = DIMS.map((d, k) => k).filter(k => state.axes.indexOf(k) < 0).map(k => {
+    const d = DIMS[k];
+    if (d.values.length == 0) return `<div class="slice"><span>${d.name}<small>${d.note}</small></span></div>`;
+    const cut = state.cut[k];
+    return `<div class="slice"><span>${d.name}<small>${cut == null ? "все" : d.values[cut][0]}</small></span><div class="chips">` +
+      `<button class="chip" data-cut="${k}" data-value="" aria-pressed="${cut == null}">все</button>` +
+      d.values.map(([name], i) => `<button class="chip" data-cut="${k}" data-value="${i}" aria-pressed="${cut == i}">${name}</button>`).join("") +
+      `</div></div>`;
+  }).join("");
+}
+document.querySelector(".side").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.axis != null) {
+    const a = +b.dataset.axis, dim = +b.dataset.dim, was = state.axes.indexOf(dim);
+    if (was >= 0) state.axes[was] = state.axes[a];
+    state.axes[a] = dim;
+    delete state.cut[dim];
+    aim();
+  }
+  if (b.dataset.cut != null) {
+    if (b.dataset.value == "") delete state.cut[b.dataset.cut];
+    else state.cut[b.dataset.cut] = +b.dataset.value;
+  }
+  panel();
+});
+
+// Камера: поворот, наклон, перспектива.
+let W = 0, H = 0, ratio = 1;
+function fit() { ratio = devicePixelRatio || 1; W = innerWidth; H = innerHeight;
+  canvas.width = W * ratio; canvas.height = H * ratio; pen.setTransform(ratio, 0, 0, ratio, 0, 0); }
+addEventListener("resize", fit); fit();
+function project([x, y, z]) {
+  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw), cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+  const x1 = x * cy - z * sy, z1 = x * sy + z * cy;
+  const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+  const f = Math.min(W, H) * 0.95 / (state.dist + z2);
+  return [W * 0.6 + state.panX + x1 * f, H * 0.47 + state.panY - y2 * f, z2, f];
+}
+let drag = null;
+canvas.addEventListener("pointerdown", e => { e.preventDefault(); drag = [e.clientX, e.clientY, e.button == 1]; canvas.classList.add("drag"); canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("auxclick", e => e.preventDefault());
+canvas.addEventListener("pointerup", () => { drag = null; canvas.classList.remove("drag"); });
+canvas.addEventListener("pointermove", e => {
+  if (drag) {
+    const dx = e.clientX - drag[0], dy = e.clientY - drag[1];
+    if (drag[2]) { state.panX += dx; state.panY += dy; }
+    if (drag[2] == false) {
+      state.yaw += dx * 0.008;
+      state.pitch = Math.max(-1.4, Math.min(1.4, state.pitch - dy * 0.008));
+    }
+    drag = [e.clientX, e.clientY, drag[2]];
+  }
+  hover = [e.clientX, e.clientY];
+});
+canvas.addEventListener("pointerleave", () => { hover = null; });
+canvas.addEventListener("wheel", e => { e.preventDefault(); state.dist = Math.max(2.4, Math.min(9, state.dist * (1 + e.deltaY * 0.001))); }, { passive: false });
+let hover = null;
+
+// Шаг сетки по оси и полуразмер клетки-кубика: клетки не касаются друг друга.
+function step(a) { const n = DIMS[state.axes[a]].values.length; return n == 1 ? 1 : 2 * STRETCH[a] / (n - 1); }
+const CELL = 0.3;
+// Слои пирога — значения той оси, что стоит по Y: толстая плита с кубиками внутри.
+// Чем выше слой, тем он светлее (высота — светом); подвал — горчичный край.
+function slabs() {
+  const dim = state.axes[1], n = DIMS[dim].values.length;
+  const xs = STRETCH[0] + step(0) * 0.5, zs = STRETCH[2] + step(2) * 0.5, half = step(1) * 0.42;
+  return DIMS[dim].values.map(([value, about, short], i) => {
+    const name = short ? `${value} · ${short}` : value;
+    const y = spread(dim, i) * STRETCH[1];
+    const box = cube(0, y, 0, xs, half, zs);
+    const depth = box.reduce((s, c) => s + c[2], 0) / 8;
+    return { name, about, i, n, box, depth, cellar: (DIMS[dim].key == "floor") && (i < BASEMENT) };
+  });
+}
+// Восемь углов коробки: сначала нижняя грань (0–3), потом верхняя (4–7).
+function cube(x, y, z, hx, hy, hz) {
+  return [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1], [-1, 1, -1], [1, 1, -1], [1, 1, 1], [-1, 1, 1]]
+    .map(([a, b, c]) => project([x + a * hx, y + b * hy, z + c * hz]));
+}
+const EDGES = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+function outline(box) { pen.beginPath(); EDGES.forEach(([a, b]) => { pen.moveTo(box[a][0], box[a][1]); pen.lineTo(box[b][0], box[b][1]); }); }
+function face(box, idx) { pen.beginPath(); idx.forEach((k, j) => j ? pen.lineTo(box[k][0], box[k][1]) : pen.moveTo(box[k][0], box[k][1])); pen.closePath(); }
+function tone(i, n, cellar) {
+  const light = 14 + i / Math.max(1, n - 1) * 30;
+  if (cellar) return `hsla(42, 30%, ${10 + i * 3}%, `;
+  return `hsla(218, 22%, ${light}%, `;
+}
+function frame() {
+  state.fade = Math.min(1, state.fade + 0.04);
+  points.forEach(pt => { for (let a = 0; a < 3; a++) pt.p[a] += (pt.t[a] - pt.p[a]) * 0.12; });
+  pen.clearRect(0, 0, W, H);
+  const layer = slabs().sort((a, b) => b.depth - a.depth);
+  layer.forEach(sl => {
+    pen.fillStyle = tone(sl.i, sl.n, sl.cellar) + (0.10 * state.fade) + ")";
+    face(sl.box, [4, 5, 6, 7]); pen.fill();
+    face(sl.box, [0, 1, 2, 3]); pen.fill();
+    outline(sl.box);
+    pen.strokeStyle = sl.cellar ? `rgba(228, 183, 64, ${0.4 * state.fade})` : `rgba(51, 64, 90, ${0.95 * state.fade})`;
+    pen.lineWidth = 1; pen.stroke();
+  });
+  // Клетки скелета — пустые кубики, куда сядут пакеты. Дальние рисуются первыми.
+  const hx = step(0) * CELL, hy = step(1) * CELL, hz = step(2) * CELL;
+  const seen = new Map();
+  points.forEach(pt => {
+    if (!shown(pt)) return;
+    const key = pt.t.map(v => v.toFixed(3)).join(":");
+    if (seen.has(key)) return;
+    const box = cube(pt.p[0], pt.p[1], pt.p[2], hx, hy, hz);
+    const [cx, cy, cz] = project(pt.p);
+    seen.set(key, { pt, box, cx, cy, cz });
+  });
+  const cells = [...seen.values()].sort((a, b) => b.cz - a.cz);
+  let near = null, best = 14;
+  cells.forEach(c => {
+    const near_eye = Math.max(0.05, Math.min(0.3, 0.75 / (state.dist + c.cz)));
+    face(c.box, [4, 5, 6, 7]); pen.fillStyle = `rgba(139, 148, 164, ${near_eye * 0.25})`; pen.fill();
+    outline(c.box); pen.strokeStyle = `rgba(139, 148, 164, ${near_eye})`; pen.lineWidth = 1; pen.stroke();
+    if (hover) { const d = Math.hypot(hover[0] - c.cx, hover[1] - c.cy); if (d < best) { best = d; near = c; } }
+  });
+  if (near) {
+    outline(near.box); pen.strokeStyle = "#4ccdff"; pen.lineWidth = 1.6; pen.stroke();
+    face(near.box, [4, 5, 6, 7]); pen.fillStyle = "rgba(76, 205, 255, .12)"; pen.fill();
+  }
+  // Подписи: имя слоя — у левого переднего ребра, X и Z — под нижним слоем.
+  pen.textBaseline = "middle";
+  layer.slice().sort((a, b) => a.i - b.i).forEach(sl => {
+    const low = [0, 1, 2, 3].reduce((m, k) => (sl.box[k][0] < sl.box[m][0]) ? k : m, 0);
+    const [x0, y0, , f] = sl.box[low], [, y1] = sl.box[low + 4];
+    pen.font = `600 ${sized(15, f)}px ` + getComputedStyle(document.body).getPropertyValue("--mono");
+    pen.fillStyle = sl.cellar ? `rgba(228, 183, 64, ${state.fade})` : `rgba(238, 241, 246, ${0.55 + 0.45 * sl.i / Math.max(1, sl.n - 1)})`;
+    pen.textAlign = "right"; pen.fillText(sl.name, x0 - 10, (y0 + y1) / 2);
+  });
+  const floorY = -(STRETCH[1] + step(1) * 0.6);
+  // Подписи X и Z — у того нижнего ребра, что ближе к глазу: дальнее уходит за пирог.
+  const zEdge = STRETCH[2] + step(2) * 0.6, xEdge = STRETCH[0] + step(0) * 0.6;
+  const zNear = (project([0, floorY, zEdge])[2] < project([0, floorY, -zEdge])[2]) ? zEdge : -zEdge;
+  const xNear = (project([xEdge, floorY, 0])[2] < project([-xEdge, floorY, 0])[2]) ? xEdge : -xEdge;
+  labelsTaken = [];
+  edge(0, [0, floorY, zNear]);
+  edge(2, [xNear, floorY, 0]);
+  { const [x, y, , f] = project([-STRETCH[0] - step(0) * 0.5, STRETCH[1] + step(1) * 1.1, -STRETCH[2] - step(2) * 0.5]); axisName(1, x, y, f); }
+  if (DIMS[state.axes[1]].key == "floor") cellarMark();
+  show(near && [near.pt]);
+  requestAnimationFrame(frame);
+}
+// Подписи растут вместе с приближением: размер по масштабу точки, не мельче base.
+function sized(base, f) { return Math.round(Math.max(base, Math.min(base * 3, base * f / 160))); }
+let labelsTaken = [];
+function edge(a, base) {
+  const dim = state.axes[a];
+  pen.fillStyle = "rgba(196, 202, 214, .95)"; pen.textAlign = "center";
+  const taken = labelsTaken;
+  DIMS[dim].values.forEach(([name], i) => {
+    const at = base.slice(); at[a] = spread(dim, i) * STRETCH[a];
+    const [x, y, , f] = project(at);
+    const size = sized(13, f);
+    pen.font = `500 ${size}px ` + getComputedStyle(document.body).getPropertyValue("--mono");
+    const half = pen.measureText(name).width / 2 + 4;
+    const box = [x - half, y - 2, x + half, y + size + 2];
+    const clash = taken.some(o => (box[0] < o[2]) && (o[0] < box[2]) && (box[1] < o[3]) && (o[1] < box[3]));
+    if (clash) return;
+    taken.push(box);
+    pen.fillStyle = "rgba(7, 9, 13, .82)";
+    pen.beginPath(); pen.roundRect(box[0] - 2, y - 1, box[2] - box[0] + 4, size + 4, 7); pen.fill();
+    pen.fillStyle = "rgba(196, 202, 214, .95)";
+    pen.fillText(name, x, y + size * 0.5 + 1);
+  });
+  const from = base.slice(); from[a] = -STRETCH[a];
+  const to = base.slice(); to[a] = STRETCH[a];
+  const [x1, y1, , f] = project(from), [x2, y2] = project(to);
+  const [cx, cy] = project([0, -STRETCH[1], 0]);
+  let nx = -(y2 - y1), ny = x2 - x1;
+  const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+  if (((mx - cx) * nx + (my - cy) * ny) < 0) { nx = -nx; ny = -ny; }
+  const away = sized(13, f) * 2.6;
+  axisName(a, mx + nx * away, my + ny * away, f);
+}
+function axisName(a, x, y, f) {
+  pen.font = `600 ${sized(15, f)}px ` + getComputedStyle(document.body).getPropertyValue("--word");
+  pen.fillStyle = "#4ccdff"; pen.textAlign = "center";
+  pen.fillText(LETTERS[a] + " · " + DIMS[state.axes[a]].name.toUpperCase(), x, y);
+}
+function cellarMark() {
+  const dim = state.axes[1];
+  const y = (spread(dim, BASEMENT - 1) + spread(dim, BASEMENT)) / 2 * STRETCH[1];
+  const xs = STRETCH[0] + step(0) * 0.5, zs = STRETCH[2] + step(2) * 0.5;
+  const corners = [[-xs, y, -zs], [xs, y, -zs], [xs, y, zs], [-xs, y, zs]].map(project);
+  const [x0, y0, , f] = corners.reduce((m, c) => (c[0] > m[0]) ? c : m);
+  pen.font = `600 ${sized(13, f)}px ` + getComputedStyle(document.body).getPropertyValue("--mono");
+  const lines = ["▲ смыслы", "▼ подвал: железные типы"];
+  const wide = Math.max(...lines.map(t => pen.measureText(t).width));
+  const left = Math.min(x0 + 14, W - wide - 16);
+  pen.fillStyle = "rgba(228, 183, 64, .85)"; pen.textAlign = "left";
+  pen.fillText(lines[0], left, y0 - 10);
+  pen.fillText(lines[1], left, y0 + 10);
+}
+let shownKey = "";
+function show(near) {
+  if (!near) { card.classList.remove("on"); shownKey = ""; return; }
+  const pt = near[0], key = pt.v.join(",") + state.axes.join(",");
+  if (key == shownKey) return;
+  shownKey = key;
+  const rows = state.axes.map(dim => DIMS[dim].values[pt.v[dim]] ? [DIMS[dim].name, ...DIMS[dim].values[pt.v[dim]]] : null).filter(Boolean);
+  DIMS.forEach((d, k) => {
+    if (state.axes.indexOf(k) >= 0) return;
+    if (d.values.length == 0) return;
+    const cut = state.cut[k];
+    rows.push([d.name, cut == null ? "все" : d.values[cut][0], cut == null ? "срез не выбран" : d.values[cut][1]]);
+  });
+  card.innerHTML = `<b style="font:700 15px var(--word)">Пустая клетка</b><small style="display:block;color:var(--quiet);font:400 12px var(--word);margin-top:2px">кубик, сюда сядут пакеты</small>` +
+    rows.map(([dim, name, about]) => `<div class="row"><i>${dim}</i><b>${name}</b><small>${about}</small></div>`).join("");
+  card.classList.add("on");
+}
+panel();
+requestAnimationFrame(frame);
+</script>
+<script src="PAGES.js"></script>
+</body>
+</html>
