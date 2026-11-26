@@ -1,0 +1,245 @@
+-- shelf — полки комнаты состояния: место на полке и возврат полок разом.
+-- Полка — страница хранилища с пометкой STORE_KIND_ROOM: [пометка, страниц,
+-- следующая полка, запись комнаты, оборот]; значение крупнее полки — прогон
+-- страниц с тем же заголовком, в той же цепочке. Запись комнаты — слова
+-- HEAD (цепочка полок), BUMP и LIMIT (место в первой полке), USED (занято с
+-- открытия), HELD (список удержанных объектов хранилища: [объект, следующая]),
+-- THRESHOLD (порог сжатия), DYING и HELD_DYING (умирающее: прежние полки и
+-- прежнее удержанное), THINGS (сколько полей-вещей у хозяина), TURN (оборот:
+-- полка чужого оборота — не текущая). Комната, в которую пишут, — слово bss
+-- rt_room_now. Команды — методами billet.executor (договор backend).
+--
+-- record_word(words, index) -> смещение слова записи комнаты
+-- emit_room_cell(billet) — rt_room_cell(VALUE байт, кратно 8) -> место на полке;
+--     rt_room_hold(SCRATCH2 объект хранилища) — счётчик рёбер +1 и запись в HELD;
+--     оба берегут ARG2…ARG7, очередь переноса [ARG3, ARG4) страницей не накрывают
+-- emit_room_drop(billet) — rt_room_drop(VALUE запись): у удержанного в умирающем
+--     счётчик −1 (ноль — в карантин), полки умирающего — назад в карту; не
+--     хватило места карантину — ошибка, остаток ждёт следующего вызова;
+--     rt_room_end(VALUE запись) — то же и для текущих полок (смерть хозяина)
+-- retire(billet, record) — текущие полки и удержанное записи → в умирающее
+
+use compiler.contract.abi
+use compiler.gorn.memory.model
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.memory.walk
+
+SHELF_PAGES = 4
+SHELF_NEXT = 8
+SHELF_ROOM = 16
+SHELF_TURN = 24
+HEAD = 0
+BUMP = 1
+LIMIT = 2
+USED = 3
+HELD = 4
+THRESHOLD = 5
+DYING = 6
+HELD_DYING = 7
+THINGS = 8
+TURN = 9
+RECORD_WORDS = 10
+
+Shelf = Box {
+    endings = tails.Tails {},
+    walks = walk.Walk {}
+
+    skill record_word(words, index) {
+        out words.payload + words.bytes * index
+    }
+
+    skill shelf_header(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        billet = executor.load_address(billet, backend.SCRATCH4, walk.ROOM_NOW_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH4, backend.SCRATCH4, 0)
+        billet = executor.load_immediate(billet, backend.SCRATCH0, model.STORE_KIND_ROOM)
+        billet = executor.store32(billet, backend.SCRATCH0, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
+        billet = executor.store(billet, backend.SCRATCH4, backend.VALUE, SHELF_ROOM)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, TURN))
+        out executor.store(billet, backend.SCRATCH0, backend.VALUE, SHELF_TURN)
+    }
+
+    skill emit_room_cell(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        billet = executor.label(billet, "rt_room_cell")
+        billet = executor.add_immediate(billet, backend.SCRATCH0, backend.ARG4, w * 2)
+        billet = executor.branch_less_unsigned(billet, backend.STORE_BOTTOM, backend.SCRATCH0, ".L_room_cell_full")
+        billet = executor.load_address(billet, backend.SCRATCH1, walk.STORE_FLOOR_LABEL, 0)
+        billet = executor.store(billet, backend.SCRATCH0, backend.SCRATCH1, 0)
+        billet = executor.load_address(billet, backend.SCRATCH4, walk.ROOM_NOW_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH4, backend.SCRATCH4, 0)
+        billet = executor.load_immediate(billet, backend.SCRATCH0, model.STORE_PAGE_BYTES - model.STORE_PAGE_HEADER_BYTES)
+        billet = executor.branch_less_unsigned(billet, backend.SCRATCH0, backend.VALUE, ".L_room_cell_large")
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH4, record_word(words, BUMP))
+        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH4, record_word(words, LIMIT))
+        billet = executor.add(billet, backend.SCRATCH3, backend.SCRATCH1, backend.VALUE)
+        billet = executor.branch_less_unsigned(billet, backend.SCRATCH2, backend.SCRATCH3, ".L_room_cell_shelf")
+        billet = executor.label(billet, ".L_room_cell_take")
+        billet = executor.store(billet, backend.SCRATCH3, backend.SCRATCH4, record_word(words, BUMP))
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, USED))
+        billet = executor.add(billet, backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
+        billet = executor.store(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, USED))
+        billet = executor.move(billet, backend.VALUE, backend.SCRATCH1)
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_room_cell_shelf")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * 2)
+        billet = executor.store(billet, backend.ARG7, backend.STACK, w)
+        billet = executor.load_immediate(billet, backend.VALUE, 1)
+        billet = executor.call(billet, "rt_store_pages")
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.load(billet, backend.SCRATCH3, backend.STACK, w * 2)
+        billet = executor.load(billet, backend.ARG7, backend.STACK, w)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+        billet = executor.branch_nonzero(billet, backend.ERROR, ".L_room_cell_refused")
+        billet = executor.load_immediate(billet, backend.SCRATCH0, 1)
+        billet = executor.store32(billet, backend.SCRATCH0, backend.VALUE, SHELF_PAGES)
+        billet = shelf_header(billet)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, HEAD))
+        billet = executor.store(billet, backend.SCRATCH0, backend.VALUE, SHELF_NEXT)
+        billet = executor.store(billet, backend.VALUE, backend.SCRATCH4, record_word(words, HEAD))
+        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.VALUE, model.STORE_PAGE_HEADER_BYTES)
+        billet = executor.add_immediate(billet, backend.SCRATCH2, backend.VALUE, model.STORE_PAGE_BYTES)
+        billet = executor.store(billet, backend.SCRATCH2, backend.SCRATCH4, record_word(words, LIMIT))
+        billet = executor.move(billet, backend.VALUE, backend.SCRATCH3)
+        billet = executor.add(billet, backend.SCRATCH3, backend.SCRATCH1, backend.VALUE)
+        billet = executor.jump(billet, ".L_room_cell_take")
+        billet = executor.label(billet, ".L_room_cell_large")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * 2)
+        billet = executor.store(billet, backend.ARG7, backend.STACK, w)
+        billet = executor.add_immediate(billet, backend.VALUE, backend.VALUE, model.STORE_PAGE_HEADER_BYTES + model.STORE_PAGE_BYTES - 1)
+        billet = executor.shift_right_unsigned(billet, backend.VALUE, backend.VALUE, walk.SHELF_SHIFT)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, 0)
+        billet = executor.call(billet, "rt_store_pages")
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.load(billet, backend.SCRATCH3, backend.STACK, w * 2)
+        billet = executor.load(billet, backend.ARG7, backend.STACK, w)
+        billet = executor.load(billet, backend.SCRATCH2, backend.STACK, 0)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+        billet = executor.branch_nonzero(billet, backend.ERROR, ".L_room_cell_refused")
+        billet = executor.store32(billet, backend.SCRATCH2, backend.VALUE, SHELF_PAGES)
+        billet = shelf_header(billet)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, HEAD))
+        billet = executor.branch_zero(billet, backend.SCRATCH0, ".L_room_cell_first")
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, SHELF_NEXT)
+        billet = executor.store(billet, backend.SCRATCH1, backend.VALUE, SHELF_NEXT)
+        billet = executor.store(billet, backend.VALUE, backend.SCRATCH0, SHELF_NEXT)
+        billet = executor.jump(billet, ".L_room_cell_linked")
+        billet = executor.label(billet, ".L_room_cell_first")
+        billet = executor.store_zero(billet, backend.VALUE, SHELF_NEXT)
+        billet = executor.store(billet, backend.VALUE, backend.SCRATCH4, record_word(words, HEAD))
+        billet = executor.label(billet, ".L_room_cell_linked")
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, USED))
+        billet = executor.add(billet, backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH3)
+        billet = executor.store(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, USED))
+        billet = executor.add_immediate(billet, backend.VALUE, backend.VALUE, model.STORE_PAGE_HEADER_BYTES)
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_room_cell_refused")
+        billet = executor.ret(billet)
+        billet = endings.error_stub(billet, ".L_room_cell_full", abi.ERROR_MEMORY_EXHAUSTED)
+
+        billet = executor.label(billet, "rt_room_hold")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.store(billet, backend.SCRATCH2, backend.STACK, w * 2)
+        billet = executor.load_immediate(billet, backend.VALUE, w * 2)
+        billet = executor.call(billet, "rt_room_cell")
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.load(billet, backend.SCRATCH2, backend.STACK, w * 2)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+        billet = executor.branch_nonzero(billet, backend.ERROR, ".L_room_hold_refused")
+        billet = executor.store(billet, backend.SCRATCH2, backend.VALUE, 0)
+        billet = executor.load_address(billet, backend.SCRATCH4, walk.ROOM_NOW_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH4, backend.SCRATCH4, 0)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, HELD))
+        billet = executor.store(billet, backend.SCRATCH0, backend.VALUE, w)
+        billet = executor.store(billet, backend.VALUE, backend.SCRATCH4, record_word(words, HELD))
+        billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.add_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, model.STORE_RC_UNIT)
+        billet = executor.store(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_room_hold_refused")
+        out executor.ret(billet)
+    }
+
+    skill emit_room_drop(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        billet = executor.label(billet, "rt_room_drop")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * 2)
+        billet = executor.label(billet, ".L_room_drop_held")
+        billet = executor.load(billet, backend.SCRATCH4, backend.STACK, w * 2)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, HELD_DYING))
+        billet = executor.branch_zero(billet, backend.SCRATCH0, ".L_room_drop_pages")
+        billet = executor.load_immediate(billet, backend.VALUE, 1)
+        billet = executor.call(billet, "rt_quarantine_ensure")
+        billet = executor.jump_if_nonzero(billet, backend.ERROR, ".L_room_drop_return")
+        billet = executor.load(billet, backend.SCRATCH4, backend.STACK, w * 2)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH4, record_word(words, HELD_DYING))
+        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH0, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, w)
+        billet = executor.store(billet, backend.SCRATCH1, backend.SCRATCH4, record_word(words, HELD_DYING))
+        billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.add_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, -model.STORE_RC_UNIT)
+        billet = executor.store(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH3, model.STORE_RC_SHIFT)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_room_drop_held")
+        billet = executor.move(billet, backend.VALUE, backend.SCRATCH2)
+        billet = executor.call(billet, "rt_quarantine_add")
+        billet = executor.jump(billet, ".L_room_drop_held")
+        billet = executor.label(billet, ".L_room_drop_pages")
+        billet = executor.load(billet, backend.ARG5, backend.SCRATCH4, record_word(words, DYING))
+        billet = executor.store_zero(billet, backend.SCRATCH4, record_word(words, DYING))
+        billet = executor.label(billet, ".L_room_drop_page")
+        billet = executor.branch_zero(billet, backend.ARG5, ".L_room_drop_ok")
+        billet = executor.load(billet, backend.ARG6, backend.ARG5, SHELF_NEXT)
+        billet = executor.load32(billet, backend.ERROR, backend.ARG5, SHELF_PAGES)
+        billet = executor.move(billet, backend.VALUE, backend.ARG5)
+        billet = executor.call(billet, "rt_store_release_pages")
+        billet = executor.move(billet, backend.ARG5, backend.ARG6)
+        billet = executor.jump(billet, ".L_room_drop_page")
+        billet = executor.label(billet, ".L_room_drop_ok")
+        billet = executor.load_immediate(billet, backend.ERROR, abi.CALL_NO_ERROR)
+        billet = executor.label(billet, ".L_room_drop_return")
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+        billet = executor.ret(billet)
+
+        billet = executor.label(billet, "rt_room_end")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * 2)
+        billet = executor.call(billet, "rt_room_drop")
+        billet = executor.jump_if_nonzero(billet, backend.ERROR, ".L_room_end_return")
+        billet = executor.load(billet, backend.VALUE, backend.STACK, w * 2)
+        billet = retire(billet, backend.VALUE)
+        billet = executor.call(billet, "rt_room_drop")
+        billet = executor.label(billet, ".L_room_end_return")
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+        out executor.ret(billet)
+    }
+
+    skill retire(billet, record) {
+        @executor = billet.executor
+        @words = billet.words
+        billet = executor.load(billet, backend.SCRATCH0, record, record_word(words, HEAD))
+        billet = executor.store(billet, backend.SCRATCH0, record, record_word(words, DYING))
+        billet = executor.load(billet, backend.SCRATCH0, record, record_word(words, HELD))
+        billet = executor.store(billet, backend.SCRATCH0, record, record_word(words, HELD_DYING))
+        drum (HELD + 1) {
+            billet = executor.store_zero(billet, record, record_word(words, beat))
+        }
+        out billet
+    }
+}

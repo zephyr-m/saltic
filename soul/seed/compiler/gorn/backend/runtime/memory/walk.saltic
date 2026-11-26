@@ -12,7 +12,11 @@
 --     когда адрес не в регионе [heap_start, STORE_BOTTOM) / не в хранилище
 --     [STORE_BOTTOM, rt_store_top): константы программы бывают и выше кучи
 --     (Android грузит библиотеку высоко) — без верхней границы рантайм писал
---     им в заголовок (SCRATCH1 занят под границу)
+--     им в заголовок (SCRATCH1 занят под границу). Хранилище здесь — только
+--     ячейки и прогоны со счётом рёбер: адрес на полке комнаты (страница с
+--     пометкой STORE_KIND_ROOM) — тоже на skip, у вещей комнаты счёта нет
+-- emit_shelf_pointer(billet, skip) — SCRATCH2 = адрес не ниже STORE_BOTTOM: на skip,
+--     если это не полка комнаты (портит только SCRATCH1)
 -- emit_object_size(billet, size, object) — байты объекта с заголовком, кратно 8
 -- emit_visit(billet, visitor, base, offset) — слово по адресу через посетителя
 -- emit_object_walk(billet, visitor, prefix) — слова-указатели объекта в ERROR:
@@ -24,9 +28,11 @@
 -- reserve_word(billet, label) — слово bss с меткой
 
 use compiler.contract.abi
+use compiler.gorn.memory.model
 use compiler.gorn.backend
 use compiler.gorn.machine.wide
 
+SHELF_SHIFT = 12
 POINTER_TAG_COUNT = abi.TAG_BOX - abi.TAG_STRING + 1
 KIND_LIMIT = abi.OBJECT_KIND_TREE + 1
 
@@ -62,7 +68,8 @@ REACH_OVER_LABEL = "rt_reach_over"
 REACH_END_LABEL = "rt_reach_end"
 REACH_DELTA_LABEL = "rt_reach_delta"
 REACH_LIMIT_LABEL = "rt_reach_limit"
-BSS_WORDS = [DELTA_LABEL, ABORT_LABEL, STACK_BASE_LABEL, STORE_FLOOR_LABEL, STORE_TOP_LABEL, STORE_BITMAP_LABEL, WALK_STRIDE_LABEL, QUARANTINE_PAGE_LABEL, QUARANTINE_COUNT_LABEL, SWEEP_FROM_LABEL, SWEEP_VALUE_LABEL, SWEEP_BUDGET_LABEL, SWEEP_LEFT_LABEL, SWEEP_PAGE_LABEL, SWEEP_PREV_LABEL, SWEEP_INDEX_LABEL, SWEEP_ENTRY_LABEL, SWEEP_BUSY_LABEL, SWEEP_BATCH_LABEL, CYCLE_BOX_LABEL, MOVE_ERROR_LABEL, MOVE_BYTES_LABEL, MOVE_FLAG_LABEL, REACH_BOX_LABEL, REACH_FOUND_LABEL, REACH_OVER_LABEL, REACH_END_LABEL, REACH_DELTA_LABEL, REACH_LIMIT_LABEL]
+ROOM_NOW_LABEL = "rt_room_now"
+BSS_WORDS = [DELTA_LABEL, ABORT_LABEL, STACK_BASE_LABEL, STORE_FLOOR_LABEL, STORE_TOP_LABEL, STORE_BITMAP_LABEL, WALK_STRIDE_LABEL, QUARANTINE_PAGE_LABEL, QUARANTINE_COUNT_LABEL, SWEEP_FROM_LABEL, SWEEP_VALUE_LABEL, SWEEP_BUDGET_LABEL, SWEEP_LEFT_LABEL, SWEEP_PAGE_LABEL, SWEEP_PREV_LABEL, SWEEP_INDEX_LABEL, SWEEP_ENTRY_LABEL, SWEEP_BUSY_LABEL, SWEEP_BATCH_LABEL, CYCLE_BOX_LABEL, MOVE_ERROR_LABEL, MOVE_BYTES_LABEL, MOVE_FLAG_LABEL, REACH_BOX_LABEL, REACH_FOUND_LABEL, REACH_OVER_LABEL, REACH_END_LABEL, REACH_DELTA_LABEL, REACH_LIMIT_LABEL, ROOM_NOW_LABEL]
 
 Walk = Box {
     skill emit_pointer_address(billet, skip) {
@@ -89,7 +96,24 @@ Walk = Box {
         billet = executor.branch_less_unsigned(billet, backend.SCRATCH2, backend.STORE_BOTTOM, skip)
         billet = executor.load_address(billet, backend.SCRATCH1, STORE_TOP_LABEL, 0)
         billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH1, 0)
-        out executor.branch_greater_equal_unsigned(billet, backend.SCRATCH2, backend.SCRATCH1, skip)
+        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH2, backend.SCRATCH1, skip)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH2, SHELF_SHIFT)
+        billet = executor.shift_left(billet, backend.SCRATCH1, backend.SCRATCH1, SHELF_SHIFT)
+        billet = executor.load32(billet, backend.SCRATCH1, backend.SCRATCH1, abi.OBJECT_HEADER_KIND_OFFSET)
+        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, -model.STORE_KIND_ROOM)
+        out executor.branch_zero(billet, backend.SCRATCH1, skip)
+    }
+
+    skill emit_shelf_pointer(billet, skip) {
+        @executor = billet.executor
+        billet = executor.load_address(billet, backend.SCRATCH1, STORE_TOP_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH1, 0)
+        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH2, backend.SCRATCH1, skip)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH2, SHELF_SHIFT)
+        billet = executor.shift_left(billet, backend.SCRATCH1, backend.SCRATCH1, SHELF_SHIFT)
+        billet = executor.load32(billet, backend.SCRATCH1, backend.SCRATCH1, abi.OBJECT_HEADER_KIND_OFFSET)
+        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, -model.STORE_KIND_ROOM)
+        out executor.branch_nonzero(billet, backend.SCRATCH1, skip)
     }
 
     skill emit_object_size(billet, size, object) {

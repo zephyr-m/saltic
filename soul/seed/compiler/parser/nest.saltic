@@ -4,11 +4,15 @@
 -- Agent.State, сколько бы ни было уровней; у хозяина остаются поля и навыки.
 -- Дальше чекер и компилятор видят обычные Box и enum.
 -- Машина (Talk = machine { … }) разворачивается в хозяине: состояния — enum
--- Хозяин.Talk; вещи комнат и входы — поля хозяина; тело события состояния —
--- скрытый навык «событие@СОСТОЯНИЕ»; на каждое имя события — навык хозяина,
--- который по полю состояния зовёт скрытый, на переходе гасит вещи старой
--- комнаты (none), пишет новое состояние, рождает вещи новой комнаты и кладёт
--- out события во вход; не из того состояния — ошибка ForbiddenStep. Сам узел
+-- Хозяин.Talk; вещи комнат и входы — первые поля хозяина, сразу за скрытым
+-- полем room@ (запись комнаты: рантайм по месту поля узнаёт вещь и кладёт её
+-- значение на полки комнаты); тело события состояния — скрытый навык
+-- «событие@СОСТОЯНИЕ»; на каждое имя события — навык хозяина, который по полю
+-- состояния зовёт скрытый, на переходе открывает новую комнату (room open),
+-- гасит вещи старой, пишет новое состояние, рождает вещи новой, кладёт out
+-- события во вход и отдаёт полки старой разом (room close); событие без
+-- перехода сжимает комнату по порогу (room settle), его out уходит в хранилище
+-- (room keep); не из того состояния — ошибка ForbiddenStep. Сам узел
 -- machine остаётся у хозяина для правил чекера (rules.machine). END — встроенное
 -- состояние каждой машины: не объявляется, событий и вещей нет, машина закончилась.
 --
@@ -17,13 +21,16 @@
 --     именем «prefix.Имя»
 --     state_field(plain, machine_name) -> имя поля состояния или ""
 --     unfold(machine, full, field) -> члены хозяина: поля и навыки машины
---     dispatcher / branch / enter_room / leave_room / knows — части разворота
+--     dispatcher / branch / enter_room / leave_room / knows / room_fields — части разворота
 
 use core.str
 use core.group
 use compiler.nodes
 
 CARRY = "carry@"
+TURN = "turn@"
+KEPT = "kept@"
+ROOM = "room@"
 END = "END"
 
 Nest = Box {
@@ -92,7 +99,24 @@ Nest = Box {
         out result
     }
 
+    skill room_fields(plain) {
+        @count = 0
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            (str.bytes(group.get(state, 2)) > 0) {
+                count = count + 1
+            }
+            drum (group.count(state) - 3) {
+                (node_ops.tag(group.get(state, beat + 3)) == "field") {
+                    count = count + 1
+                }
+            }
+        }
+        out count
+    }
+
     skill branch(plain, state, item, enum_path, field) {
+        @rooms = room_fields(plain)
         @state_name = group.get(state, 1)
         @event_name = node_ops.part(item, 1)
         @goal = node_ops.part(item, 3)
@@ -102,8 +126,14 @@ Nest = Box {
         }
         @steps = ["block"]
         pick {
-            (str.bytes(goal) == 0) {
+            ((str.bytes(goal) == 0) ○ (rooms == 0)) {
                 steps = group.add(steps, ["out", call])
+            }
+            (str.bytes(goal) == 0) {
+                steps = group.add(steps, ["var", CARRY, call])
+                steps = group.add(steps, ["var", KEPT, ["room", "keep", ["path", CARRY]]])
+                steps = group.add(steps, ["var", TURN, ["room", "settle"]])
+                steps = group.add(steps, ["out", ["path", KEPT]])
             }
             (knows(plain, goal) == no) {
                 steps = group.add(steps, ["out", ["none"]])
@@ -114,9 +144,15 @@ Nest = Box {
                     carried = call
                 }
                 steps = group.add(steps, ["var", CARRY, carried])
+                (rooms > 0) {
+                    steps = group.add(steps, ["var", TURN, ["room", "open", rooms]])
+                }
                 steps = leave_room(steps, state)
                 steps = group.add(steps, ["assign", field, group.add(enum_path, goal)])
                 steps = enter_room(steps, plain, goal)
+                (rooms > 0) {
+                    steps = group.add(steps, ["var", "close@", ["room", "close"]])
+                }
                 steps = group.add(steps, ["out", ["none"]])
             }
         }
@@ -210,7 +246,8 @@ Nest = Box {
             items = group.add(items, node_ops.with_part(item, 1, full))
             out items
         }
-        @own = ["box", full]
+        @own = []
+        @room = []
         @inner = []
         drum (group.count(plain) - 2) {
             @member = group.get(plain, beat + 2)
@@ -227,7 +264,14 @@ Nest = Box {
                     own = group.add(own, member)
                     (str.bytes(field) > 0) {
                         drum (unfold(member, full, field)) {
-                            own = group.add(own, beat)
+                            pick {
+                                (node_ops.tag(beat) == "field") {
+                                    room = group.add(room, beat)
+                                }
+                                {
+                                    own = group.add(own, beat)
+                                }
+                            }
                         }
                         inner = group.add(inner, states_enum(member))
                     }
@@ -237,7 +281,12 @@ Nest = Box {
                 }
             }
         }
-        items = group.add(items, node_ops.rebuild(item, own))
+        @whole = ["box", full]
+        (group.count(room) > 0) {
+            whole = group.add(whole, ["field", ROOM, ["dead"]])
+        }
+        whole = group.concat(group.concat(whole, room), own)
+        items = group.add(items, node_ops.rebuild(item, whole))
         drum (inner) {
             lift(beat, full)
         }

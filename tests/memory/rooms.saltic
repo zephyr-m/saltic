@@ -2,13 +2,19 @@
 -- умирают на переходе. Случаи: комната умирает (оборот — вход в WAIT, CHUNKS
 -- кусков в вещь комнаты, выход без записи хозяину), много переходов (вход и
 -- сразу выход), вещь переживает переход (ответ записан в поле хозяина), шаг не
--- из того состояния (ForbiddenStep). Замер — как у forever: прогрев WARM
+-- из того состояния (ForbiddenStep), большие комнаты (BIG кусков по строке на
+-- оборот — много полок и сжатий, потом переход), сжатие в себя (одна долгая
+-- комната, вещи переписываются — память ходит пилой не выше CEILING), Box в
+-- комнате (живёт в хранилище, комната держит; тождество и поля целы), крупная
+-- вещь (строка больше полки переживает сжатие), хозяин умер с комнатой (новый
+-- хозяин на оборот, комната остаётся открытой — полки возвращает смерть хозяина). Замер — как у forever: прогрев WARM
 -- оборотов, снимок, TURNS оборотов, второй снимок; рост между снимками — то,
 -- что комната оставила после смерти, норма — 0 байт и 0 страниц хранилища.
 --
--- Chat { history, state } — хозяин; машина Talk: IDLE, WAIT |question| с вещью parts
+-- Chat { history, state } — хозяин; машина Talk: IDLE, WAIT |question| с вещами
+-- parts, last, items, blob; Item { name } — Box для вещи items
 -- turn(chat, kind) -> chat — один оборот случая; measure(kind, turns) -> [байт, страниц]
--- survived() / refused() -> текст — случаи без замера
+-- survived() / refused() / boxed() / heavy() -> текст — случаи без замера
 -- CASES — случаи; program(chosen) — один случай, "" — все, "список" — имена
 
 use core.str
@@ -20,7 +26,14 @@ WARM = 2000
 TURNS = 50000
 MANY = 1000000
 CHUNKS = 50
-CASES = ["комната умирает", "много переходов", "вещь переживает переход", "шаг не из того состояния"]
+BIG = 3000
+CEILING = 65536
+RING = 8
+CASES = ["комната умирает", "много переходов", "вещь переживает переход", "шаг не из того состояния", "большие комнаты", "сжатие в себя", "Box в комнате", "крупная вещь", "хозяин умер с комнатой"]
+
+Item = Box {
+    name = ""
+}
 
 Chat = Box {
     history = [],
@@ -34,7 +47,43 @@ Chat = Box {
         }
         WAIT |question| {
             parts = [],
+            last = "",
+            items = [],
+            blob = "",
             mute => IDLE
+
+            skill note(piece) {
+                last = piece
+                parts = group.add(parts, piece)
+                (group.count(parts) > RING) {
+                    parts = []
+                }
+                out group.count(parts)
+            }
+            skill hold(name) {
+                @item = Item {
+                    name = name
+                }
+                items = group.add(items, item)
+                item.name = "{name}!"
+                out group.count(items)
+            }
+            skill held(index) {
+                @item = group.get(items, index)
+                out item.name
+            }
+            skill grow(times) {
+                @text = ""
+                drum (times) {
+                    text = "{text}0123456789"
+                }
+                blob = text
+                out str.bytes(blob)
+            }
+            skill weigh() {
+                @size = str.bytes(blob)
+                out "{size} {last}"
+            }
 
             skill chunk(piece) {
                 parts = group.add(parts, piece)
@@ -49,7 +98,26 @@ Chat = Box {
 }
 
 skill turn(chat, kind) {
+    (kind == "сжатие в себя") {
+        chat.note("{kind}!")
+        out chat
+    }
+    (kind == "хозяин умер с комнатой") {
+        @lost = Chat {}
+        lost.ask("вопрос")
+        drum (CHUNKS) {
+            lost.chunk("кусок {beat}")
+        }
+        lost.hold("вещь")
+        out chat
+    }
     chat.ask("вопрос")
+    (kind == "большие комнаты") {
+        drum (BIG) {
+            chat.chunk("кусок {beat} из {kind}")
+        }
+        chat.hold("вещь")
+    }
     (kind == "комната умирает") {
         drum (CHUNKS) {
             chat.chunk("кусок")
@@ -64,6 +132,9 @@ skill measure(kind, turns) {
     @used = 0
     @escaped = 0
     @n = 0
+    (kind == "сжатие в себя") {
+        chat.ask("вопрос")
+    }
     always {
         n = n + 1
         chat = turn(chat, kind)
@@ -89,6 +160,32 @@ skill survived() {
     out "{count} {first}"
 }
 
+skill boxed() {
+    @chat = Chat {}
+    chat.ask("вопрос")
+    chat.hold("первый")
+    chat.hold("второй")
+    drum (BIG) {
+        chat.note("шум {beat}")
+    }
+    @first = chat.held(0)
+    @second = chat.held(1)
+    chat.mute()
+    out "{first} {second}"
+}
+
+skill heavy() {
+    @chat = Chat {}
+    chat.ask("вопрос")
+    @size = chat.grow(1000)
+    drum (BIG) {
+        chat.note("шум {beat}")
+    }
+    @after = chat.weigh()
+    chat.mute()
+    out "{size} {after}"
+}
+
 skill refused() {
     @chat = Chat {}
     @early = chat.chunk("рано") rescue |err| { "{err}" }
@@ -104,14 +201,26 @@ skill run(suite, name) {
     (name == "шаг не из того состояния") {
         out testing.test_equal(suite, name, refused(), "ForbiddenStep ForbiddenStep")
     }
+    (name == "Box в комнате") {
+        out testing.test_equal(suite, name, boxed(), "первый! второй!")
+    }
+    (name == "крупная вещь") {
+        @last = BIG - 1
+        out testing.test_equal(suite, name, heavy(), "10000 10000 шум {last}")
+    }
     @turns = TURNS
     (name == "много переходов") { turns = MANY }
+    (name == "большие комнаты") { turns = 300 }
+    (name == "сжатие в себя") { turns = MANY }
     @result = measure(name, turns) rescue |err| { [-1, -1] }
     @bytes = group.get(result, 0)
     @pages = group.get(result, 1)
     meter.metric("комнаты, {name}: рост кучи за {turns} оборотов, байт", bytes)
     meter.metric("комнаты, {name}: рост хранилища, байт", pages)
     suite = testing.test_equal(suite, "{name}: рост кучи, байт", bytes, 0)
+    (name == "сжатие в себя") {
+        out testing.test_equal(suite, "{name}: хранилище не выше потолка", (pages < CEILING) ○ (pages > -CEILING), yes)
+    }
     out testing.test_equal(suite, "{name}: рост хранилища, байт", pages, 0)
 }
 
