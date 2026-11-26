@@ -1,15 +1,19 @@
 -- agent — агент канона: тратит энергию на сигналы, двигается, говорит своё
--- состояние и пишет отчёт. Объект виден разом: его состояния State — вложенный
--- enum для его конечного автомата, его точка Point — вложенный Box (снаружи —
--- Agent.State.READY, Agent.Point { … }).
+-- состояние и пишет отчёт. Объект виден разом: его конечный автомат State —
+-- машина внутри хозяина (состояния — вложенный enum Agent.State), его голос
+-- Voice — вложенный enum, его точка Point — вложенный Box (снаружи —
+-- Agent.State.READY, Agent.Voice.LOUD, Agent.Point { … }).
 --
--- Agent — Box { name, kind, state, energy, place }:
---     State — enum READY, ACTIVE, EMPTY
+-- Agent — Box { name, kind, state, voice, energy, place }:
+--     State — machine: READY —hear→ ACTIVE —tire→ EMPTY —rest→ READY;
+--         hear(heard) есть в каждом состоянии, поле state меняет только событие
+--     Voice — enum LOUD, QUIET: говорит ли агент своё состояние
 --     Point — Box { x, y }: moved(step) -> новый Point из старого
 --     spend(cost) -> число; NotEnoughEnergy
---     react(heard) -> новый Agent — pick
+--     take(heard) — потратить энергию и сдвинуться
+--     react(heard) -> yes — услышать сигнал; кончилась энергия — tire; pick
 --     show_state() — (state) { .X => … }: все варианты, ветка — инструкция или { … }
---     run(signals) -> Agent — drum по группе, rescue со значением
+--     run(signals) — drum по группе, rescue со значением
 --     report(input_path, output_path) — io.file, строка "{…}", текст #…#
 --     idle() -> Signal — свой тихий сигнал (agent знает signal, signal —
 --         agent: use по кругу)
@@ -28,13 +32,35 @@ Agent = Box {
     name = "agent",
     kind = kinds.Kind.AGENT,
     state = State.READY,
+    voice = Voice.LOUD,
     energy = MaxEnergy,
     place = Point {}
 
-    State = enum {
-        READY,
-        ACTIVE,
-        EMPTY
+    State = machine {
+        READY {
+            skill hear(heard) => ACTIVE {
+                take(heard)
+            }
+        }
+        ACTIVE {
+            tire => EMPTY
+
+            skill hear(heard) {
+                take(heard)
+            }
+        }
+        EMPTY {
+            rest => READY
+
+            skill hear(heard) {
+                take(heard)
+            }
+        }
+    }
+
+    Voice = enum {
+        LOUD,
+        QUIET
     }
 
     Point = Box {
@@ -57,52 +83,53 @@ Agent = Box {
         out energy - cost
     }
 
+    skill take(heard) {
+        energy = spend(heard.cost)
+        place = place.moved(heard.step)
+        out none
+    }
+
     skill react(heard) {
-        @left = spend(heard.cost)
-        @now = State.READY
+        hear(heard)
+        @spent = no
 
         pick {
-            (left < 1) { now = State.EMPTY }
-            { now = State.ACTIVE }
+            (energy < 1) { spent = yes }
+            { spent = no }
         }
 
-        out Agent {
-            name = name,
-            kind = kind,
-            state = now,
-            energy = left,
-            place = place.moved(heard.step)
+        ((spent == yes) ○ (state == State.ACTIVE)) {
+            tire()
         }
+
+        out yes
     }
 
     skill show_state() {
+        (voice == Voice.QUIET) {
+            out none
+        }
+
         (state) {
             .READY => io.show("state: ready"),
             .ACTIVE => io.show("state: active"),
-            .EMPTY => io.show("state: empty")
+            .EMPTY => io.show("state: empty"),
+            .END => io.show("state: end")
         }
 
         out none
     }
 
     skill run(signals) {
-        @current = Agent {
-            name = name,
-            kind = kind,
-            state = state,
-            energy = energy,
-            place = place
-        }
-
         drum (signals) {
-            current = current.react(beat) rescue |err| {
+            @heard = react(beat) rescue |err| {
                 io.show("rescue: {err}")
-                current
+                no
             }
-            current.show_state()
+            show_state()
         }
 
-        out current
+        out none
     }
 
     skill idle() {
