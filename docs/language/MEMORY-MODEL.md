@@ -5,6 +5,7 @@
 [MEMORY-KV-STUDY](../../.archive/docs/language/MEMORY-KV-STUDY-2026-11-14.md))
 в master с 15.11.2026 (`eff6bf6`, релиз 300:82:281, global-check 12 из 12).
 Известный предел — карантин при живой куче больше 512 КБ (PLAN.md, раздел 6).
+Цель, к которой держим курс, — [идеальная память: дом комнат по ритму](MEMORY-IDEAL.md).
 
 Заменяет `MEMORY-MODEL-V1-FAST-PATH.md` и `MEMORY-MODEL-PROPOSAL.md`
 (`.archive/docs`). Список побегов (прежний раздел этого документа) удалён.
