@@ -1,31 +1,133 @@
 -- checker — публичное лицо проверки дерева: вход для toolchain и вопрос
 -- компилятора (есть ли у Box навык). Работа — у детей: passes, walk,
 -- types, names, rules, notes.
+-- Выведенные типы ищутся до неподвижной точки, и это автомат хозяина — машина
+-- Settle: LOOSE (вызовы наблюдаются мягко) —calm→ STRICT (строго) —calm→
+-- SETTLED —reopen→ LOOSE. watch() в LOOSE и STRICT — одно наблюдение: изменилось
+-- — тела проверяются заново. Шаг отдан наружу, чтобы вызывающий сделал его
+-- оборотом: брошенное прохода умирает на конце оборота.
+--
+-- Checker — Box { source_tree, origin, base_diagnostics, base_globals, outcome,
+--     rounds, state } — поля плоские: хозяин проверки — рука вызывающего, запись в
+--     его поле не обходит большое значение проверкой цикла
+--     open_check(ast, path, wide) — первый проход; refine() -> yes, когда сошлось
+--         (один шаг); settled_result() -> Passes.Result
+--     check_for(ast, path, wide) -> Passes.Result — всё разом; check / check_file
+--         / check_wide — его частные случаи
+--     box_has_skill(boxes, box_name, skill_name) -> answer
 
 use io
 use compiler.checker.names
+use compiler.checker.passes
 use compiler.checker.passes.bodies
 use compiler.checker.types
 
 Checker = Box {
     passes = Bodies {},
     register = Names {},
-    typing = Types {}
+    typing = Types {},
+    source_tree = [],
+    origin = "",
+    base_diagnostics = [],
+    base_globals = [],
+    outcome = Passes.Result {},
+    rounds = 0,
+    state = Settle.LOOSE
 
-    skill check(ast) {
-        out passes.inspect(ast, "", no)
+    Settle = machine {
+        LOOSE {
+            calm => STRICT
+
+            skill watch() {
+                out look(no)
+            }
+        }
+        STRICT {
+            calm => SETTLED
+
+            skill watch() {
+                out look(yes)
+            }
+        }
+        SETTLED {
+            reopen => LOOSE
+        }
     }
 
-    skill check_file(ast, path) {
-        out passes.inspect(ast, path, no)
+    skill look(strict) {
+        @seen = passes.observe_calls(outcome, strict)
+        (seen.changed == yes) {
+            base_globals = seen.globals
+            outcome = passes.check_bodies(source_tree, origin, ground())
+        }
+        out seen.changed
     }
 
-    skill check_wide(ast, path) {
-        out passes.inspect(ast, path, yes)
+    skill ground() {
+        out Passes.Result {
+            diagnostics = base_diagnostics,
+            globals = base_globals
+        }
+    }
+
+    skill open_check(ast, path, wide) {
+        (state == Settle.STRICT) {
+            calm()
+        }
+        (state == Settle.SETTLED) {
+            reopen()
+        }
+        source_tree = ast
+        origin = path
+        @base = passes.collect_base(ast, path, wide)
+        base_diagnostics = base.diagnostics
+        base_globals = base.globals
+        outcome = passes.check_bodies(ast, path, ground())
+        rounds = passes.round_limit(ast)
+        out none
+    }
+
+    skill refine() {
+        (state == Settle.SETTLED) {
+            out yes
+        }
+        (rounds < 1) {
+            (state == Settle.LOOSE) {
+                calm()
+            }
+            calm()
+            out yes
+        }
+        rounds = rounds - 1
+        @changed = watch()
+        (changed == no) {
+            calm()
+        }
+        out (state == Settle.SETTLED)
+    }
+
+    skill settled_result() {
+        out outcome
     }
 
     skill check_for(ast, path, wide) {
-        out passes.inspect(ast, path, wide)
+        open_check(ast, path, wide)
+        drum (rounds + 2) {
+            (refine() == yes) { leave }
+        }
+        out outcome
+    }
+
+    skill check(ast) {
+        out check_for(ast, "", no)
+    }
+
+    skill check_file(ast, path) {
+        out check_for(ast, path, no)
+    }
+
+    skill check_wide(ast, path) {
+        out check_for(ast, path, yes)
     }
 
     skill box_has_skill(boxes, box_name, skill_name) {
