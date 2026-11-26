@@ -1,0 +1,247 @@
+-- machine — правила конечного автомата хозяина: смотрит узел machine, который
+-- nest оставил у Box, и тела навыков хозяина.
+-- Ошибки: нет поля состояния (machine_without_state); цель события — не
+-- состояние этой машины (machine_unknown_state); у события в разных состояниях
+-- разное число параметров (machine_event_arity); из начального состояния до
+-- состояния не дойти (machine_unreachable); из состояния нет ни одного перехода
+-- (machine_dead_end); поле состояния пишут в обход события
+-- (machine_state_written); навык трогает вещь чужой комнаты — событие другого
+-- состояния или обычный навык хозяина (machine_thing_foreign).
+--
+-- Machine = Box:
+--     inspect(box, member, diagnostics) -> diagnostics — все правила одной машины
+--     states(plain) -> имена состояний; initial(box, field) -> начальное состояние
+--     open_states(plain, start) -> состояния, достижимые из start
+--     things(plain, state_name) -> вещи и вход комнаты; foreign(plain, state_name)
+--         -> [вещь, комната, …] остальных комнат
+--     touched(node, field, strangers, diagnostics) -> diagnostics — обход тела
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.report.laws
+use compiler.checker.notes
+use compiler.parser.nest
+
+Machine = Box {
+    node_ops = nodes.Nodes {},
+    law_errors = laws.Laws {},
+    journal = Notes {},
+    folding = Nest {}
+
+    skill states(plain) {
+        @names = []
+        drum (group.count(plain) - 2) {
+            names = group.add(names, node_ops.part(group.get(plain, beat + 2), 1))
+        }
+        out names
+    }
+
+    skill initial(box, field) {
+        @plain = node_ops.plain(box)
+        drum (group.count(plain) - 2) {
+            @member = group.get(plain, beat + 2)
+            (node_ops.tag(member) == "field") {
+                (node_ops.part(member, 1) == field) {
+                    @value = node_ops.plain(node_ops.part(member, 2))
+                    (group.get(value, 0) == "path") {
+                        out group.get(value, group.count(value) - 1)
+                    }
+                }
+            }
+        }
+        out ""
+    }
+
+    skill open_states(plain, start) {
+        @seen = [start]
+        @cursor = 0
+        drum (group.count(plain)) {
+            (cursor >= group.count(seen)) {
+                leave
+            }
+            @current = group.get(seen, cursor)
+            cursor = cursor + 1
+            drum (group.count(plain) - 2) {
+                @state = node_ops.plain(group.get(plain, beat + 2))
+                (group.get(state, 1) == current) {
+                    drum (group.count(state) - 3) {
+                        @item = group.get(state, beat + 3)
+                        (node_ops.tag(item) == "event") {
+                            @goal = node_ops.part(item, 3)
+                            (str.bytes(goal) > 0) {
+                                (group.contains(seen, goal) == no) {
+                                    seen = group.add(seen, goal)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out seen
+    }
+
+    skill things(plain, state_name) {
+        @names = []
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            (group.get(state, 1) == state_name) {
+                (str.bytes(group.get(state, 2)) > 0) {
+                    names = group.add(names, group.get(state, 2))
+                }
+                drum (group.count(state) - 3) {
+                    @item = group.get(state, beat + 3)
+                    (node_ops.tag(item) == "field") {
+                        names = group.add(names, node_ops.part(item, 1))
+                    }
+                }
+            }
+        }
+        out names
+    }
+
+    skill foreign(plain, state_name) {
+        @pairs = []
+        @own = things(plain, state_name)
+        drum (states(plain)) {
+            @room = beat
+            ((room == state_name) == no) {
+                drum (things(plain, room)) {
+                    (group.contains(own, beat) == no) {
+                        pairs = group.add(group.add(pairs, beat), room)
+                    }
+                }
+            }
+        }
+        out pairs
+    }
+
+    skill stranger(strangers, name) {
+        drum (group.count(strangers) / 2) {
+            (group.get(strangers, beat * 2) == name) {
+                out group.get(strangers, beat * 2 + 1)
+            }
+        }
+        out ""
+    }
+
+    skill touched(node, field, strangers, diagnostics) {
+        @plain = node_ops.plain(node)
+        @tag = group.get(plain, 0)
+        @result = diagnostics
+        @name = ""
+        (tag == "path") {
+            name = group.get(plain, 1)
+        }
+        (tag == "assign") {
+            name = group.get(plain, 1)
+            (name == field) {
+                result = journal.add_diagnostic(result, journal.placed(node, law_errors.machine_state_written(field)))
+            }
+        }
+        (str.bytes(name) > 0) {
+            @room = stranger(strangers, name)
+            (str.bytes(room) > 0) {
+                result = journal.add_diagnostic(result, journal.placed(node, law_errors.machine_thing_foreign(name, room)))
+            }
+        }
+        drum (node_ops.children(node)) {
+            result = touched(beat, field, strangers, result)
+        }
+        out result
+    }
+
+    skill arities(plain, name, diagnostics) {
+        @result = diagnostics
+        @seen = []
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            drum (group.count(state) - 3) {
+                @item = group.get(state, beat + 3)
+                (node_ops.tag(item) == "event") {
+                    @event_name = node_ops.part(item, 1)
+                    @count = group.count(node_ops.part(item, 2))
+                    @known = stranger(seen, event_name)
+                    pick {
+                        (str.bytes(known) == 0) {
+                            seen = group.add(group.add(seen, event_name), "{count}")
+                        }
+                        ((known == "{count}") == no) {
+                            result = journal.add_diagnostic(result, journal.placed(item, law_errors.machine_event_arity(event_name, name)))
+                        }
+                    }
+                }
+            }
+        }
+        out result
+    }
+
+    skill ways(member, plain, name, start, diagnostics) {
+        @result = diagnostics
+        @names = states(plain)
+        @open = open_states(plain, start)
+        drum (group.count(plain) - 2) {
+            @state_node = group.get(plain, beat + 2)
+            @state = node_ops.plain(state_node)
+            @state_name = group.get(state, 1)
+            @exits = 0
+            drum (group.count(state) - 3) {
+                @item = group.get(state, beat + 3)
+                (node_ops.tag(item) == "event") {
+                    @goal = node_ops.part(item, 3)
+                    (str.bytes(goal) > 0) {
+                        exits = exits + 1
+                        (group.contains(names, goal) == no) {
+                            result = journal.add_diagnostic(result, journal.placed(item, law_errors.machine_unknown_state(goal, name)))
+                        }
+                    }
+                }
+            }
+            (exits == 0) {
+                result = journal.add_diagnostic(result, journal.placed(state_node, law_errors.machine_dead_end(state_name, name)))
+            }
+            (group.contains(open, state_name) == no) {
+                result = journal.add_diagnostic(result, journal.placed(state_node, law_errors.machine_unreachable(state_name, name, start)))
+            }
+        }
+        out result
+    }
+
+    skill inspect(box, member, diagnostics) {
+        @plain = node_ops.plain(member)
+        @name = group.get(plain, 1)
+        @field = folding.state_field(node_ops.plain(box), name)
+        (str.bytes(field) == 0) {
+            out journal.add_diagnostic(diagnostics, journal.placed(member, law_errors.machine_without_state(name)))
+        }
+        @result = arities(plain, name, diagnostics)
+        result = ways(member, plain, name, initial(box, field), result)
+        @events = []
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            drum (group.count(state) - 3) {
+                @item = group.get(state, beat + 3)
+                (node_ops.tag(item) == "event") {
+                    events = group.add(events, node_ops.part(item, 1))
+                }
+            }
+        }
+        @owner = node_ops.plain(box)
+        drum (group.count(owner) - 2) {
+            @skill_node = group.get(owner, beat + 2)
+            (node_ops.tag(skill_node) == "subject-skill") {
+                @skill_name = node_ops.part(skill_node, 1)
+                (group.contains(events, skill_name) == no) {
+                    @parts = str.split(skill_name, "@")
+                    @room = ""
+                    (group.count(parts) == 2) {
+                        room = group.get(parts, 1)
+                    }
+                    result = touched(node_ops.part(skill_node, 3), field, foreign(plain, room), result)
+                }
+            }
+        }
+        out result
+    }
+}

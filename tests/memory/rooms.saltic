@@ -1,0 +1,130 @@
+-- rooms — комнаты состояний машины: вещи состояния рождаются на входе и
+-- умирают на переходе. Случаи: комната умирает (оборот — вход в WAIT, CHUNKS
+-- кусков в вещь комнаты, выход без записи хозяину), много переходов (вход и
+-- сразу выход), вещь переживает переход (ответ записан в поле хозяина), шаг не
+-- из того состояния (ForbiddenStep). Замер — как у forever: прогрев WARM
+-- оборотов, снимок, TURNS оборотов, второй снимок; рост между снимками — то,
+-- что комната оставила после смерти, норма — 0 байт и 0 страниц хранилища.
+--
+-- Chat { history, state } — хозяин; машина Talk: IDLE, WAIT |question| с вещью parts
+-- turn(chat, kind) -> chat — один оборот случая; measure(kind, turns) -> [байт, страниц]
+-- survived() / refused() -> текст — случаи без замера
+-- CASES — случаи; program(chosen) — один случай, "" — все, "список" — имена
+
+use core.str
+use core.group
+use craft.testing
+use tests.memory.meter
+
+WARM = 2000
+TURNS = 50000
+MANY = 1000000
+CHUNKS = 50
+CASES = ["комната умирает", "много переходов", "вещь переживает переход", "шаг не из того состояния"]
+
+Chat = Box {
+    history = [],
+    state = Talk.IDLE
+
+    Talk = machine {
+        IDLE {
+            skill ask(text) => WAIT {
+                out text
+            }
+        }
+        WAIT |question| {
+            parts = [],
+            mute => IDLE
+
+            skill chunk(piece) {
+                parts = group.add(parts, piece)
+                out group.count(parts)
+            }
+            skill answer() => IDLE {
+                @joined = str.join(parts, "")
+                history = group.add(history, "{question}: {joined}")
+            }
+        }
+    }
+}
+
+skill turn(chat, kind) {
+    chat.ask("вопрос")
+    (kind == "комната умирает") {
+        drum (CHUNKS) {
+            chat.chunk("кусок")
+        }
+    }
+    chat.mute()
+    out chat
+}
+
+skill measure(kind, turns) {
+    @chat = Chat {}
+    @used = 0
+    @escaped = 0
+    @n = 0
+    always {
+        n = n + 1
+        chat = turn(chat, kind)
+        (n == WARM) {
+            used = meter.used()
+            escaped = meter.escapes()
+        }
+        (n == WARM + turns) { leave }
+    }
+    out [meter.used() - used, meter.escapes() - escaped]
+}
+
+skill survived() {
+    @chat = Chat {}
+    chat.ask("вопрос")
+    chat.chunk("от")
+    chat.chunk("вет")
+    chat.answer()
+    chat.ask("второй")
+    chat.mute()
+    @count = group.count(chat.history)
+    @first = group.get(chat.history, 0)
+    out "{count} {first}"
+}
+
+skill refused() {
+    @chat = Chat {}
+    @early = chat.chunk("рано") rescue |err| { "{err}" }
+    chat.ask("вопрос")
+    @twice = chat.ask("ещё") rescue |err| { "{err}" }
+    out "{early} {twice}"
+}
+
+skill run(suite, name) {
+    (name == "вещь переживает переход") {
+        out testing.test_equal(suite, name, survived(), "1 вопрос: ответ")
+    }
+    (name == "шаг не из того состояния") {
+        out testing.test_equal(suite, name, refused(), "ForbiddenStep ForbiddenStep")
+    }
+    @turns = TURNS
+    (name == "много переходов") { turns = MANY }
+    @result = measure(name, turns) rescue |err| { [-1, -1] }
+    @bytes = group.get(result, 0)
+    @pages = group.get(result, 1)
+    meter.metric("комнаты, {name}: рост кучи за {turns} оборотов, байт", bytes)
+    meter.metric("комнаты, {name}: рост хранилища, байт", pages)
+    suite = testing.test_equal(suite, "{name}: рост кучи, байт", bytes, 0)
+    out testing.test_equal(suite, "{name}: рост хранилища, байт", pages, 0)
+}
+
+program(chosen) {
+    @suite = testing.test_new()
+    @cases = CASES
+    (chosen == "список") { out meter.list(CASES) }
+    ((chosen == "") == no) { cases = [chosen] }
+    drum (cases) {
+        suite = run(suite, beat) rescue |err| {
+            meter.metric("комнаты, {beat}: ошибка", "{err}")
+            testing.test_equal(suite, "{beat}: без ошибки", "{err}", "без ошибки")
+        }
+    }
+    out testing.test_finish(suite)
+}
