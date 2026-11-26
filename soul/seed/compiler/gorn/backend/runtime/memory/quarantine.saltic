@@ -1,24 +1,23 @@
--- quarantine — карантин хранилища: объекты без рёбер хранилище → хранилище
--- (счётчик 0), которые ещё могут держать слоты стека или объекты живой кучи.
--- Страницы [следующая, занято, записи (адрес, подсказка)…] с низа хранилища.
--- Разбор при каждом выходе региона (rt_region_exit → rt_quarantine_sweep): не
--- больше rt_sweep_batch (QUARANTINE_BATCH) записей за раз, по кругу от курсора
--- (rt_sweep_page / rt_sweep_index), не больше одного круга; записи, добавленные
--- каскадом во время разбора, входят в тот же круг. rt_quarantine_drain —
--- разбор до конца (круги, пока записи убывают; стек — от текущего STACK), зовёт
--- rt_store_pages при отказе: единственный путь без границы времени — восстановление
--- после нехватки. rt_sweep_busy — страж повторного входа. Запись: счётчик стал больше нуля —
--- снята; держатель есть (значение out, слово стека [ARG3 выхода, rt_stack_base)
--- или живой кучи [heap_start, HEAP_TOP); куча больше QUARANTINE_HEAP_SCAN_WORDS слов —
--- объект считается удержанным без сканирования) — остаётся, с подсказкой «где нашли» для
--- следующего раза; иначе объект освобождается: у детей счётчик −1, ноль — в
--- карантин (место обеспечивается заранее, нет места — объект ждёт). Запись
--- комнаты (ROOM_KIND) перед освобождением отдаёт полки и удержанное (rt_room_end).
+-- quarantine — список брошенного: объекты хранилища без рёбер хранилище →
+-- хранилище (счётчик 0) — перезаписанное значение поля и ничей объект (bytes,
+-- Box, уехавший в хранилище, запись комнаты). Решение автора 27.11.2026
+-- («вариант Г»): брошенное умирает на конце самого внешнего оборота always
+-- (runtime/memory/turn → rt_quarantine_drain); держателей никто не ищет —
+-- прежний поиск по стеку и куче в .archive (quarantine-held). Программа без
+-- always брошенное не освобождает.
+-- Страницы [следующая, занято, записи (адрес, 0)…] с низа хранилища.
+-- rt_quarantine_sweep — один круг по списку от курсора (rt_sweep_page /
+-- rt_sweep_index): счётчик стал больше нуля — запись снята; иначе объект
+-- освобождается: у детей счётчик −1, ноль — в список (место обеспечивается
+-- заранее, нет места — объект ждёт); записи, добавленные каскадом, входят в
+-- тот же круг. rt_quarantine_drain — круги, пока записи убывают. rt_sweep_busy
+-- — страж повторного входа. Запись комнаты (ROOM_KIND) перед освобождением
+-- отдаёт полки и удержанное (rt_room_end).
 -- Команды — методами billet.executor (договор backend).
 --
 -- emit_quarantine(billet) — rt_quarantine_ensure(VALUE мест) / rt_quarantine_add(VALUE
---     адрес) и остальные метки: rt_quarantine_held(VALUE адрес, ERROR запись) -> 1/0,
---     rt_store_release(VALUE адрес) — освободить с каскадом, rt_quarantine_sweep
+--     адрес) и остальные метки: rt_store_release(VALUE адрес) — освободить с
+--     каскадом, rt_quarantine_sweep, rt_quarantine_drain
 -- emit_store_visit_drop(billet) — посетитель освобождения (счётчик −1 у детей)
 -- quarantine_entries / quarantine_capacity(words) — раскладка страницы
 
@@ -140,66 +139,8 @@ Quarantine = Box {
         billet = executor.label(billet, ".L_quarantine_add_refused")
         billet = executor.ret(billet)
 
-        billet = emit_quarantine_held(billet)
         billet = emit_store_release(billet)
         out emit_quarantine_sweep(billet)
-    }
-
-    skill emit_quarantine_held(billet) {
-        @executor = billet.executor
-        @words = billet.words
-        billet = executor.label(billet, "rt_quarantine_held")
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_VALUE_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH0, 0)
-        billet = executor.and_immediate(billet, backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
-        billet = executor.branch_equal(billet, backend.SCRATCH0, backend.VALUE, ".L_held_yes_plain")
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_FROM_LABEL, 0)
-        billet = executor.load(billet, backend.ARG6, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.STACK_BASE_LABEL, 0)
-        billet = executor.load(billet, backend.ARG7, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.HEAP_START_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH4, backend.SCRATCH0, 0)
-        billet = executor.load(billet, backend.SCRATCH1, backend.ERROR, words.bytes)
-        billet = executor.branch_zero(billet, backend.SCRATCH1, ".L_held_scan_stack")
-        billet = executor.branch_less_unsigned(billet, backend.SCRATCH1, backend.ARG6, ".L_held_hint_heap")
-        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH1, backend.ARG7, ".L_held_hint_heap")
-        billet = executor.jump(billet, ".L_held_hint_check")
-        billet = executor.label(billet, ".L_held_hint_heap")
-        billet = executor.branch_less_unsigned(billet, backend.SCRATCH1, backend.SCRATCH4, ".L_held_scan_stack")
-        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH1, backend.HEAP_TOP, ".L_held_scan_stack")
-        billet = executor.label(billet, ".L_held_hint_check")
-        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH1, 0)
-        billet = executor.and_immediate(billet, backend.SCRATCH2, backend.SCRATCH2, abi.PAYLOAD_MASK)
-        billet = executor.branch_equal(billet, backend.SCRATCH2, backend.VALUE, ".L_held_yes_plain")
-        billet = executor.label(billet, ".L_held_scan_stack")
-        billet = executor.sub(billet, backend.SCRATCH2, backend.HEAP_TOP, backend.SCRATCH4)
-        billet = executor.load_immediate(billet, backend.SCRATCH3, model.QUARANTINE_HEAP_SCAN_WORDS * words.bytes)
-        billet = executor.branch_less_unsigned(billet, backend.SCRATCH3, backend.SCRATCH2, ".L_held_yes_plain")
-        billet = executor.move(billet, backend.SCRATCH1, backend.ARG6)
-        billet = executor.label(billet, ".L_held_stack")
-        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH1, backend.ARG7, ".L_held_scan_heap")
-        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH1, 0)
-        billet = executor.and_immediate(billet, backend.SCRATCH2, backend.SCRATCH2, abi.PAYLOAD_MASK)
-        billet = executor.branch_equal(billet, backend.SCRATCH2, backend.VALUE, ".L_held_yes")
-        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, words.bytes)
-        billet = executor.jump(billet, ".L_held_stack")
-        billet = executor.label(billet, ".L_held_scan_heap")
-        billet = executor.move(billet, backend.SCRATCH1, backend.SCRATCH4)
-        billet = executor.label(billet, ".L_held_heap")
-        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH1, backend.HEAP_TOP, ".L_held_no")
-        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH1, 0)
-        billet = executor.and_immediate(billet, backend.SCRATCH2, backend.SCRATCH2, abi.PAYLOAD_MASK)
-        billet = executor.branch_equal(billet, backend.SCRATCH2, backend.VALUE, ".L_held_yes")
-        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, words.bytes)
-        billet = executor.jump(billet, ".L_held_heap")
-        billet = executor.label(billet, ".L_held_yes")
-        billet = executor.store(billet, backend.SCRATCH1, backend.ERROR, words.bytes)
-        billet = executor.label(billet, ".L_held_yes_plain")
-        billet = executor.load_immediate(billet, backend.VALUE, 1)
-        billet = executor.ret(billet)
-        billet = executor.label(billet, ".L_held_no")
-        billet = executor.load_immediate(billet, backend.VALUE, 0)
-        out executor.ret(billet)
     }
 
     skill emit_store_release(billet) {
@@ -314,9 +255,6 @@ Quarantine = Box {
         billet = executor.load(billet, backend.SCRATCH4, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
         billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH4, model.STORE_RC_SHIFT)
         billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_sweep_referenced")
-        billet = executor.move(billet, backend.ERROR, backend.SCRATCH3)
-        billet = executor.call(billet, "rt_quarantine_held")
-        billet = executor.jump_if_nonzero(billet, backend.VALUE, ".L_sweep_next")
         billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_ENTRY_LABEL, 0)
         billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH0, 0)
         billet = executor.load(billet, backend.VALUE, backend.SCRATCH3, 0)
@@ -400,10 +338,6 @@ Quarantine = Box {
         billet = executor.load_address(billet, backend.SCRATCH0, walk.WALK_STRIDE_LABEL, 0)
         billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
         billet = executor.store(billet, backend.SCRATCH1, backend.STACK, words.bytes * 3)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_FROM_LABEL, 0)
-        billet = executor.store(billet, backend.STACK, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_VALUE_LABEL, 0)
-        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
         billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_BATCH_LABEL, 0)
         billet = executor.load_immediate(billet, backend.SCRATCH1, DRAIN_BATCH)
         billet = executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
