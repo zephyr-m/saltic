@@ -1,20 +1,176 @@
--- nest — вложенные Box и enum при загрузке (решение автора 19.11.2026: объект
--- виден разом, со всеми частями): часть объекта — Engine внутри Car, enum State
--- внутри Agent — поднимается наверх под полным именем Car.Engine, Agent.State,
--- сколько бы ни было уровней; у хозяина остаются поля и навыки. Дальше чекер и
--- компилятор видят обычные Box и enum.
+-- nest — вложенные Box, enum и machine при загрузке (решение автора 19.11.2026:
+-- объект виден разом, со всеми частями): часть объекта — Engine внутри Car,
+-- enum State внутри Agent — поднимается наверх под полным именем Car.Engine,
+-- Agent.State, сколько бы ни было уровней; у хозяина остаются поля и навыки.
+-- Дальше чекер и компилятор видят обычные Box и enum.
+-- Машина (Talk = machine { … }) разворачивается в хозяине: состояния — enum
+-- Хозяин.Talk; вещи комнат и входы — поля хозяина; тело события состояния —
+-- скрытый навык «событие@СОСТОЯНИЕ»; на каждое имя события — навык хозяина,
+-- который по полю состояния зовёт скрытый, на переходе гасит вещи старой
+-- комнаты (none), пишет новое состояние, рождает вещи новой комнаты и кладёт
+-- out события во вход; не из того состояния — ошибка ForbiddenStep. Сам узел
+-- machine остаётся у хозяина для правил чекера (rules.machine).
 --
 -- Nest — Box { items }: lift(item, prefix) -> items — кладёт сам узел (у Box —
 --     без вложенных, у enum — с полным именем), следом каждый вложенный под
 --     именем «prefix.Имя»
+--     state_field(plain, machine_name) -> имя поля состояния или ""
+--     unfold(machine, full, field) -> члены хозяина: поля и навыки машины
+--     dispatcher / branch / enter_room / leave_room — части разворота
 
 use core.str
 use core.group
 use compiler.nodes
 
+CARRY = "carry@"
+
 Nest = Box {
     node_ops = nodes.Nodes {},
     items = []
+
+    skill state_field(plain, machine_name) {
+        drum (group.count(plain) - 2) {
+            @member = group.get(plain, beat + 2)
+            (node_ops.tag(member) == "field") {
+                @value = node_ops.plain(node_ops.part(member, 2))
+                (group.get(value, 0) == "path") {
+                    (group.count(value) > 2) {
+                        (group.get(value, group.count(value) - 2) == machine_name) {
+                            out node_ops.part(member, 1)
+                        }
+                    }
+                }
+            }
+        }
+        out ""
+    }
+
+    skill leave_room(steps, state) {
+        @result = steps
+        (str.bytes(group.get(state, 2)) > 0) {
+            result = group.add(result, ["assign", group.get(state, 2), ["dead"]])
+        }
+        drum (group.count(state) - 3) {
+            @item = group.get(state, beat + 3)
+            (node_ops.tag(item) == "field") {
+                result = group.add(result, ["assign", node_ops.part(item, 1), ["dead"]])
+            }
+        }
+        out result
+    }
+
+    skill enter_room(steps, plain, goal) {
+        @result = steps
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            (group.get(state, 1) == goal) {
+                drum (group.count(state) - 3) {
+                    @item = group.get(state, beat + 3)
+                    (node_ops.tag(item) == "field") {
+                        result = group.add(result, ["assign", node_ops.part(item, 1), node_ops.part(item, 2)])
+                    }
+                }
+                (str.bytes(group.get(state, 2)) > 0) {
+                    result = group.add(result, ["assign", group.get(state, 2), ["path", CARRY]])
+                }
+            }
+        }
+        out result
+    }
+
+    skill branch(plain, state, item, enum_path, field) {
+        @state_name = group.get(state, 1)
+        @event_name = node_ops.part(item, 1)
+        @goal = node_ops.part(item, 3)
+        @call = ["call", ["path", "{event_name}@{state_name}"]]
+        drum (node_ops.part(item, 2)) {
+            call = group.add(call, ["path", beat])
+        }
+        @steps = ["block"]
+        pick {
+            (str.bytes(goal) == 0) {
+                steps = group.add(steps, ["out", call])
+            }
+            {
+                @carried = ["none"]
+                (group.count(node_ops.plain(node_ops.part(item, 4))) > 1) {
+                    carried = call
+                }
+                steps = group.add(steps, ["var", CARRY, carried])
+                steps = leave_room(steps, state)
+                steps = group.add(steps, ["assign", field, group.add(enum_path, goal)])
+                steps = enter_room(steps, plain, goal)
+                steps = group.add(steps, ["out", ["none"]])
+            }
+        }
+        out ["if", ["binary", "==", ["path", field], group.add(enum_path, state_name)], steps]
+    }
+
+    skill dispatcher(plain, event_name, enum_path, field) {
+        @params = []
+        @owner = []
+        @body = ["block"]
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            drum (group.count(state) - 3) {
+                @item = group.get(state, beat + 3)
+                (node_ops.tag(item) == "event") {
+                    (node_ops.part(item, 1) == event_name) {
+                        (group.count(owner) == 0) {
+                            owner = item
+                            params = node_ops.part(item, 2)
+                        }
+                        body = group.add(body, branch(plain, state, item, enum_path, field))
+                    }
+                }
+            }
+        }
+        body = group.add(body, ["out", ["path", "error", "ForbiddenStep"]])
+        out node_ops.rebuild(owner, ["subject-skill", event_name, params, body])
+    }
+
+    skill unfold(machine, full, field) {
+        @plain = node_ops.plain(machine)
+        @name = group.get(plain, 1)
+        @enum_path = group.concat(["path"], str.split("{full}.{name}", "."))
+        @members = []
+        @events = []
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            @state_name = group.get(state, 1)
+            (str.bytes(group.get(state, 2)) > 0) {
+                members = group.add(members, ["field", group.get(state, 2), ["dead"]])
+            }
+            drum (group.count(state) - 3) {
+                @item = group.get(state, beat + 3)
+                pick {
+                    (node_ops.tag(item) == "field") {
+                        members = group.add(members, item)
+                    }
+                    {
+                        @event_name = node_ops.part(item, 1)
+                        members = group.add(members, node_ops.rebuild(item, ["subject-skill", "{event_name}@{state_name}", node_ops.part(item, 2), node_ops.part(item, 4)]))
+                        (group.contains(events, event_name) == no) {
+                            events = group.add(events, event_name)
+                        }
+                    }
+                }
+            }
+        }
+        drum (events) {
+            members = group.add(members, dispatcher(plain, beat, enum_path, field))
+        }
+        out members
+    }
+
+    skill states_enum(machine) {
+        @plain = node_ops.plain(machine)
+        @datum = ["enum", group.get(plain, 1)]
+        drum (group.count(plain) - 2) {
+            datum = group.add(datum, node_ops.part(group.get(plain, beat + 2), 1))
+        }
+        out node_ops.rebuild(machine, datum)
+    }
 
     skill lift(item, prefix) {
         @tag = node_ops.tag(item)
@@ -47,6 +203,16 @@ Nest = Box {
                 }
                 (kind == "enum") {
                     inner = group.add(inner, member)
+                }
+                (kind == "machine") {
+                    @field = state_field(plain, node_ops.part(member, 1))
+                    own = group.add(own, member)
+                    (str.bytes(field) > 0) {
+                        drum (unfold(member, full, field)) {
+                            own = group.add(own, beat)
+                        }
+                        inner = group.add(inner, states_enum(member))
+                    }
                 }
                 {
                     own = group.add(own, member)
