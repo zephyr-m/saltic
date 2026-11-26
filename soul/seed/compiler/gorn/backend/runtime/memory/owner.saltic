@@ -1,0 +1,149 @@
+-- owner — ребро хозяина у объекта хранилища и закон одного хозяина (решения
+-- автора 27.11.2026). Взять ребро — rt_store_take, снять — rt_store_drop. Объект,
+-- у которого сняли последнее ребро, брошен и отпускает своё сразу: ложится в
+-- список брошенного, получает бит STORE_RELEASED, у детей рёбра снимаются тем же
+-- ходом вглубь (стек кончается — объект остаётся неотпущенным, детей освободит
+-- конец оборота; запись комнаты не отпускается — её полки отдаёт rt_room_end).
+-- Отпущенному, которого взяли снова, дети возвращаются (rt_store_take), как и
+-- тому, в чьё поле пишут (rt_store_unrelease).
+-- Закон: у Box одно ребро. Перенос (rt_store_move) складывает Box, получившие
+-- второе ребро, в список подозреваемых [rt_suspect_base, rt_suspect_end) над
+-- очередью; после снятия ребра со старого значения rt_owner_verify смотрит, у
+-- кого их всё ещё два, — ERROR_OWNER_TAKEN. Строка и группа во втором месте
+-- пока делятся под счётчиком: значение неизменяемо, для программы это копия.
+-- Команды — методами billet.executor (договор backend).
+--
+-- emit_owner(billet) — rt_store_take / rt_store_drop / rt_store_abandon /
+--     rt_store_unrelease(VALUE объект) — берегут ARG2…ARG7, портят ERROR;
+--     rt_owner_verify -> ERROR; посетители rt_store_visit_take / _release
+
+use compiler.contract.abi
+use compiler.gorn.memory.model
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.memory.walk
+
+FRAME_WORDS = 6
+KEPT_RETURN = 5
+KEPT_LEFT = 4
+KEPT_WORD = 3
+KEPT_STRIDE = 2
+KEPT_VISITED = 1
+KEPT_OBJECT = 0
+
+Owner = Box {
+    endings = tails.Tails {},
+    walks = walk.Walk {}
+
+    skill open_frame(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * FRAME_WORDS)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * KEPT_RETURN)
+        billet = executor.store(billet, backend.ARG2, backend.STACK, w * KEPT_LEFT)
+        billet = executor.store(billet, backend.ARG6, backend.STACK, w * KEPT_WORD)
+        billet = executor.store(billet, backend.ARG7, backend.STACK, w * KEPT_VISITED)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * KEPT_OBJECT)
+        billet = executor.load_address(billet, backend.SCRATCH1, walk.WALK_STRIDE_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH1, 0)
+        out executor.store(billet, backend.SCRATCH1, backend.STACK, w * KEPT_STRIDE)
+    }
+
+    skill close_frame(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.load(billet, backend.SCRATCH0, backend.STACK, w * KEPT_STRIDE)
+        billet = executor.load_address(billet, backend.SCRATCH1, walk.WALK_STRIDE_LABEL, 0)
+        billet = executor.store(billet, backend.SCRATCH0, backend.SCRATCH1, 0)
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * KEPT_RETURN)
+        billet = executor.load(billet, backend.ARG2, backend.STACK, w * KEPT_LEFT)
+        billet = executor.load(billet, backend.ARG6, backend.STACK, w * KEPT_WORD)
+        billet = executor.load(billet, backend.ARG7, backend.STACK, w * KEPT_VISITED)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * FRAME_WORDS)
+        out executor.ret(billet)
+    }
+
+    skill visitor(billet, name, target) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.label(billet, name)
+        billet = walks.emit_store_pointer(billet, "{name}_done")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 2)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w)
+        billet = executor.move(billet, backend.VALUE, backend.SCRATCH2)
+        billet = executor.call(billet, target)
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 2)
+        billet = executor.label(billet, "{name}_done")
+        out executor.ret(billet)
+    }
+
+    skill emit_owner(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.label(billet, "rt_store_take")
+        billet = executor.load(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.add_immediate(billet, backend.SCRATCH0, backend.SCRATCH3, model.STORE_RC_UNIT)
+        billet = executor.store(billet, backend.SCRATCH0, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH3, model.STORE_RC_SHIFT)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_store_take_done")
+        billet = executor.label(billet, "rt_store_unrelease")
+        billet = executor.load(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.and_immediate(billet, backend.SCRATCH1, backend.SCRATCH3, model.STORE_RELEASED)
+        billet = executor.branch_zero(billet, backend.SCRATCH1, ".L_store_take_done")
+        billet = executor.and_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, -model.STORE_RELEASED - 1)
+        billet = executor.store(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = open_frame(billet)
+        billet = executor.move(billet, backend.ERROR, backend.VALUE)
+        billet = walks.emit_object_walk(billet, "rt_store_visit_take", ".L_store_take_walk")
+        billet = close_frame(billet)
+        billet = executor.label(billet, ".L_store_take_done")
+        billet = executor.ret(billet)
+
+        billet = executor.label(billet, "rt_store_drop")
+        billet = executor.load(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.add_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, -model.STORE_RC_UNIT)
+        billet = executor.store(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH3, model.STORE_RC_SHIFT)
+        billet = executor.branch_zero(billet, backend.SCRATCH1, "rt_store_abandon")
+        billet = executor.ret(billet)
+        billet = executor.label(billet, "rt_store_abandon")
+        billet = open_frame(billet)
+        billet = executor.call(billet, "rt_quarantine_add")
+        billet = executor.load(billet, backend.VALUE, backend.STACK, w * KEPT_OBJECT)
+        billet = executor.load(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.and_immediate(billet, backend.SCRATCH1, backend.SCRATCH3, model.STORE_RELEASED)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_store_abandon_out")
+        billet = executor.load32(billet, backend.SCRATCH1, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
+        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, -model.ROOM_KIND)
+        billet = executor.branch_zero(billet, backend.SCRATCH1, ".L_store_abandon_out")
+        billet = executor.branch_less_unsigned(billet, backend.STACK, backend.STACK_LIMIT, ".L_store_abandon_out")
+        billet = executor.or_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, model.STORE_RELEASED)
+        billet = executor.store(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.move(billet, backend.ERROR, backend.VALUE)
+        billet = walks.emit_object_walk(billet, "rt_store_visit_release", ".L_store_abandon_walk")
+        billet = executor.label(billet, ".L_store_abandon_out")
+        billet = close_frame(billet)
+
+        billet = visitor(billet, "rt_store_visit_take", "rt_store_take")
+        billet = visitor(billet, "rt_store_visit_release", "rt_store_drop")
+
+        billet = executor.label(billet, "rt_owner_verify")
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.SUSPECT_BASE_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH0, 0)
+        billet = executor.load_address(billet, backend.SCRATCH4, walk.SUSPECT_END_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH4, backend.SCRATCH4, 0)
+        billet = executor.label(billet, ".L_owner_verify_next")
+        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH0, backend.SCRATCH4, ".L_owner_verify_clean")
+        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH0, 0)
+        billet = executor.add_immediate(billet, backend.SCRATCH0, backend.SCRATCH0, w)
+        billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH3, backend.SCRATCH3, model.STORE_RC_SHIFT)
+        billet = executor.set_less_unsigned_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, 2)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH3, ".L_owner_verify_next")
+        billet = executor.load_immediate(billet, backend.ERROR, abi.ERROR_OWNER_TAKEN)
+        billet = executor.ret(billet)
+        billet = executor.label(billet, ".L_owner_verify_clean")
+        out endings.succeeded(billet)
+    }
+}

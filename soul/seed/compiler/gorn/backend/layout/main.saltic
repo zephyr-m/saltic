@@ -5,13 +5,13 @@
 -- resolve чинит общие сам (resolve_own), остальное отдаёт fixer.fixed.
 -- Раскладка: rodata на 8, data на 4096, bss на 8 после data. Метки — хеш-корзины.
 --
--- Label { name, section, offset, present, next } / LabelBucket { labels } — в корзине
---     копии меток без next (иначе проверка цикла обходила бы все новые)
+-- Label { name, section, offset, present } / LabelBucket { labels } — в корзине
+--     копии меток: у метки один хозяин — список labels программы
 -- Patch — общая правка, свой модуль layout/patch (снаружи Patch.Kind.REL32)
 -- Layout { code_offset, rodata_offset, data_offset, bss_offset, file_size, memory_size }
 --     — Section = enum { CODE, RODATA, DATA, BSS } (снаружи Layout.Section.CODE)
 -- Program { load_address, low_memory_size, entry, code, rodata, data, bss_size,
---     heap_size, labels_*, patches_*, resolved, far_calls, encoding_errors, fixer }:
+--     heap_size, labels, patch_list, resolved, far_calls, encoding_errors, fixer }:
 --     меняют: emit_word(word), note_patch(Patch), define_label(section, name) —
 --     DuplicateLabel, reserve_bss(wide), align_section(section, boundary),
 --     append_section_byte / _word / _text(section, …), append_label_address(section,
@@ -44,8 +44,7 @@ Label = Box {
     name = "",
     section = Layout.Section.CODE,
     offset = 0,
-    present = no,
-    next = none
+    present = no
 }
 
 LabelBucket = Box {
@@ -96,12 +95,10 @@ Program = Box {
     data = buffer.Buffer {},
     bss_size = wide.Wide {},
     heap_size = wide.Wide {},
-    labels_first = none,
-    labels_last = none,
+    labels = [],
     label_buckets = [],
     label_count = 0,
-    patches_first = none,
-    patches_last = none,
+    patch_list = [],
     patch_count = 0,
     resolved = no,
     far_calls = no,
@@ -129,15 +126,7 @@ Program = Box {
     }
 
     skill note_patch(item) {
-        pick {
-            (patch_count == 0) {
-                patches_first = item
-            }
-            {
-                patches_last.next = item
-            }
-        }
-        patches_last = item
+        patch_list = group.add(patch_list, item)
         patch_count = patch_count + 1
         resolved = no
         out none
@@ -154,21 +143,13 @@ Program = Box {
             offset = section_length(section),
             present = yes
         }
-        pick {
-            (label_count == 0) {
-                labels_first = label
-            }
-            {
-                labels_last.next = label
-            }
-        }
-        labels_last = label
+        labels = group.add(labels, label)
         label_count = label_count + 1
         @bucket = label_bucket(name)
         bucket.hold(Label {
             name = name,
             section = section,
-            offset = label.offset,
+            offset = section_length(section),
             present = yes
         })
         resolved = no
@@ -273,14 +254,11 @@ Program = Box {
             out error.InstructionEncoding
         }
         @current_layout = layout()
-        @pending = patches_first
-        drum (patch_count) {
-            (pending) |item| {
-                resolve_patch(current_layout, item) rescue |failure| {
-                    io.show("layout: правка «{item.label}» (+{item.offset}): {failure}")
-                    out error.UnresolvedPatch
-                }
-                pending = item.next
+        drum (patch_list) {
+            @item = beat
+            resolve_patch(current_layout, item) rescue |failure| {
+                io.show("layout: правка «{item.label}» (+{item.offset}): {failure}")
+                out error.UnresolvedPatch
             }
         }
         out none
