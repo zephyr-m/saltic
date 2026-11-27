@@ -1,7 +1,9 @@
--- socket — rt_platform_socket_*: сокет, memfd и запись в него.
--- Аргументы в VALUE, ERROR, ARG2, ARG3. Результат — число с тегом,
--- как его вернул системный вызов (0 и выше, либо -errno).
--- send и place на 4-байтном слове отвечают -1: msghdr и lseek+write
+-- socket — rt_platform_socket_*: сокет, memfd и запись в него. Ядро ответило
+-- меньше нуля — ERROR_SOCKET (judged); навыка нет на слове в 4 байта —
+-- ERROR_NOT_SUPPORTED (refuse). read: «данных пока нет» (EAGAIN) — 0, связь
+-- закрыта (ядро отдало 0) — ERROR_SOCKET.
+-- Аргументы в VALUE, ERROR, ARG2, ARG3. Результат — число с тегом (0 и выше).
+-- send и place на 4-байтном слове — NotSupported: msghdr и lseek+write
 -- собраны для слова в 8 байт.
 --
 -- append(billet) — все девять меток
@@ -29,6 +31,8 @@ CMSG_LEVEL = 80
 CMSG_TYPE = 84
 CMSG_FD = 88
 
+WOULD_BLOCK = 11
+
 Socket = Box {
     skill number(billet, to, from) {
         @executor = billet.executor
@@ -48,21 +52,28 @@ Socket = Box {
         out executor.store(billet, backend.RETURN, backend.STACK, words.bytes * (frame - 1))
     }
 
+    skill judged(billet) {
+        @endings = tails.Tails {}
+        @executor = billet.executor
+        @failed = billet.fresh_label("socket_failed")
+        billet = executor.branch_negative(billet, backend.VALUE, failed)
+        billet = tag_number(billet)
+        billet = endings.succeeded(billet)
+        out endings.error_stub(billet, failed, abi.ERROR_SOCKET)
+    }
+
     skill finish_socket(billet, frame) {
         @executor = billet.executor
         @words = billet.words
-        billet = executor.load_immediate(billet, backend.ERROR, abi.CALL_NO_ERROR)
         billet = executor.load(billet, backend.RETURN, backend.STACK, words.bytes * (frame - 1))
         billet = executor.add_immediate(billet, backend.STACK, backend.STACK, words.bytes * frame)
-        out executor.ret(billet)
+        out judged(billet)
     }
 
     skill refuse(billet) {
         @endings = tails.Tails {}
-        @executor = billet.executor
-        billet = executor.load_immediate(billet, backend.VALUE, -1)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        @refused = billet.fresh_label("socket_refused")
+        out endings.error_stub(billet, refused, abi.ERROR_NOT_SUPPORTED)
     }
 
     skill emit_open(billet) {
@@ -73,8 +84,7 @@ Socket = Box {
         billet = number(billet, backend.ERROR, backend.ERROR)
         billet = number(billet, backend.ARG2, backend.ARG2)
         billet = executor.syscall(billet, system.SYSCALL_SOCKET)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        out judged(billet)
     }
 
     skill emit_connect(billet) {
@@ -87,8 +97,7 @@ Socket = Box {
         billet = executor.load(billet, backend.ARG2, backend.SCRATCH0, words.payload)
         billet = executor.add_immediate(billet, backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
         billet = executor.syscall(billet, system.SYSCALL_CONNECT)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        out judged(billet)
     }
 
     skill emit_write(billet) {
@@ -101,8 +110,7 @@ Socket = Box {
         billet = executor.and_immediate(billet, backend.SCRATCH0, backend.ERROR, abi.PAYLOAD_MASK)
         billet = executor.add_immediate(billet, backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
         billet = executor.syscall(billet, system.SYSCALL_WRITE)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        out judged(billet)
     }
 
     skill emit_read(billet) {
@@ -115,8 +123,15 @@ Socket = Box {
         billet = executor.load(billet, backend.ARG2, backend.SCRATCH0, words.payload)
         billet = executor.add_immediate(billet, backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
         billet = executor.syscall(billet, system.SYSCALL_READ)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        billet = executor.add_immediate(billet, backend.SCRATCH0, backend.VALUE, WOULD_BLOCK)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH0, ".L_socket_read_real")
+        billet = executor.load_immediate(billet, backend.VALUE, 0)
+        billet = executor.jump(billet, ".L_socket_read_answer")
+        billet = executor.label(billet, ".L_socket_read_real")
+        billet = executor.branch_nonzero(billet, backend.VALUE, ".L_socket_read_answer")
+        billet = executor.load_immediate(billet, backend.VALUE, -1)
+        billet = executor.label(billet, ".L_socket_read_answer")
+        out judged(billet)
     }
 
     skill emit_close(billet) {
@@ -125,8 +140,7 @@ Socket = Box {
         billet = executor.label(billet, "rt_platform_socket_close")
         billet = number(billet, backend.VALUE, backend.VALUE)
         billet = executor.syscall(billet, system.SYSCALL_CLOSE)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        out judged(billet)
     }
 
     skill emit_memory(billet) {
@@ -138,8 +152,7 @@ Socket = Box {
         billet = executor.and_immediate(billet, backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
         billet = executor.add_immediate(billet, backend.VALUE, backend.VALUE, words.payload + words.string_data)
         billet = executor.syscall(billet, system.SYSCALL_MEMFD)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        out judged(billet)
     }
 
     skill emit_resize(billet) {
@@ -149,8 +162,7 @@ Socket = Box {
         billet = number(billet, backend.VALUE, backend.VALUE)
         billet = number(billet, backend.ERROR, backend.ERROR)
         billet = executor.syscall(billet, system.SYSCALL_FTRUNCATE)
-        billet = tag_number(billet)
-        out endings.succeeded(billet)
+        out judged(billet)
     }
 
     skill emit_send(billet) {
@@ -203,7 +215,6 @@ Socket = Box {
             billet = executor.move(billet, backend.ERROR, backend.STACK)
             billet = executor.load_immediate(billet, backend.ARG2, 0)
             billet = executor.syscall(billet, system.SYSCALL_SENDMSG)
-            billet = tag_number(billet)
             out finish_socket(billet, SEND_FRAME)
         }
         out refuse(billet)
@@ -234,7 +245,6 @@ Socket = Box {
             billet = executor.load(billet, backend.ARG2, backend.STACK, words.bytes * 2)
             billet = executor.syscall(billet, system.SYSCALL_WRITE)
             billet = executor.label(billet, ".L_socket_place_done")
-            billet = tag_number(billet)
             out finish_socket(billet, PLACE_FRAME)
         }
         out refuse(billet)
@@ -257,7 +267,6 @@ Socket = Box {
             billet = executor.move(billet, backend.VALUE, backend.STACK)
             billet = executor.load_immediate(billet, backend.ERROR, 0)
             billet = executor.syscall(billet, system.SYSCALL_NANOSLEEP)
-            billet = tag_number(billet)
             out finish_socket(billet, 3)
         }
         out refuse(billet)
@@ -276,8 +285,7 @@ Socket = Box {
             billet = executor.move(billet, backend.ARG4, backend.SCRATCH0)
             billet = executor.load_immediate(billet, backend.ARG5, 0)
             billet = executor.syscall(billet, system.SYSCALL_MMAP)
-            billet = tag_number(billet)
-            out endings.succeeded(billet)
+            out judged(billet)
         }
         out refuse(billet)
     }
