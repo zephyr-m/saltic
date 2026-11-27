@@ -4,17 +4,20 @@
 -- ERROR_NEGATIVE_COUNT. Лёгкий вариант (light_*) — только счётчик, без beat.
 -- Регион: весь drum — один регион (REGION_MARK = HEAP_TOP на входе, метка навыка в
 -- слоте $drum_mark:N). Мусор оборотов не копится до выхода из навыка: в конце
--- оборота, когда занято больше, чем живое плюс model.DRUM_SLACK_BYTES (через регистр: 4096 не влезает в число команды RISC-V; слот
--- $drum_limit:N), регион сжимается через rt_region_exit — корень — группа из
+-- оборота, когда занято больше, чем живое плюс model.DRUM_SLACK_BYTES (через
+-- регистр: 4096 не влезает в число RISC-V; слот $drum_limit:N), регион сжимается через rt_region_exit — корень — группа из
 -- значений внешних переменных, которым тело присваивает (кроме фиксированных типов:
 -- их слово не отличить от указателя); живое копируется вниз, остальное уходит.
 -- Работа — не больше двух копий на выделенный байт. out и ошибка из тела — через
 -- трамплины, возвращающие метку навыка перед общим выходом; leave — метка конца.
+-- Удар без корней — этаж (memory/turn): вход rt_turn_open, длина списка — в слоте
+-- $drum_list:N; список за удар рос — rt_turn_end; любой выход — rt_turn_close.
 -- Команды — методами billet.executor (договор backend).
 --
 -- Frame { number, counter, source, position, saved, beat_slot, start, end, numeric,
 --     counted, beat_number, beat_ready, count_ok } — слоты и метки цикла
--- Region { mark, limit, returning, failing, outer_end, outer_failure, roots } — регион drum
+-- Region { mark, limit, list, floored, returning, failing, outer_end, outer_failure,
+--     roots } — регион drum; floored — удар этаж
 -- frame(billet) -> Frame с новыми слотами и метками
 -- region_open(billet, frame, body) -> Region; регион открыт, выходы тела подменены
 --     (VALUE — источник — цел); зовётся до head
@@ -22,7 +25,8 @@
 --     (метка end, возврат beat); light_head / light_tail(billet, frame) — без beat
 -- region_close(billet, frame, region) — конец оборота: сжатие по порогу, переход в
 --     начало, трамплины; зовётся после тела, до tail
--- region_restore(billet, region) — REGION_MARK из слота; после tail
+-- region_restore(billet, region) — REGION_MARK из слота и выход этажа; после tail
+-- beat_end(billet, region) — конец удара-этажа: разбор, если список рос
 -- raise_if_negative(billet, frame) — выход из навыка при VALUE < 0
 
 use core.str
@@ -36,6 +40,7 @@ use compiler.gorn.constants
 use compiler.gorn.memory.model
 use compiler.contract.intrinsic.contract
 use compiler.gorn.state.locals
+use compiler.gorn.backend.runtime.memory.walk
 
 Frame = Box {
     number = "",
@@ -56,6 +61,8 @@ Frame = Box {
 Region = Box {
     mark = 0,
     limit = 0,
+    list = 0,
+    floored = no,
     returning = "",
     failing = "",
     outer_end = "",
@@ -206,11 +213,17 @@ Loops = Box {
         @region = Region {
             mark = billet.slot_of("$drum_mark:{frame.number}"),
             limit = billet.slot_of("$drum_limit:{frame.number}"),
+            list = billet.slot_of("$drum_list:{frame.number}"),
             returning = billet.fresh_label("drum_out"),
             failing = billet.fresh_label("drum_failure"),
             outer_end = billet.current_function.end,
             outer_failure = billet.current_function.failure,
             roots = roots(billet, body)
+        }
+        region.floored = (group.count(region.roots) == 0)
+        (region.floored == yes) {
+            billet = executor.call(billet, "rt_turn_open")
+            billet = executor.store(billet, backend.ARG3, backend.FRAME, region.list)
         }
         billet = executor.store(billet, backend.REGION_MARK, backend.FRAME, region.mark)
         billet = executor.move(billet, backend.REGION_MARK, backend.HEAP_TOP)
@@ -268,6 +281,9 @@ Loops = Box {
         @fits = billet.fresh_label("drum_fits")
         billet.current_function.end = region.outer_end
         billet.current_function.failure = region.outer_failure
+        (region.floored == yes) {
+            billet = beat_end(billet, region)
+        }
         billet = executor.load(billet, backend.SCRATCH0, backend.FRAME, region.limit)
         billet = executor.branch_less_unsigned(billet, backend.HEAP_TOP, backend.SCRATCH0, fits)
         billet = compact(billet, region)
@@ -284,8 +300,23 @@ Loops = Box {
         out billet
     }
 
+    skill beat_end(billet, region) {
+        @executor = billet.executor
+        @same = billet.fresh_label("drum_same")
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.ABANDONED_COUNT_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
+        billet = executor.load(billet, backend.ARG3, backend.FRAME, region.list)
+        billet = executor.branch_equal(billet, backend.SCRATCH1, backend.ARG3, same)
+        billet = executor.call(billet, "rt_turn_end")
+        billet = executor.store(billet, backend.ARG3, backend.FRAME, region.list)
+        out executor.label(billet, same)
+    }
+
     skill region_restore(billet, region) {
         @executor = billet.executor
+        (region.floored == yes) {
+            billet = executor.call(billet, "rt_turn_close")
+        }
         out executor.load(billet, backend.REGION_MARK, backend.FRAME, region.mark)
     }
 }
