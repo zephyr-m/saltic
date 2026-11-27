@@ -159,11 +159,9 @@ qemu-riscv64 -B 0x100000000 ./hello
 
 ## Документы
 
-- [docs/plan/PLAN.md](docs/plan/PLAN.md) — чек-лист открытого (План 2),
-  сделанное — [docs/plan/DONE.md](docs/plan/DONE.md);
-  [docs/plan/PLAN-3.md](docs/plan/PLAN-3.md) — ОС, инструменты, скорость, железо;
-  [docs/plan/GREAT-REFACTOR.md](docs/plan/GREAT-REFACTOR.md) — дорога языка до
-  скорости; вопросы и ответы автора —
+- [docs/plan/PLAN.md](docs/plan/PLAN.md) — единственный план: остатки языка и
+  то, что после первого свистка; сделанное — [docs/plan/DONE.md](docs/plan/DONE.md);
+  прежние планы — в `.archive/docs/plan/`; вопросы и ответы автора —
   [QUESTIONS](docs/plan/QUESTIONS.md), [ANSWERS](docs/plan/ANSWERS.md);
 - [docs/laws/](docs/laws/) — законы: [принципы](docs/laws/PRINCIPLES.md),
   [миссия](docs/laws/MISSION.md), [откуда](docs/laws/ORIGIN.md),
