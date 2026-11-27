@@ -4,7 +4,10 @@
 --
 -- Bodies:
 --     collect_base(program_ast, path, wide) -> Passes.Result — первый проход (имена)
---     check_bodies(program_ast, path, base) -> Passes.Result — один проход тел
+--     fresh_pass(base) -> Passes.Result — итог прохода в начале: свои копии
+--         диагностик и таблицы; check_item(diagnostics, globals, item, path) ->
+--         Passes.Result шага: пополненные диагностики и таблица, в tree —
+--         проверенное объявление
 --     observe_calls(result, strict) -> наблюдение вызовов (changed, globals)
 --     round_limit(program_ast) -> сколько шагов до неподвижной точки хватит
 
@@ -48,79 +51,80 @@ Bodies = Box {
         out group.count(program_ast) * (call.ARGUMENT_LIMIT + 1) * 2 + 2
     }
 
-    skill check_bodies(program_ast, path, base) {
-        @result = Passes.Result {
+    skill fresh_pass(base) {
+        out Passes.Result {
             diagnostics = report_ops.own_items(base.diagnostics),
             globals = register.own_table(base.globals)
         }
-        @tree = [group.get(program_ast, 0)]
-        drum (group.count(program_ast) - 1) {
-            @item = group.get(program_ast, beat + 1)
-            @tag = node_ops.tag(item)
-            @module = node_ops.module_name(item)
-            @first = group.count(result.diagnostics)
-            @checked_item = item
-            (tag == "const") {
-                @value_scope = Names.Scope {
-                    module = module
-                }
-                @value_walked = walker.check_expression(node_ops.part(item, 2), value_scope, result.globals, result.diagnostics)
-                result.diagnostics = value_walked.diagnostics
-                checked_item = node_ops.with_part(item, 2, value_walked.node)
+    }
+
+    skill check_item(diagnostics, globals, item, path) {
+        @tag = node_ops.tag(item)
+        @module = node_ops.module_name(item)
+        @first = group.count(diagnostics)
+        @checked_item = item
+        (tag == "const") {
+            @value_scope = Names.Scope {
+                module = module
             }
-            (tag == "skill") {
-                @body_walked = walker.check_params(item, node_ops.part(item, 2), result.globals, "", module, node_ops.part(item, 3), result.diagnostics)
-                result.diagnostics = signing.check_ending(item, signing.owner_name(item, "", module), node_ops.part(item, 3), result.globals, body_walked.diagnostics)
-                checked_item = node_ops.with_part(item, 3, body_walked.node)
-            }
-            (tag == "entry") {
-                @body_walked = walker.check_params(item, node_ops.part(item, 1), result.globals, "", module, node_ops.part(item, 2), result.diagnostics)
-                result.diagnostics = body_walked.diagnostics
-                checked_item = node_ops.with_part(item, 2, body_walked.node)
-            }
-            (tag == "box") {
-                @seen_fields = []
-                @seen_skills = []
-                drum (group.count(node_ops.plain(item)) - 2) {
-                    @member = node_ops.part(item, beat + 2)
-                    @member_tag = node_ops.tag(member)
-                    (member_tag == "field") {
-                        @field_name = node_ops.part(member, 1)
-                        @field_value = node_ops.part(member, 2)
-                        (register.has_name(seen_fields, field_name) == yes) {
-                            @box_name = node_ops.part(item, 1)
-                            result.diagnostics = journal.add_diagnostic(result.diagnostics, journal.placed(field_value, declaration_errors.duplicate_field(field_name, box_name)))
-                        }
-                        seen_fields = register.put_name(seen_fields, field_name, "field", "unknown")
-                        @default_scope = Names.Scope {
-                            module = module
-                        }
-                        @default_walked = walker.check_expression(field_value, default_scope, result.globals, result.diagnostics)
-                        result.diagnostics = default_walked.diagnostics
-                        @default_type = typing.value_type(field_value, default_scope, result.globals)
-                        checked_item = node_ops.with_part(checked_item, beat + 2, node_ops.with_part(member, 2, forms.fixed_marked(default_type, default_walked.node)))
-                    }
-                    (member_tag == "machine") {
-                        result.diagnostics = automata.inspect(item, member, result.diagnostics)
-                    }
-                    (member_tag == "subject-skill") {
-                        @skill_name = node_ops.part(member, 1)
-                        (register.has_name(seen_skills, skill_name) == yes) {
-                            @box_name = node_ops.part(item, 1)
-                            result.diagnostics = journal.add_diagnostic(result.diagnostics, journal.placed(member, declaration_errors.duplicate_box_skill(skill_name, box_name)))
-                        }
-                        seen_skills = register.put_name(seen_skills, skill_name, "skill", "function")
-                        @subject = node_ops.qualified(module, node_ops.part(item, 1))
-                        @method_walked = walker.check_params(member, node_ops.part(member, 2), result.globals, subject, module, node_ops.part(member, 3), result.diagnostics)
-                        result.diagnostics = signing.check_ending(member, signing.owner_name(member, subject, module), node_ops.part(member, 3), result.globals, method_walked.diagnostics)
-                        checked_item = node_ops.with_part(checked_item, beat + 2, node_ops.with_part(member, 3, method_walked.node))
-                    }
-                }
-            }
-            result.diagnostics = report_ops.with_module(result.diagnostics, first, passing.source(module, path))
-            tree = group.add(tree, checked_item)
+            @value_walked = walker.check_expression(node_ops.part(item, 2), value_scope, globals, diagnostics)
+            diagnostics = value_walked.diagnostics
+            checked_item = node_ops.with_part(item, 2, value_walked.node)
         }
-        result.tree = tree
-        out result
+        (tag == "skill") {
+            @body_walked = walker.check_params(item, node_ops.part(item, 2), globals, "", module, node_ops.part(item, 3), diagnostics)
+            diagnostics = signing.check_ending(item, signing.owner_name(item, "", module), node_ops.part(item, 3), globals, body_walked.diagnostics)
+            checked_item = node_ops.with_part(item, 3, body_walked.node)
+        }
+        (tag == "entry") {
+            @body_walked = walker.check_params(item, node_ops.part(item, 1), globals, "", module, node_ops.part(item, 2), diagnostics)
+            diagnostics = body_walked.diagnostics
+            checked_item = node_ops.with_part(item, 2, body_walked.node)
+        }
+        (tag == "box") {
+            @seen_fields = []
+            @seen_skills = []
+            drum (group.count(node_ops.plain(item)) - 2) {
+                @member = node_ops.part(item, beat + 2)
+                @member_tag = node_ops.tag(member)
+                (member_tag == "field") {
+                    @field_name = node_ops.part(member, 1)
+                    @field_value = node_ops.part(member, 2)
+                    (register.has_name(seen_fields, field_name) == yes) {
+                        @box_name = node_ops.part(item, 1)
+                        diagnostics = journal.add_diagnostic(diagnostics, journal.placed(field_value, declaration_errors.duplicate_field(field_name, box_name)))
+                    }
+                    seen_fields = register.put_name(seen_fields, field_name, "field", "unknown")
+                    @default_scope = Names.Scope {
+                        module = module
+                    }
+                    @default_walked = walker.check_expression(field_value, default_scope, globals, diagnostics)
+                    diagnostics = default_walked.diagnostics
+                    @default_type = typing.value_type(field_value, default_scope, globals)
+                    checked_item = node_ops.with_part(checked_item, beat + 2, node_ops.with_part(member, 2, forms.fixed_marked(default_type, default_walked.node)))
+                }
+                (member_tag == "machine") {
+                    diagnostics = automata.inspect(item, member, diagnostics)
+                }
+                (member_tag == "subject-skill") {
+                    @skill_name = node_ops.part(member, 1)
+                    (register.has_name(seen_skills, skill_name) == yes) {
+                        @box_name = node_ops.part(item, 1)
+                        diagnostics = journal.add_diagnostic(diagnostics, journal.placed(member, declaration_errors.duplicate_box_skill(skill_name, box_name)))
+                    }
+                    seen_skills = register.put_name(seen_skills, skill_name, "skill", "function")
+                    @subject = node_ops.qualified(module, node_ops.part(item, 1))
+                    @method_walked = walker.check_params(member, node_ops.part(member, 2), globals, subject, module, node_ops.part(member, 3), diagnostics)
+                    diagnostics = signing.check_ending(member, signing.owner_name(member, subject, module), node_ops.part(member, 3), globals, method_walked.diagnostics)
+                    checked_item = node_ops.with_part(checked_item, beat + 2, node_ops.with_part(member, 3, method_walked.node))
+                }
+            }
+        }
+        diagnostics = report_ops.with_module(diagnostics, first, passing.source(module, path))
+        out Passes.Result {
+            diagnostics = diagnostics,
+            globals = globals,
+            tree = checked_item
+        }
     }
 }

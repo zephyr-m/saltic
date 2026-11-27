@@ -2,15 +2,16 @@
 -- компилятора (есть ли у Box навык). Работа — у детей: passes, walk,
 -- types, names, rules, notes.
 -- Выведенные типы ищутся до неподвижной точки, и это автомат хозяина — машина
--- Settle: LOOSE (вызовы наблюдаются мягко) —calm→ STRICT (строго) —calm→
--- SETTLED —reopen→ LOOSE. watch() в LOOSE и STRICT — одно наблюдение: изменилось
--- — тела проверяются заново. Шаг отдан наружу, чтобы вызывающий сделал его
--- оборотом: брошенное прохода умирает на конце оборота.
+-- Settle: LOOSE_PASS (проход тел, вызовы потом наблюдаются мягко) —pass_done→
+-- LOOSE —redo→ LOOSE_PASS (изменилось) или —calm→ STRICT —redo→ STRICT_PASS
+-- —pass_done→ STRICT —calm→ SETTLED; reopen — начать заново. tread() проверяет
+-- одно объявление, watch() — одно наблюдение. Шаг отдан наружу, чтобы
+-- вызывающий сделал его оборотом: брошенное шага умирает на конце оборота.
 --
--- Checker — Box { source_tree, origin, base_diagnostics, base_globals, outcome,
---     rounds, state } — поля плоские: хозяин проверки — рука вызывающего, запись в
---     его поле не обходит большое значение проверкой цикла
---     open_check(ast, path, wide) — первый проход; refine() -> yes, когда сошлось
+-- Checker — Box { source_tree, origin, base_*, pass_*, at_item, outcome, rounds,
+--     state } — поля плоские: хозяин проверки — рука вызывающего, запись в его
+--     поле не обходит большое значение проверкой цикла
+--     open_check(ast, path, wide) — начать; refine() -> yes, когда сошлось
 --         (один шаг); settled_result() -> Passes.Result; let_go() — отпустить
 --         дерево и таблицы: итог забрали, на конце оборота они умрут
 --     check_for(ast, path, wide) -> Passes.Result — всё разом; check / check_file
@@ -18,6 +19,7 @@
 --     box_has_skill(boxes, box_name, skill_name) -> answer
 
 use io
+use core.group
 use compiler.checker.names
 use compiler.checker.passes
 use compiler.checker.passes.bodies
@@ -32,36 +34,50 @@ Checker = Box {
     base_diagnostics = [],
     base_globals = [],
     outcome = Passes.Result {},
+    pass_diagnostics = [],
+    pass_globals = [],
+    pass_tree = [],
+    at_item = 0,
     rounds = 0,
-    state = Settle.LOOSE
+    state = Settle.LOOSE_PASS
 
     Settle = machine {
+        LOOSE_PASS {
+            pass_done => LOOSE
+
+            skill tread() {
+                out next_item()
+            }
+        }
         LOOSE {
-            calm => STRICT
+            calm => STRICT,
+            redo => LOOSE_PASS,
+            reopen => LOOSE_PASS
 
             skill watch() {
                 out look(no)
             }
         }
+        STRICT_PASS {
+            pass_done => STRICT,
+            reopen => LOOSE_PASS
+
+            skill tread() {
+                out next_item()
+            }
+        }
         STRICT {
-            calm => SETTLED
+            calm => SETTLED,
+            redo => STRICT_PASS,
+            reopen => LOOSE_PASS
 
             skill watch() {
                 out look(yes)
             }
         }
         SETTLED {
-            reopen => LOOSE
+            reopen => LOOSE_PASS
         }
-    }
-
-    skill look(strict) {
-        @seen = passes.observe_calls(outcome, strict)
-        (seen.changed == yes) {
-            base_globals = seen.globals
-            outcome = passes.check_bodies(source_tree, origin, ground())
-        }
-        out seen.changed
     }
 
     skill ground() {
@@ -71,11 +87,43 @@ Checker = Box {
         }
     }
 
-    skill open_check(ast, path, wide) {
-        (state == Settle.STRICT) {
-            calm()
+    skill begin_pass() {
+        @fresh = passes.fresh_pass(ground())
+        pass_diagnostics = fresh.diagnostics
+        pass_globals = fresh.globals
+        pass_tree = [group.get(source_tree, 0)]
+        at_item = 1
+        out none
+    }
+
+    skill next_item() {
+        (at_item >= group.count(source_tree)) {
+            outcome = Passes.Result {
+                diagnostics = pass_diagnostics,
+                globals = pass_globals,
+                tree = pass_tree
+            }
+            out yes
         }
-        (state == Settle.SETTLED) {
+        @step = passes.check_item(pass_diagnostics, pass_globals, group.get(source_tree, at_item), origin)
+        pass_diagnostics = step.diagnostics
+        pass_globals = step.globals
+        pass_tree = group.add(pass_tree, step.tree)
+        at_item = at_item + 1
+        out no
+    }
+
+    skill look(strict) {
+        @seen = passes.observe_calls(outcome, strict)
+        (seen.changed == yes) {
+            base_globals = seen.globals
+            begin_pass()
+        }
+        out seen.changed
+    }
+
+    skill open_check(ast, path, wide) {
+        ((state == Settle.LOOSE_PASS) == no) {
             reopen()
         }
         source_tree = ast
@@ -83,14 +131,22 @@ Checker = Box {
         @base = passes.collect_base(ast, path, wide)
         base_diagnostics = base.diagnostics
         base_globals = base.globals
-        outcome = passes.check_bodies(ast, path, ground())
         rounds = passes.round_limit(ast)
+        begin_pass()
         out none
     }
 
     skill refine() {
         (state == Settle.SETTLED) {
             out yes
+        }
+        @walking = (state == Settle.LOOSE_PASS) ○○ (state == Settle.STRICT_PASS)
+        (walking == yes) {
+            @finished = tread()
+            (finished == yes) {
+                pass_done()
+            }
+            out no
         }
         (rounds < 1) {
             (state == Settle.LOOSE) {
@@ -101,6 +157,9 @@ Checker = Box {
         }
         rounds = rounds - 1
         @changed = watch()
+        (changed == yes) {
+            redo()
+        }
         (changed == no) {
             calm()
         }
@@ -115,13 +174,16 @@ Checker = Box {
         source_tree = []
         base_diagnostics = []
         base_globals = []
+        pass_diagnostics = []
+        pass_globals = []
+        pass_tree = []
         outcome = Passes.Result {}
         out none
     }
 
     skill check_for(ast, path, wide) {
         open_check(ast, path, wide)
-        drum (rounds + 2) {
+        always {
             (refine() == yes) { leave }
         }
         out outcome
