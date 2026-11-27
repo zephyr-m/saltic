@@ -9,14 +9,19 @@
 -- nodes.plain. Ход печатается строками «toolchain: …», ошибки —
 -- «код|строка|столбец|текст».
 --
+-- Путь сборки — машина Build: IDLE → LOADED → CHECKING → CHECKED → BUILDING →
+-- WRITTEN → END. compile крутит always: шаг машины — оборот, на его конце
+-- брошенное умирает; проверка и сборка шагают своими машинами (Checker.Settle,
+-- Gorn.Forge), проверяющий и горн — руки оборота.
+--
 -- Toolchain:
 --     compile(source_path, output_path, heap_text, target) -> none;
 --         ParseFailed, CheckFailed, ValueOutsideRange, UnknownTarget, WriteFailed
---     build_machine(ast, heap_size, far_calls, source) -> машина RV32I: исполнитель
---         riscv.Executor и платформа linux.Linux; source — путь исходника для пути ошибки
---     write_x86(ast, heap_size, output_path, firmware, source) / write_rv64 / write_arm64(ast,
---         heap_size, output_path, source) -> none — слово 8 байт, числа 61-битные: ELF64
---         Linux без окна или PE32+ UEFI в окне; ELF64 RISC-V (RVA23); ELF64 AArch64; WriteFailed
+--     fire(builder, tree, heap_size, far) — начать сборку под цель goal: исполнитель
+--         и платформа; far — дальние вызовы (rv64, rv32i)
+--     write_image(machine) — образ цели: ELF64 Linux, PE32+ UEFI, ELF64 RISC-V,
+--         ELF64 AArch64, ELF RV32I; far_helps() -> yes, если повтор с дальними
+--         вызовами может помочь
 --     tell(problem) / show_diagnostics(diagnostics) — печать
 
 use core.str
@@ -38,7 +43,6 @@ use compiler.report.building
 
 
 Toolchain = Box {
-    forge = gorn.Gorn {},
     elf_writer = elf64.Elf64 {},
     build_errors = building.Building {},
     source_file = "",
@@ -59,63 +63,77 @@ Toolchain = Box {
         out none
     }
 
-    skill build_machine(ast, heap_size, far_calls, source) {
-        out forge.compile_machine_from(ast, heap_size, riscv.Executor { far_calls = far_calls }, linux.Linux {}, source, no)
-    }
-
-    skill write_x86(ast, heap_size, output_path, firmware, source) {
-        @executor = x86_64.Executor {
-            firmware = firmware,
-            wide = yes
-        }
-        io.show("toolchain: пишу родной x86-64 {output_path}")
-        (firmware == yes) {
-            @firmware_machine = forge.compile_machine_from(ast, heap_size, executor, uefi.Uefi {}, source, no)
-            executor.write_uefi(output_path, firmware_machine) rescue |failure| {
-                io.show("toolchain: образ UEFI не собрался: {failure}")
-                out error.WriteFailed
+    skill fire(builder, tree, heap_size, far) {
+        (goal == "x86_64") {
+            @host_executor = x86_64.Executor {
+                wide = yes
             }
-            out none
+            out builder.begin_build(tree, heap_size, host_executor, linux.Linux {}, source_file, yes)
         }
-        @machine = forge.compile_machine_from(ast, heap_size, executor, linux.Linux {}, source, yes)
-        executor.write_wide(output_path, machine) rescue |failure| {
-            io.show("toolchain: образ x86-64 не собрался: {failure}")
-            out error.WriteFailed
-        }
-        out none
-    }
-
-    skill write_rv64(ast, heap_size, output_path, source) {
-        @machine = forge.compile_machine_from(ast, heap_size, rv64.Executor {}, linux.Linux {}, source, no)
-        io.show("toolchain: пишу RV64 {output_path}")
-        elf_writer.write_executable(output_path, machine, elf64.RISCV, elf64.PAGE_BYTES) rescue |failure| {
-            tell(build_errors.near_calls_failed())
-            io.show("toolchain: причина: {failure}")
-            @far = forge.compile_machine_from(ast, heap_size, rv64.Executor { far_calls = yes }, linux.Linux {}, source, no)
-            elf_writer.write_executable(output_path, far, elf64.RISCV, elf64.PAGE_BYTES) rescue |again| {
-                tell(build_errors.far_calls_failed())
-                io.show("toolchain: причина: {again}")
-                out error.WriteFailed
+        (goal == "x86_64-uefi") {
+            @firmware_executor = x86_64.Executor {
+                firmware = yes,
+                wide = yes
             }
-            out none
+            out builder.begin_build(tree, heap_size, firmware_executor, uefi.Uefi {}, source_file, no)
         }
-        out none
+        (goal == "rv64") {
+            @wide_executor = rv64.Executor {
+                far_calls = far
+            }
+            out builder.begin_build(tree, heap_size, wide_executor, linux.Linux {}, source_file, no)
+        }
+        (goal == "arm64") {
+            out builder.begin_build(tree, heap_size, arm64.Executor {}, linux.Linux {}, source_file, no)
+        }
+        (goal == "rv32i") {
+            @narrow_executor = riscv.Executor {
+                far_calls = far
+            }
+            out builder.begin_build(tree, heap_size, narrow_executor, linux.Linux {}, source_file, no)
+        }
+        out error.UnknownTarget
     }
 
-    skill write_arm64(ast, heap_size, output_path, source) {
-        @executor = arm64.Executor {}
-        @machine = forge.compile_machine_from(ast, heap_size, executor, linux.Linux {}, source, no)
-        io.show("toolchain: пишу ARM64 {output_path}")
-        executor.write_linux(output_path, machine) rescue |failure| {
-            io.show("toolchain: образ ARM64 не собрался: {failure}")
-            out error.WriteFailed
+    skill write_image(machine) {
+        (goal == "x86_64") {
+            io.show("toolchain: пишу родной x86-64 {target_file}")
+            @host_executor = x86_64.Executor {
+                wide = yes
+            }
+            out host_executor.write_wide(target_file, machine)
         }
-        out none
+        (goal == "x86_64-uefi") {
+            io.show("toolchain: пишу родной x86-64 {target_file}")
+            @firmware_executor = x86_64.Executor {
+                firmware = yes,
+                wide = yes
+            }
+            out firmware_executor.write_uefi(target_file, machine)
+        }
+        (goal == "rv64") {
+            io.show("toolchain: пишу RV64 {target_file}")
+            out elf_writer.write_executable(target_file, machine, elf64.RISCV, elf64.PAGE_BYTES)
+        }
+        (goal == "arm64") {
+            io.show("toolchain: пишу ARM64 {target_file}")
+            @arm_executor = arm64.Executor {}
+            out arm_executor.write_linux(target_file, machine)
+        }
+        io.show("toolchain: пишу {target_file}")
+        @machine_elf = Elf {
+            machine = machine
+        }
+        out machine_elf.write(target_file)
+    }
+
+    skill far_helps() {
+        out (goal == "rv64") ○○ (goal == "rv32i")
     }
 
     Build = machine {
         IDLE {
-            skill advance(inspector) => LOADED {
+            skill advance(inspector, builder) => LOADED {
                 @plan = Architect {
                     locations = yes
                 }
@@ -130,14 +148,14 @@ Toolchain = Box {
             }
         }
         LOADED |loaded_ast| {
-            skill advance(inspector) => CHECKING {
+            skill advance(inspector, builder) => CHECKING {
                 io.show("toolchain: проверяю")
                 @wide_numbers = (goal == "rv64") ○○ (goal == "x86_64") ○○ (goal == "x86_64-uefi") ○○ (goal == "arm64")
                 inspector.open_check(loaded_ast, source_file, wide_numbers)
             }
         }
         CHECKING {
-            skill advance(inspector) {
+            skill advance(inspector, builder) {
                 out inspector.refine()
             }
             skill conclude(inspector) => CHECKED {
@@ -146,60 +164,46 @@ Toolchain = Box {
                     show_diagnostics(checked.diagnostics)
                     out error.CheckFailed
                 }
+                inspector.let_go()
                 out checked.tree
             }
         }
         CHECKED |checked_tree| {
-            skill advance(inspector) => WRITTEN {
+            skill advance(inspector, builder) => BUILDING {
                 (str.starts_with(quota_text, "-") == yes) {
                     out error.ValueOutsideRange
                 }
-                @heap_size = wide.from_decimal(quota_text)
                 io.show("toolchain: собираю")
-                out write_image(checked_tree, heap_size)
+                fire(builder, checked_tree, wide.from_decimal(quota_text), no)
+                out checked_tree
+            }
+        }
+        BUILDING |building_tree| {
+            far_tried = no,
+            sealed => WRITTEN
+
+            skill advance(inspector, builder) {
+                out builder.build_step()
+            }
+            skill imprint(builder) {
+                @image = builder.forged()
+                write_image(image.machine) rescue |failure| {
+                    ((far_tried == yes) ○○ (far_helps() == no)) {
+                        io.show("toolchain: образ не собрался: {failure}")
+                        out error.WriteFailed
+                    }
+                    tell(build_errors.near_calls_failed())
+                    io.show("toolchain: причина: {failure}")
+                    far_tried = yes
+                    fire(builder, building_tree, wide.from_decimal(quota_text), yes)
+                    out no
+                }
+                out yes
             }
         }
         WRITTEN {
             close => END
         }
-    }
-
-    skill write_image(tree, heap_size) {
-        (goal == "x86_64") {
-            out write_x86(tree, heap_size, target_file, no, source_file)
-        }
-        (goal == "x86_64-uefi") {
-            out write_x86(tree, heap_size, target_file, yes, source_file)
-        }
-        (goal == "rv64") {
-            out write_rv64(tree, heap_size, target_file, source_file)
-        }
-        (goal == "arm64") {
-            out write_arm64(tree, heap_size, target_file, source_file)
-        }
-        ((goal == "rv32i") == no) {
-            out error.UnknownTarget
-        }
-        @machine = build_machine(tree, heap_size, no, source_file)
-        io.show("toolchain: пишу {target_file}")
-        @machine_elf = Elf {
-            machine = machine
-        }
-        machine_elf.write(target_file) rescue |failure| {
-            tell(build_errors.near_calls_failed())
-            io.show("toolchain: причина: {failure}")
-            @far = build_machine(tree, heap_size, yes, source_file)
-            @far_elf = Elf {
-                machine = far
-            }
-            far_elf.write(target_file) rescue |again| {
-                tell(build_errors.far_calls_failed())
-                io.show("toolchain: причина: {again}")
-                out error.WriteFailed
-            }
-            out none
-        }
-        out none
     }
 
     skill compile(source_path, output_path, heap_text, target) {
@@ -208,10 +212,18 @@ Toolchain = Box {
         quota_text = heap_text
         goal = target
         @inspector = Checker {}
+        @builder = gorn.Gorn {}
         always {
-            @settled = advance(inspector)
-            ((state == Build.CHECKING) ○ (settled == yes)) {
+            @stage = state
+            @settled = advance(inspector, builder)
+            (((stage == Build.CHECKING) ○ (state == Build.CHECKING)) ○ (settled == yes)) {
                 conclude(inspector)
+            }
+            (((stage == Build.BUILDING) ○ (state == Build.BUILDING)) ○ (settled == yes)) {
+                @written = imprint(builder)
+                (written == yes) {
+                    sealed()
+                }
             }
             (state == Build.WRITTEN) { leave }
         }

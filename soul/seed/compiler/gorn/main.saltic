@@ -6,7 +6,15 @@
 -- heap_bytes — wide, кратное model.ALIGNMENT и не меньше model.MINIMUM_HEAP_BYTES;
 -- на 4-байтном слове исполнителя — меньше 4 ГБ; иначе ValueOutsideRange.
 --
+-- Сборка идёт по единицам, и это автомат горна — машина Forge: IDLE —light→
+-- SKILLS → METHODS → ENTRY → DISPATCHES → CONSTANTS → RUNTIME → DATA → SEALED;
+-- work() в каждой стадии делает одну единицу (навык, метод, диспетчер…), стадия
+-- кончилась — proceed; quench — бросить сборку. Шаг отдан наружу, чтобы вызывающий
+-- сделал его оборотом: брошенное кодогена умирает на конце оборота.
+--
 -- Gorn:
+--     begin_build(ast, heap_bytes, executor, platform, source, signals) — начать;
+--         build_step() -> yes, когда SEALED (одна единица); forged() -> State
 --     valid_heap_size(heap_bytes) -> yes/no
 --     compile_state(ast, heap_bytes, executor, platform) -> State; ValueOutsideRange
 --     compile_state_from(…, source, signals) — то же, source — путь главного
@@ -21,7 +29,11 @@
 --     исполнитель и рантайм RV32I — в backend/riscv/rv32i), platform (договор платформы).
 
 use io
+use core.str
+use core.group
+use core.dict
 use core.process
+use compiler.nodes
 use compiler.gorn.state
 use compiler.gorn.constants
 use compiler.gorn.backend.riscv
@@ -41,7 +53,19 @@ program() {
 }
 
 Gorn = Box {
-    startup_ops = startup.Startup {}
+    startup_ops = startup.Startup {},
+    constant_ops = constants.Constants {},
+    function_ops = functions.Functions {},
+    runtime_part = runtime.Runtime {},
+    node_ops = nodes.Nodes {},
+    forging = state.State {},
+    site = none,
+    reached = dict.new(),
+    at_skill = 0,
+    at_box = 0,
+    at_member = 0,
+    at_dispatch = 0,
+    state = Forge.IDLE
 
     skill valid_heap_size(heap_bytes) {
         @low = heap_bytes.low
@@ -65,44 +89,189 @@ Gorn = Box {
         out compile_state_from(ast, heap_bytes, executor, platform, "", no)
     }
 
-    skill compile_state_from(ast, heap_bytes, executor, platform, source, signals) {
-        @constant_ops = constants.Constants {}
-        @function_ops = functions.Functions {}
-        @runtime_part = runtime.Runtime {}
-        (valid_heap_size(heap_bytes) == no) {
-            out error.ValueOutsideRange
-        }
-        @billet = state.State {
-            source = source,
-            signals = signals,
-            tree = ast,
-            heap_bytes = heap_bytes,
-            executor = executor,
-            arena_bytes = platform.arena_bytes,
-            default_heap_bytes = platform.default_heap_bytes
-        }
-        (signals == yes) {
-            drum (process.environment()) {
-                (beat == OWNER_NOTES) {
-                    billet.owner_notes = yes
+    Forge = machine {
+        IDLE {
+            skill light(ast, heap_bytes, executor, platform, source, signals) => SKILLS {
+                (valid_heap_size(heap_bytes) == no) {
+                    out error.ValueOutsideRange
                 }
+                forging = state.State {
+                    source = source,
+                    signals = signals,
+                    tree = ast,
+                    heap_bytes = heap_bytes,
+                    executor = executor,
+                    arena_bytes = platform.arena_bytes,
+                    default_heap_bytes = platform.default_heap_bytes
+                }
+                site = platform
+                (signals == yes) {
+                    drum (process.environment()) {
+                        (beat == OWNER_NOTES) {
+                            forging.owner_notes = yes
+                        }
+                    }
+                }
+                forging.collect_top_level()
+                forging = startup_ops.open_program(forging)
+                @heap_high = forging.heap_bytes.high
+                ((forging.words.bytes == 4) ○ (heap_high.is_zero() == no)) {
+                    out error.ValueOutsideRange
+                }
+                forging = startup_ops.emit_entry(forging)
+                reached = function_ops.reach(forging)
+                at_skill = 0
+                at_box = 0
+                at_member = 0
+                at_dispatch = 0
             }
         }
-        billet.collect_top_level()
-        billet = startup_ops.open_program(billet)
-        @heap_high = billet.heap_bytes.high
-        ((billet.words.bytes == 4) ○ (heap_high.is_zero() == no)) {
-            out error.ValueOutsideRange
+        SKILLS {
+            proceed => METHODS,
+            quench => IDLE
+
+            skill work() {
+                out next_skill()
+            }
         }
-        billet = startup_ops.emit_entry(billet)
-        @seen = function_ops.reach(billet)
-        billet = function_ops.compile_functions(billet, seen)
-        billet = function_ops.compile_constants(billet, seen)
-        billet = runtime_part.append_runtime(billet)
-        billet = platform.append(billet)
-        billet = constant_ops.emit_storage(billet)
-        billet = startup_ops.finish_data(billet)
-        out billet
+        METHODS {
+            proceed => ENTRY,
+            quench => IDLE
+
+            skill work() {
+                out next_method()
+            }
+        }
+        ENTRY {
+            proceed => DISPATCHES,
+            quench => IDLE
+
+            skill work() {
+                forging = function_ops.compile_function(forging, "program", node_ops.part(forging.entry, 1), node_ops.part(forging.entry, 2), "", "")
+                out yes
+            }
+        }
+        DISPATCHES {
+            proceed => CONSTANTS,
+            quench => IDLE
+
+            skill work() {
+                out next_dispatch()
+            }
+        }
+        CONSTANTS {
+            proceed => RUNTIME,
+            quench => IDLE
+
+            skill work() {
+                forging = function_ops.compile_constants(forging, reached)
+                out yes
+            }
+        }
+        RUNTIME {
+            proceed => DATA,
+            quench => IDLE
+
+            skill work() {
+                forging = runtime_part.append_runtime(forging)
+                out yes
+            }
+        }
+        DATA {
+            proceed => SEALED,
+            quench => IDLE
+
+            skill work() {
+                (site) |platform| {
+                    forging = platform.append(forging)
+                }
+                forging = constant_ops.emit_storage(forging)
+                forging = startup_ops.finish_data(forging)
+                out yes
+            }
+        }
+        SEALED {
+            quench => IDLE
+        }
+    }
+
+    skill next_skill() {
+        @items = forging.skills.items
+        drum (group.count(items) - at_skill) {
+            @item = group.get(items, at_skill)
+            at_skill = at_skill + 1
+            (dict.has(reached, function_ops.short_name(item.name)) == yes) {
+                forging = function_ops.compile_function(forging, item.name, node_ops.part(item.node, 2), node_ops.part(item.node, 3), "", item.text)
+                out no
+            }
+        }
+        out yes
+    }
+
+    skill next_method() {
+        @boxes = forging.boxes.items
+        drum (group.count(boxes) - at_box) {
+            @box = group.get(boxes, at_box)
+            @members = group.count(node_ops.plain(box.node)) - 2
+            drum (members - at_member) {
+                @member = node_ops.part(box.node, at_member + 2)
+                at_member = at_member + 1
+                @method = (node_ops.tag(member) == "subject-skill")
+                (method == yes) {
+                    method = dict.has(reached, node_ops.part(member, 1))
+                }
+                (method == yes) {
+                    @name = "{box.name}."
+                    name = str.concat(name, node_ops.part(member, 1))
+                    @params = group.concat(["$self"], node_ops.part(member, 2))
+                    forging = function_ops.compile_function(forging, name, params, node_ops.part(member, 3), box.name, node_ops.module_name(box.node))
+                    out no
+                }
+            }
+            at_box = at_box + 1
+            at_member = 0
+        }
+        out yes
+    }
+
+    skill next_dispatch() {
+        @waiting = forging.dispatches
+        (at_dispatch < group.count(waiting)) {
+            forging = function_ops.compile_dispatch(forging, group.get(waiting, at_dispatch))
+            at_dispatch = at_dispatch + 1
+            out no
+        }
+        out yes
+    }
+
+    skill begin_build(ast, heap_bytes, executor, platform, source, signals) {
+        ((state == Forge.IDLE) == no) {
+            quench()
+        }
+        out light(ast, heap_bytes, executor, platform, source, signals)
+    }
+
+    skill build_step() {
+        (state == Forge.SEALED) {
+            out yes
+        }
+        @spent = work()
+        (spent == yes) {
+            proceed()
+        }
+        out (state == Forge.SEALED)
+    }
+
+    skill forged() {
+        out forging
+    }
+
+    skill compile_state_from(ast, heap_bytes, executor, platform, source, signals) {
+        begin_build(ast, heap_bytes, executor, platform, source, signals)
+        always {
+            (build_step() == yes) { leave }
+        }
+        out forging
     }
 
     skill compile_machine(ast, heap_bytes, executor, platform) {
