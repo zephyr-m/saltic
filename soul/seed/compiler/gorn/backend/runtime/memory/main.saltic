@@ -1,8 +1,9 @@
 -- memory — рантайм памяти: rt_alloc и регионы (выход из навыка сжимает кучу,
 -- перенося наружу только живые объекты), а дети — хранилище долгого: store
 -- (страницы, классы, прогоны), move (переезд значения в хранилище), cycles
--- (проверка цикла при записи), quarantine (освобождение без рёбер при выходе
--- региона), room и shelf (комната состояния на своих полках); общие обходы и метки — walk. Модель и биты слова учёта — memory.model.
+-- (проверка цикла при записи), abandoned (список брошенного), turn (этаж: вход
+-- и выход навыка и always), room и shelf (комната состояния на своих полках);
+-- общие обходы и метки — walk. Модель и биты слова учёта — memory.model.
 -- Регистры — роли договора backend: HEAP_TOP — вершина кучи, STORE_BOTTOM — низ
 -- хранилища (растёт вниз), REGION_MARK — метка региона, STACK_LIMIT — граница стека.
 -- Куча: [saltic_heap_start, HEAP_TOP) — регионы, [STORE_BOTTOM, конец квоты) —
@@ -13,11 +14,11 @@
 -- emit_out_of_memory(billet) — ERROR_MEMORY_EXHAUSTED вызывающему текущего навыка
 --     или выход процесса; emit_stack_exhausted — rt_stack_exhausted: ERROR_STACK_EXHAUSTED
 -- emit_region_exit(billet) — rt_region_exit(VALUE, ERROR, ARG2 = REGION_EXIT_VALUE_SKIPPED
---     — значение не корень, ARG3 — откуда сканировать стек при разборе карантина):
---     копирование, перенос, сжатие, потом rt_quarantine_sweep (и когда регион пуст)
+--     — значение не корень): копирование, перенос, сжатие
 -- emit_region_forward / emit_region_relocate / emit_region_restore(billet)
 --     — посетители одного указателя в ARG7; объект, переехавший в хранилище
---     (FORWARDED), копировальщик не копирует — подставляет адрес переезда
+--     (FORWARDED), копировальщик не копирует — подставляет адрес переезда;
+--     указатель хранилища уходит наверх — метка не глубже текущего этажа (emit_lift)
 -- Сдвиг переноса — слово walk.DELTA_LABEL в bss; нехватка места при копировании —
 --     флаг walk.ABORT_LABEL, rt_region_exit откатывает (.L_region_abort)
 -- emit_block_walk / emit_copies_walk / emit_slide — части выхода региона
@@ -36,7 +37,7 @@ use compiler.gorn.backend.runtime.memory.walk
 use compiler.gorn.backend.runtime.memory.store
 use compiler.gorn.backend.runtime.memory.move
 use compiler.gorn.backend.runtime.memory.cycles
-use compiler.gorn.backend.runtime.memory.quarantine
+use compiler.gorn.backend.runtime.memory.abandoned
 use compiler.gorn.backend.runtime.memory.room
 use compiler.gorn.backend.runtime.memory.room.shelf
 use compiler.gorn.backend.runtime.memory.turn
@@ -52,7 +53,7 @@ Memory = Box {
     walks = walk.Walk {},
     cycle_check = cycles.Cycles {},
     moves = move.Move {},
-    isolation = quarantine.Quarantine {},
+    isolation = abandoned.Abandoned {},
     stores = store.Store {},
     rooms = room.Room {},
     shelves = shelf.Shelf {},
@@ -85,8 +86,7 @@ Memory = Box {
         billet = executor.load_immediate(billet, backend.VALUE, abi.NONE)
         billet = executor.load_immediate(billet, backend.ERROR, abi.ERROR_MEMORY_EXHAUSTED)
         billet = executor.load_immediate(billet, backend.ARG2, model.REGION_EXIT_VALUE_SKIPPED)
-        billet = executor.move(billet, backend.ARG3, backend.FRAME)
-        billet = executor.call(billet, "rt_region_exit")
+        billet = executor.call(billet, "rt_skill_leave")
         billet = executor.load(billet, backend.RETURN, backend.FRAME, constant_ops.return_address_load_offset(billet.words))
         billet = executor.load(billet, backend.REGION_MARK, backend.FRAME, constant_ops.region_mark_load_offset(billet.words))
         billet = executor.load(billet, backend.SCRATCH0, backend.FRAME, constant_ops.previous_frame_load_offset(billet.words))
@@ -125,7 +125,7 @@ Memory = Box {
         billet = executor.label(billet, "rt_region_forward")
         billet = walks.emit_pointer_address(billet, ".L_region_forward_done")
         billet = executor.branch_less_unsigned(billet, backend.SCRATCH2, backend.REGION_MARK, ".L_region_forward_done")
-        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH2, backend.ARG3, ".L_region_forward_done")
+        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH2, backend.ARG3, ".L_region_forward_lift")
         billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
         billet = executor.and_immediate(billet, backend.SCRATCH1, backend.SCRATCH3, model.FORWARDED)
         billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_region_forward_stored")
@@ -150,11 +150,15 @@ Memory = Box {
         billet = executor.or(billet, backend.ARG7, backend.ARG4, backend.SCRATCH0)
         billet = executor.add(billet, backend.ARG4, backend.ARG4, backend.SCRATCH4)
         billet = executor.ret(billet)
-        billet = executor.label(billet, ".L_region_forward_stored")
-        billet = executor.and_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, abi.PAYLOAD_MASK)
         billet = executor.label(billet, ".L_region_forward_moved")
         billet = executor.or(billet, backend.ARG7, backend.SCRATCH3, backend.SCRATCH0)
         billet = executor.label(billet, ".L_region_forward_done")
+        billet = executor.ret(billet)
+        billet = executor.label(billet, ".L_region_forward_stored")
+        billet = executor.and_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, abi.PAYLOAD_MASK)
+        billet = executor.or(billet, backend.ARG7, backend.SCRATCH3, backend.SCRATCH0)
+        billet = executor.label(billet, ".L_region_forward_lift")
+        billet = walks.emit_lift(billet, backend.ARG7, ".L_region_forward")
         billet = executor.ret(billet)
         billet = executor.label(billet, ".L_region_forward_full")
         billet = executor.load_address(billet, backend.SCRATCH3, walk.ABORT_LABEL, 0)
@@ -294,7 +298,7 @@ Memory = Box {
         billet = cycle_check.emit_store_visit_reach(billet)
         billet = cycle_check.emit_cycle_reach(billet)
         billet = isolation.emit_store_visit_drop(billet)
-        billet = isolation.emit_quarantine(billet)
+        billet = isolation.emit_abandoned(billet)
         billet = shelves.emit_room_cell(billet)
         billet = rooms.emit_room_copy(billet)
         billet = rooms.emit_room_put(billet)
@@ -302,6 +306,7 @@ Memory = Box {
         billet = rooms.emit_room_turn(billet)
         billet = rooms.emit_room_settle(billet)
         billet = turns.emit_turn(billet)
+        billet = turns.emit_floor(billet)
         billet = owners.emit_owner(billet)
         @executor = billet.executor
         @words = billet.words

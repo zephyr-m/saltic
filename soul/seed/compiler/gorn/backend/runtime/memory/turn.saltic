@@ -1,99 +1,76 @@
--- turn — оборот: граница, на которой умирает брошенное (решение автора
--- 27.11.2026, «вариант Г»). Граница — конец оборота самого внешнего always;
--- вложенный always и событие машины границей не считаются (rt_turn_depth —
--- глубина always). На входе во внешний always прежний список брошенного
--- откладывается (rt_turn_aside_page / _count): то, что бросили кадры выше, они
--- же могут держать; на выходе — возвращается в общий список. На конце оборота
--- внешние переменные навыка с always держат свои значения ребром: значение
--- переезжает в хранилище и получает счётчик +1 на время разбора списка
--- (rt_turn_hold), потом −1 (rt_turn_free; ноль — снова в список).
+-- turn — этаж: граница, на которой умирает брошенное. Этаж (слово rt_floor) — +1
+-- на входе навыка и на открытии always, −1 на выходе; удар drum этажом не
+-- считается. Кадр навыка хранит этаж вызывающего и длину списка брошенного на
+-- входе; оборот always — длину в своём слоте (codegen/endless). На выходе этажа
+-- разбирается только легшее за его время (memory/abandoned), и только если
+-- список рос. Метка объекта хранилища — самый верхний этаж, который его видел:
+-- чтение поля (rt_box_get), out наверх (rt_skill_leave и rt_region_exit),
+-- переезд в хранилище — этаж региона, где жил оригинал (rt_floor_of: выше
+-- метки региона — текущий; ниже — этаж вызывающего из кадра, где адрес не ниже
+-- сохранённой метки; так объект доживёт дольше, но не умрёт раньше). Кадр вне
+-- стека [STACK, rt_stack_base] или не выше предыдущего — чужой: обход стоит,
+-- этаж 0 (самый верхний — объект живёт до конца программы, по мусору не ходим).
+-- Отложенную ошибку рантайма памяти (слово rt_fault: счётчик рёбер полон,
+-- стек кончился у rt_lift_deep) отдаёт ближайший выход навыка (rt_skill_leave).
+-- На конце оборота внешние переменные навыка с always держат свои значения
+-- ребром: переезд в хранилище, счётчик +1 на время разбора (rt_turn_hold), потом
+-- −1 (rt_turn_free; ноль — снова в список, уже в окно следующего оборота).
 -- Команды — методами billet.executor (договор backend).
 --
--- emit_turn(billet) — rt_turn_open / rt_turn_close (вход и любой выход always;
---     VALUE и ERROR не трогают), rt_turn_end (конец оборота: разбор списка,
---     если always внешний), rt_turn_hold(VALUE слово) -> слово в хранилище;
---     rt_turn_free(VALUE слово)
+-- emit_turn(billet) — rt_turn_open -> ARG3 длина списка / rt_turn_close (вход и
+--     любой выход always; VALUE и ERROR не трогают), rt_turn_end(ARG3 длина на
+--     начале оборота) -> ARG3 длина после разбора, rt_turn_hold(VALUE слово) ->
+--     слово в хранилище; rt_turn_free(VALUE слово)
+-- emit_floor(billet) — вход этажа делает пролог навыка (functions);
+--     rt_skill_leave(VALUE, ERROR, ARG2) — выход навыка: этаж из кадра, метка out,
+--     rt_region_exit (список не рос — прыжком), разбор; rt_floor_of(ARG7 адрес
+--     оригинала) -> SCRATCH3 метка на своём месте в слове учёта (портит SCRATCH0…3)
+-- step_floor(billet, delta) — rt_floor += delta
 
 use compiler.contract.abi
 use compiler.gorn.memory.model
+use compiler.gorn.constants
 use compiler.gorn.backend
 use compiler.gorn.backend.runtime.tails
 use compiler.gorn.backend.runtime.memory.walk
 
 Turn = Box {
     endings = tails.Tails {},
-    walks = walk.Walk {}
+    walks = walk.Walk {},
+    constant_ops = constants.Constants {}
 
-    skill outermost(billet, skip) {
+    skill step_floor(billet, delta) {
         @executor = billet.executor
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.TURN_DEPTH_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH0, 0)
-        billet = executor.add_immediate(billet, backend.SCRATCH0, backend.SCRATCH0, -1)
-        out executor.branch_nonzero(billet, backend.SCRATCH0, skip)
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.FLOOR_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
+        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, delta)
+        out executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
     }
 
     skill emit_turn(billet) {
         @executor = billet.executor
-        @words = billet.words
-        @w = words.bytes
+        @w = billet.words.bytes
         billet = executor.label(billet, "rt_turn_open")
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.TURN_DEPTH_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.add_immediate(billet, backend.SCRATCH2, backend.SCRATCH1, 1)
-        billet = executor.store(billet, backend.SCRATCH2, backend.SCRATCH0, 0)
-        billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_turn_open_done")
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.QUARANTINE_PAGE_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.TURN_ASIDE_PAGE_LABEL, 0)
-        billet = executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.QUARANTINE_COUNT_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.TURN_ASIDE_COUNT_LABEL, 0)
-        billet = executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_PAGE_LABEL, 0)
-        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
-        billet = executor.label(billet, ".L_turn_open_done")
+        billet = step_floor(billet, 1)
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.ABANDONED_COUNT_LABEL, 0)
+        billet = executor.load(billet, backend.ARG3, backend.SCRATCH0, 0)
         billet = executor.ret(billet)
 
         billet = executor.label(billet, "rt_turn_close")
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.TURN_DEPTH_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, -1)
-        billet = executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_turn_close_done")
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.TURN_ASIDE_PAGE_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH0, 0)
-        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.QUARANTINE_PAGE_LABEL, 0)
-        billet = executor.label(billet, ".L_turn_close_tail")
-        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.branch_zero(billet, backend.SCRATCH1, ".L_turn_close_link")
-        billet = executor.move(billet, backend.SCRATCH0, backend.SCRATCH1)
-        billet = executor.jump(billet, ".L_turn_close_tail")
-        billet = executor.label(billet, ".L_turn_close_link")
-        billet = executor.store(billet, backend.SCRATCH2, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.TURN_ASIDE_COUNT_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH0, 0)
-        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.QUARANTINE_COUNT_LABEL, 0)
-        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.add(billet, backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH2)
-        billet = executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
-        billet = executor.load_address(billet, backend.SCRATCH0, walk.SWEEP_PAGE_LABEL, 0)
-        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
-        billet = executor.label(billet, ".L_turn_close_done")
+        billet = step_floor(billet, -1)
         billet = executor.ret(billet)
 
         billet = executor.label(billet, "rt_turn_end")
-        billet = outermost(billet, ".L_turn_end_inner")
-        billet = executor.jump(billet, "rt_quarantine_drain")
-        billet = executor.label(billet, ".L_turn_end_inner")
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.ABANDONED_COUNT_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
+        billet = executor.branch_equal(billet, backend.SCRATCH1, backend.ARG3, ".L_turn_end_same")
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.FLOOR_LABEL, 0)
+        billet = executor.load(billet, backend.ARG2, backend.SCRATCH0, 0)
+        billet = executor.jump(billet, "rt_abandoned_sweep")
+        billet = executor.label(billet, ".L_turn_end_same")
         billet = executor.ret(billet)
 
         billet = executor.label(billet, "rt_turn_hold")
-        billet = outermost(billet, ".L_turn_hold_plain")
         billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
         billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
         billet = executor.load_address(billet, backend.SCRATCH1, walk.CYCLE_BOX_LABEL, 0)
@@ -112,21 +89,85 @@ Turn = Box {
         billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
         billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
         billet = executor.ret(billet)
-        billet = executor.label(billet, ".L_turn_hold_plain")
-        billet = endings.succeeded(billet)
 
         billet = executor.label(billet, "rt_turn_free")
-        billet = outermost(billet, ".L_turn_free_done")
         billet = executor.move(billet, backend.ARG7, backend.VALUE)
         billet = walks.emit_store_pointer(billet, ".L_turn_free_done")
         billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = walks.emit_saturated(billet, backend.SCRATCH3, ".L_turn_free_done")
         billet = executor.add_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, -model.STORE_RC_UNIT)
         billet = executor.store(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH3, model.STORE_RC_SHIFT)
+        billet = walks.emit_count(billet, backend.SCRATCH1, backend.SCRATCH3)
         billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_turn_free_done")
         billet = executor.move(billet, backend.VALUE, backend.SCRATCH2)
-        billet = executor.jump(billet, "rt_quarantine_add")
+        billet = executor.jump(billet, "rt_abandoned_add")
         billet = executor.label(billet, ".L_turn_free_done")
         out endings.succeeded(billet)
+    }
+
+    skill emit_floor(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        @floor_slot = constant_ops.floor_load_offset(words)
+        @mark_slot = constant_ops.list_mark_load_offset(words)
+        billet = executor.label(billet, "rt_skill_leave")
+        billet = executor.load(billet, backend.SCRATCH1, backend.FRAME, floor_slot)
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.FLOOR_LABEL, 0)
+        billet = executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.FAULT_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
+        billet = executor.branch_zero(billet, backend.SCRATCH1, ".L_skill_leave_clean")
+        billet = executor.store_zero(billet, backend.SCRATCH0, 0)
+        billet = executor.move(billet, backend.ERROR, backend.SCRATCH1)
+        billet = executor.load_immediate(billet, backend.VALUE, abi.NONE)
+        billet = executor.load_immediate(billet, backend.ARG2, model.REGION_EXIT_VALUE_SKIPPED)
+        billet = executor.label(billet, ".L_skill_leave_clean")
+        billet = executor.branch_nonzero(billet, backend.ARG2, ".L_skill_leave_lifted")
+        billet = walks.emit_lift(billet, backend.VALUE, ".L_skill_leave")
+        billet = executor.load(billet, backend.ARG3, backend.FRAME, mark_slot)
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.ABANDONED_COUNT_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
+        billet = executor.jump_if_equal(billet, backend.SCRATCH1, backend.ARG3, "rt_region_exit")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.call(billet, "rt_region_exit")
+        billet = executor.load(billet, backend.ARG3, backend.FRAME, mark_slot)
+        billet = executor.load(billet, backend.ARG2, backend.FRAME, floor_slot)
+        billet = executor.add_immediate(billet, backend.ARG2, backend.ARG2, 1)
+        billet = executor.call(billet, "rt_abandoned_sweep")
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+        billet = executor.ret(billet)
+
+        billet = executor.label(billet, "rt_floor_of")
+        billet = executor.branch_greater_equal_unsigned(billet, backend.ARG7, backend.STORE_BOTTOM, ".L_floor_of_now")
+        billet = executor.branch_greater_equal_unsigned(billet, backend.ARG7, backend.REGION_MARK, ".L_floor_of_now")
+        billet = executor.move(billet, backend.SCRATCH2, backend.FRAME)
+        billet = executor.move(billet, backend.SCRATCH0, backend.STACK)
+        billet = executor.load_immediate(billet, backend.SCRATCH3, 0)
+        billet = executor.label(billet, ".L_floor_of_frame")
+        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH0, backend.SCRATCH2, ".L_floor_of_found")
+        billet = executor.load_address(billet, backend.SCRATCH1, walk.STACK_BASE_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH1, 0)
+        billet = executor.branch_less_unsigned(billet, backend.SCRATCH1, backend.SCRATCH2, ".L_floor_of_found")
+        billet = executor.move(billet, backend.SCRATCH0, backend.SCRATCH2)
+        billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH2, constant_ops.region_mark_load_offset(words))
+        billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, floor_slot)
+        billet = executor.branch_greater_equal_unsigned(billet, backend.ARG7, backend.SCRATCH1, ".L_floor_of_found")
+        billet = executor.load(billet, backend.SCRATCH2, backend.SCRATCH2, constant_ops.previous_frame_load_offset(words))
+        billet = executor.load_immediate(billet, backend.SCRATCH3, 0)
+        billet = executor.jump(billet, ".L_floor_of_frame")
+        billet = executor.label(billet, ".L_floor_of_now")
+        billet = executor.load_address(billet, backend.SCRATCH0, walk.FLOOR_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH0, 0)
+        billet = executor.label(billet, ".L_floor_of_found")
+        billet = executor.load_immediate(billet, backend.SCRATCH0, -1)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH0, backend.SCRATCH0, walks.floor_shift(words))
+        billet = executor.branch_less_unsigned(billet, backend.SCRATCH3, backend.SCRATCH0, ".L_floor_of_fits")
+        billet = executor.move(billet, backend.SCRATCH3, backend.SCRATCH0)
+        billet = executor.label(billet, ".L_floor_of_fits")
+        billet = executor.shift_left(billet, backend.SCRATCH3, backend.SCRATCH3, walks.floor_shift(words))
+        out executor.ret(billet)
     }
 }

@@ -1,30 +1,33 @@
--- walk — общее у рантайма памяти: метки слов bss и начала кучи, разбор
--- слова (тег, адрес; указатель региона / хранилища), размер объекта и обход
--- слов-указателей одного объекта посетителем. Все части памяти (store, move,
--- cycles, quarantine и сам memory) берут отсюда — так между ними нет циклов модулей.
+-- walk — общее у рантайма памяти: метки bss, разбор слова (тег, адрес; регион /
+-- хранилище), счётчик и метка этажа в слове учёта, размер объекта и обход его
+-- слов-указателей посетителем. Все части памяти берут отсюда — без циклов модулей.
 -- Команды — методами billet.executor (договор backend).
 --
--- *_LABEL — имена слов bss (резервирует memory.append_runtime) и saltic_heap_start
--- POINTER_TAG_COUNT / KIND_LIMIT — теги указателей и предел видов объектов
--- emit_pointer_address(billet, skip) — ARG7: не указатель — на skip; иначе
---     SCRATCH0 = тег, SCRATCH2 = адрес
--- emit_region_pointer / emit_store_pointer(billet, skip) — то же, но на skip и
---     когда адрес не в регионе [heap_start, STORE_BOTTOM) / не в хранилище
---     [STORE_BOTTOM, rt_store_top): константы программы бывают и выше кучи
---     (Android грузит библиотеку высоко) — без верхней границы рантайм писал
---     им в заголовок (SCRATCH1 занят под границу). Хранилище здесь — только
---     ячейки и прогоны со счётом рёбер: адрес на полке комнаты (страница с
---     пометкой STORE_KIND_ROOM) — тоже на skip, у вещей комнаты счёта нет
+-- *_LABEL — слова bss (резервирует memory.append_runtime) и saltic_heap_start;
+--     POINTER_TAG_COUNT / KIND_LIMIT — теги указателей и предел видов объектов;
+--     FLOOR_LABEL — этаж, FAULT_LABEL — отложенная ошибка (её отдаёт выход навыка)
+-- emit_pointer_address / emit_pointer_word(billet, [word,] skip) — слово (ARG7):
+--     не указатель — на skip; иначе SCRATCH0 = тег, SCRATCH2 = адрес
+-- emit_region_pointer / emit_store_pointer / emit_store_word(billet, [word,] skip) —
+--     то же, но на skip и когда адрес не в регионе [heap_start, STORE_BOTTOM) / не
+--     в хранилище [STORE_BOTTOM, rt_store_top) (константы бывают выше кучи;
+--     SCRATCH1 занят под границу) или на полке комнаты (STORE_KIND_ROOM)
 -- emit_shelf_pointer(billet, skip) — SCRATCH2 = адрес не ниже STORE_BOTTOM: на skip,
 --     если это не полка комнаты (портит только SCRATCH1)
+-- floor_bits / floor_shift(words) — метка этажа: верхние биты слова учёта
+--     (STORE_FLOOR_NARROW на 4 байтах, STORE_FLOOR_WIDE на 8), счётчик рёбер — под ней
+-- emit_count(billet, target, flags) — счётчик рёбер; emit_saturated(billet, flags,
+--     skip) — полон (навсегда) — на skip; emit_fault(billet, code) — отложить ошибку
+-- emit_floor_now(billet, target, scratch, prefix) — target = текущий этаж, не
+--     глубже предела метки, сдвинутый на место метки
+-- emit_lift(billet, word, prefix) — указатель хранилища в word: метка = min(метка,
+--     текущий этаж), у отпущенного — и детям (rt_lift_deep); портит SCRATCH0…SCRATCH3
 -- emit_object_size(billet, size, object) — байты объекта с заголовком, кратно 8
 -- emit_visit(billet, visitor, base, offset) — слово по адресу через посетителя
--- emit_object_walk(billet, visitor, prefix) — слова-указатели объекта в ERROR:
---     группа — элементы, Box — значения полей, дерево — корень и хвост, строка —
---     ничего; ARG2 — осталось, ARG6 — адрес слова, шаг — слово rt_walk_stride
---     (регистры посетитель вправе портить все, кроме ARG2…ARG6)
--- emit_object_front(billet, visitor, prefix, cap) — то же, но не больше cap первых
---     слов (0 — все); emit_object_walk — это emit_object_front с cap 0
+-- emit_object_walk / emit_object_front(billet, visitor, prefix[, cap]) — слова-
+--     указатели объекта в ERROR (группа, Box, дерево; не больше cap первых, 0 —
+--     все); ARG2 — осталось, ARG6 — адрес слова, шаг — слово rt_walk_stride
+--     (посетитель вправе портить всё, кроме ARG2…ARG6)
 -- reserve_word(billet, label) — слово bss с меткой
 
 use compiler.contract.abi
@@ -46,16 +49,10 @@ STORE_BITMAP_LABEL = "rt_store_bitmap"
 STORE_PARTIAL_LABEL = "rt_store_partial"
 STORE_CLASSES_LABEL = "rt_store_classes"
 WALK_STRIDE_LABEL = "rt_walk_stride"
-QUARANTINE_PAGE_LABEL = "rt_quarantine_page"
-QUARANTINE_COUNT_LABEL = "rt_quarantine_count"
-SWEEP_BUDGET_LABEL = "rt_sweep_budget"
-SWEEP_LEFT_LABEL = "rt_sweep_left"
-SWEEP_PAGE_LABEL = "rt_sweep_page"
-SWEEP_PREV_LABEL = "rt_sweep_prev"
-SWEEP_INDEX_LABEL = "rt_sweep_index"
-SWEEP_ENTRY_LABEL = "rt_sweep_entry"
-SWEEP_BUSY_LABEL = "rt_sweep_busy"
-SWEEP_BATCH_LABEL = "rt_sweep_batch"
+ABANDONED_PAGE_LABEL = "rt_abandoned_page"
+ABANDONED_COUNT_LABEL = "rt_abandoned_count"
+FLOOR_LABEL = "rt_floor"
+FAULT_LABEL = "rt_fault"
 CYCLE_BOX_LABEL = "rt_cycle_box"
 MOVE_ERROR_LABEL = "rt_move_error"
 MOVE_BYTES_LABEL = "rt_move_bytes"
@@ -67,22 +64,23 @@ REACH_END_LABEL = "rt_reach_end"
 REACH_DELTA_LABEL = "rt_reach_delta"
 REACH_LIMIT_LABEL = "rt_reach_limit"
 ROOM_NOW_LABEL = "rt_room_now"
-TURN_DEPTH_LABEL = "rt_turn_depth"
 SUSPECT_BASE_LABEL = "rt_suspect_base"
 SUSPECT_END_LABEL = "rt_suspect_end"
 MOVE_OUTSIDE_LABEL = "rt_move_outside"
-TURN_ASIDE_PAGE_LABEL = "rt_turn_aside_page"
-TURN_ASIDE_COUNT_LABEL = "rt_turn_aside_count"
-BSS_WORDS = [DELTA_LABEL, ABORT_LABEL, STACK_BASE_LABEL, STORE_FLOOR_LABEL, STORE_TOP_LABEL, STORE_BITMAP_LABEL, WALK_STRIDE_LABEL, QUARANTINE_PAGE_LABEL, QUARANTINE_COUNT_LABEL, SWEEP_BUDGET_LABEL, SWEEP_LEFT_LABEL, SWEEP_PAGE_LABEL, SWEEP_PREV_LABEL, SWEEP_INDEX_LABEL, SWEEP_ENTRY_LABEL, SWEEP_BUSY_LABEL, SWEEP_BATCH_LABEL, CYCLE_BOX_LABEL, MOVE_ERROR_LABEL, MOVE_BYTES_LABEL, MOVE_FLAG_LABEL, REACH_BOX_LABEL, REACH_FOUND_LABEL, REACH_OVER_LABEL, REACH_END_LABEL, REACH_DELTA_LABEL, REACH_LIMIT_LABEL, ROOM_NOW_LABEL, TURN_DEPTH_LABEL, TURN_ASIDE_PAGE_LABEL, TURN_ASIDE_COUNT_LABEL, SUSPECT_BASE_LABEL, SUSPECT_END_LABEL, MOVE_OUTSIDE_LABEL]
+BSS_WORDS = [DELTA_LABEL, ABORT_LABEL, STACK_BASE_LABEL, STORE_FLOOR_LABEL, STORE_TOP_LABEL, STORE_BITMAP_LABEL, WALK_STRIDE_LABEL, ABANDONED_PAGE_LABEL, ABANDONED_COUNT_LABEL, FLOOR_LABEL, FAULT_LABEL, CYCLE_BOX_LABEL, MOVE_ERROR_LABEL, MOVE_BYTES_LABEL, MOVE_FLAG_LABEL, REACH_BOX_LABEL, REACH_FOUND_LABEL, REACH_OVER_LABEL, REACH_END_LABEL, REACH_DELTA_LABEL, REACH_LIMIT_LABEL, ROOM_NOW_LABEL, SUSPECT_BASE_LABEL, SUSPECT_END_LABEL, MOVE_OUTSIDE_LABEL]
 
 Walk = Box {
     skill emit_pointer_address(billet, skip) {
+        out emit_pointer_word(billet, backend.ARG7, skip)
+    }
+
+    skill emit_pointer_word(billet, word, skip) {
         @executor = billet.executor
-        billet = executor.and_immediate(billet, backend.SCRATCH0, backend.ARG7, abi.TAG_MASK)
+        billet = executor.and_immediate(billet, backend.SCRATCH0, word, abi.TAG_MASK)
         billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH0, -abi.TAG_STRING)
         billet = executor.set_less_unsigned_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, POINTER_TAG_COUNT)
         billet = executor.branch_zero(billet, backend.SCRATCH1, skip)
-        out executor.and_immediate(billet, backend.SCRATCH2, backend.ARG7, abi.PAYLOAD_MASK)
+        out executor.and_immediate(billet, backend.SCRATCH2, word, abi.PAYLOAD_MASK)
     }
 
     skill emit_region_pointer(billet, skip) {
@@ -95,8 +93,12 @@ Walk = Box {
     }
 
     skill emit_store_pointer(billet, skip) {
+        out emit_store_word(billet, backend.ARG7, skip)
+    }
+
+    skill emit_store_word(billet, word, skip) {
         @executor = billet.executor
-        billet = emit_pointer_address(billet, skip)
+        billet = emit_pointer_word(billet, word, skip)
         billet = executor.branch_less_unsigned(billet, backend.SCRATCH2, backend.STORE_BOTTOM, skip)
         billet = executor.load_address(billet, backend.SCRATCH1, STORE_TOP_LABEL, 0)
         billet = executor.load(billet, backend.SCRATCH1, backend.SCRATCH1, 0)
@@ -106,6 +108,80 @@ Walk = Box {
         billet = executor.load32(billet, backend.SCRATCH1, backend.SCRATCH1, abi.OBJECT_HEADER_KIND_OFFSET)
         billet = executor.add_immediate(billet, backend.SCRATCH1, backend.SCRATCH1, -model.STORE_KIND_ROOM)
         out executor.branch_zero(billet, backend.SCRATCH1, skip)
+    }
+
+    skill floor_bits(words) {
+        (words.bytes == 4) {
+            out model.STORE_FLOOR_NARROW
+        }
+        out model.STORE_FLOOR_WIDE
+    }
+
+    skill floor_shift(words) {
+        out words.bits - floor_bits(words)
+    }
+
+    skill emit_fault(billet, code) {
+        @executor = billet.executor
+        billet = executor.load_address(billet, backend.SCRATCH0, FAULT_LABEL, 0)
+        billet = executor.load_immediate(billet, backend.SCRATCH1, code)
+        out executor.store(billet, backend.SCRATCH1, backend.SCRATCH0, 0)
+    }
+
+    skill emit_saturated(billet, flags, skip) {
+        @executor = billet.executor
+        billet = executor.add_immediate(billet, backend.SCRATCH1, flags, model.STORE_RC_UNIT)
+        billet = emit_count(billet, backend.SCRATCH1, backend.SCRATCH1)
+        out executor.branch_zero(billet, backend.SCRATCH1, skip)
+    }
+
+    skill emit_count(billet, target, flags) {
+        @executor = billet.executor
+        @bits = floor_bits(billet.words)
+        billet = executor.shift_left(billet, target, flags, bits)
+        out executor.shift_right_unsigned(billet, target, target, bits + model.STORE_RC_SHIFT)
+    }
+
+    skill emit_floor_now(billet, target, scratch, prefix) {
+        @executor = billet.executor
+        billet = executor.load_address(billet, scratch, FLOOR_LABEL, 0)
+        billet = executor.load(billet, target, scratch, 0)
+        billet = executor.load_immediate(billet, scratch, -1)
+        billet = executor.shift_right_unsigned(billet, scratch, scratch, floor_shift(billet.words))
+        billet = executor.branch_less_unsigned(billet, target, scratch, "{prefix}_floor")
+        billet = executor.move(billet, target, scratch)
+        billet = executor.label(billet, "{prefix}_floor")
+        out executor.shift_left(billet, target, target, floor_shift(billet.words))
+    }
+
+    skill emit_lift(billet, word, prefix) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        @shift = floor_shift(billet.words)
+        @done = "{prefix}_lifted"
+        billet = emit_store_word(billet, word, done)
+        billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.shift_right_unsigned(billet, backend.SCRATCH1, backend.SCRATCH3, shift)
+        billet = executor.load_address(billet, backend.SCRATCH0, FLOOR_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH0, 0)
+        billet = executor.branch_greater_equal_unsigned(billet, backend.SCRATCH0, backend.SCRATCH1, done)
+        billet = executor.sub(billet, backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH0)
+        billet = executor.shift_left(billet, backend.SCRATCH1, backend.SCRATCH1, shift)
+        billet = executor.sub(billet, backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH1)
+        billet = executor.store(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.and_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, model.STORE_RELEASED)
+        billet = executor.branch_zero(billet, backend.SCRATCH3, done)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * 2)
+        billet = executor.store(billet, backend.ERROR, backend.STACK, w)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, 0)
+        billet = executor.move(billet, backend.VALUE, backend.SCRATCH2)
+        billet = executor.call(billet, "rt_lift_deep")
+        billet = executor.load(billet, backend.VALUE, backend.STACK, 0)
+        billet = executor.load(billet, backend.ERROR, backend.STACK, w)
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * 2)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+        out executor.label(billet, done)
     }
 
     skill emit_shelf_pointer(billet, skip) {

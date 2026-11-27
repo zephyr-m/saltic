@@ -1,0 +1,163 @@
+-- floors — брошенное умирает на выходе навыка (этаж), без always: долгий drum,
+-- где вызванный навык перезаписывает поле Box, держит хранилище ровно (рост
+-- между снимками — 0 байт). Старое значение, которое вызывающий успел
+-- прочитать в переменную, цело, когда вызванный перезаписал поле; значение,
+-- которое вызванный отдал наверх через out, — тоже; запись в Box вызывающего
+-- из метода (Box переезжает в хранилище из чужого региона) не теряет старого.
+-- Толпа: CROWD мест хранят одну строку — на слове 4 байта счётчик рёбер (14 бит)
+-- полон: честная ошибка EdgesOverflow на выходе навыка, строка жива навсегда;
+-- на 8 байтах счётчик вмещает — строка на месте.
+--
+-- Thing { n, text } — значение поля; Holder { thing } — долгое состояние;
+--     Holder.renew(n) — метод пишет в своё поле
+-- put(holder, n) — перезапись поля из навыка; swap(holder, n) -> прежнее значение
+-- churn(holder, turns) — turns перезаписей без always
+-- crowd(n) -> строка, которую держат n мест группы в хранилище
+-- CASES — случаи; program(chosen) — один случай, "" — все, "список" — имена случаев
+
+use core.group
+use craft.testing
+use tests.memory.meter
+
+TURNS = 200000
+CROWD = 20000
+SHARED = "одна строка на всех"
+OVERFLOW = "у объекта слишком много ссылок: счётчик рёбер переполнен, объект останется навсегда"
+WARM = 1000
+CASES = ["drum без always", "старое значение у вызывающего", "старое значение через out", "метод пишет в Box вызывающего", "толпа ссылок"]
+
+Thing = Box {
+    n = 0,
+    text = ""
+}
+
+Holder = Box {
+    thing = Thing {},
+    note = "",
+    crowd = []
+
+    skill renew(n) {
+        thing = Thing {
+            n = n,
+            text = "метод {n}"
+        }
+        out none
+    }
+}
+
+skill put(holder, n) {
+    holder.thing = Thing {
+        n = n,
+        text = "значение {n}"
+    }
+    out none
+}
+
+skill swap(holder, n) {
+    @old = holder.thing
+    put(holder, n)
+    out old
+}
+
+skill churn(holder, turns) {
+    drum (turns) {
+        put(holder, beat)
+    }
+    out none
+}
+
+skill flat(suite) {
+    @holder = Holder {}
+    churn(holder, WARM)
+    @before = meter.snap()
+    churn(holder, TURNS)
+    @after = meter.snap()
+    @grown = meter.grown(before, after)
+    meter.metric("drum без always: рост хранилища, байт", group.get(grown, 1))
+    suite = testing.test_equal(suite, "drum без always: хранилище ровно", group.get(grown, 1), 0)
+    out testing.test_equal(suite, "drum без always: последнее значение", holder.thing.n, TURNS - 1)
+}
+
+skill kept(suite) {
+    @holder = Holder {}
+    put(holder, 1)
+    @old = holder.thing
+    put(holder, 2)
+    churn(holder, WARM)
+    suite = testing.test_equal(suite, "у вызывающего: число цело", old.n, 1)
+    out testing.test_equal(suite, "у вызывающего: строка цела", old.text, "значение 1")
+}
+
+skill returned(suite) {
+    @holder = Holder {}
+    put(holder, 1)
+    @old = swap(holder, 2)
+    churn(holder, WARM)
+    suite = testing.test_equal(suite, "через out: число цело", old.n, 1)
+    out testing.test_equal(suite, "через out: строка цела", old.text, "значение 1")
+}
+
+skill method(suite) {
+    @holder = Holder {}
+    holder.renew(1)
+    @old = holder.thing
+    holder.renew(2)
+    drum (WARM) {
+        holder.renew(beat)
+    }
+    suite = testing.test_equal(suite, "метод: старое цело", old.text, "метод 1")
+    out testing.test_equal(suite, "метод: новое на месте", holder.thing.n, WARM - 1)
+}
+
+skill note(holder, text) {
+    holder.note = text
+    out none
+}
+
+skill crowd(n) {
+    @holder = Holder {}
+    note(holder, "{n}")
+    holder.note = "{SHARED}"
+    @shared = holder.note
+    @items = []
+    drum (n) {
+        items = group.add(items, shared)
+    }
+    holder.crowd = items
+    out holder.note
+}
+
+skill crowded(suite) {
+    @seen = crowd(CROWD) rescue |err| { "{err}" }
+    meter.metric("толпа ссылок: чем кончилось", seen)
+    out testing.test_yes(suite, "толпа: строка цела или честная ошибка", (seen == SHARED) ○○ (seen == OVERFLOW))
+}
+
+program(chosen) {
+    @suite = testing.test_new()
+    @cases = CASES
+    (chosen == "список") {
+        out meter.list(CASES)
+    }
+    ((chosen == "") == no) {
+        cases = [chosen]
+    }
+    drum (cases) {
+        (beat == "drum без always") {
+            suite = flat(suite)
+        }
+        (beat == "старое значение у вызывающего") {
+            suite = kept(suite)
+        }
+        (beat == "старое значение через out") {
+            suite = returned(suite)
+        }
+        (beat == "метод пишет в Box вызывающего") {
+            suite = method(suite)
+        }
+        (beat == "толпа ссылок") {
+            suite = crowded(suite)
+        }
+    }
+    out testing.test_finish(suite)
+}

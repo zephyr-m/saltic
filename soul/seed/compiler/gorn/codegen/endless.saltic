@@ -1,7 +1,6 @@
 -- endless — вечный цикл со своим регионом на каждый оборот. В начале оборота
--- REGION_MARK = HEAP_TOP (как вход навыка), в конце — rt_region_exit без значения
--- (ARG3 = STACK: слоты навыка — держатели при разборе карантина): мусор оборота
--- уходит, записи в долгие Box делает хранилище. Если внешняя переменная, которой
+-- REGION_MARK = HEAP_TOP (как вход навыка), в конце — rt_region_exit без значения:
+-- мусор оборота уходит, записи в долгие Box делает хранилище. Если внешняя переменная, которой
 -- тело присваивает, указывает в свежую память оборота, значение переезжает в
 -- хранилище (rt_store_keep) — оборот всё равно убирается; нехватка памяти при
 -- переезде — ошибка навыка.
@@ -10,16 +9,17 @@
 -- перед общим выходом навыка.
 -- Команды — методами billet.executor (договор backend).
 --
--- Оборот — граница смерти брошенного (решение автора 27.11.2026, «вариант Г»):
--- вход и любой выход — rt_turn_open / rt_turn_close; на конце оборота внешние
--- переменные навыка, которые тело читает или пишет (held, кроме фиксированных
--- типов), держат свои значения ребром (rt_turn_hold), список брошенного
--- разбирается (rt_turn_end), потом рёбра снимаются (rt_turn_free). На входе те
--- же значения заранее переезжают в хранилище — на конце оборота памяти под
--- переезд может уже не быть. Ошибка из
--- тела тоже разбирает список: локальные навыка после неё мертвы, держать нечего.
+-- Тело always — этаж выше навыка (memory/turn): вход и любой выход —
+-- rt_turn_open / rt_turn_close; длина списка брошенного на начале оборота — в
+-- слоте $always_list:N. На конце оборота внешние переменные навыка, которые тело
+-- читает или пишет (held, кроме фиксированных типов), держат свои значения
+-- ребром (rt_turn_hold), брошенное за оборот разбирается (rt_turn_end), новая
+-- длина — в слот, потом рёбра снимаются (rt_turn_free: вернувшееся в список
+-- попадает в следующий оборот). На входе те же значения заранее переезжают в
+-- хранилище — на конце оборота памяти под переезд может уже не быть. Ошибка из
+-- тела тоже разбирает оборот: локальные навыка после неё мертвы.
 --
--- Frame { mark, start, end, returning, failing, keep, outer_end,
+-- Frame { mark, list, start, end, returning, failing, keep, outer_end,
 --     outer_failure, outer_exit, kept, held }
 -- head(billet, body) -> Frame; метки навыка сохранены, оборот начат,
 --     выходы тела подменены
@@ -40,6 +40,7 @@ POINTER_TAG_COUNT = abi.TAG_BOX - abi.TAG_STRING + 1
 
 Frame = Box {
     mark = 0,
+    list = 0,
     start = "",
     end = "",
     returning = "",
@@ -80,6 +81,7 @@ Endless = Box {
         billet.current_function.next_always = billet.current_function.next_always + 1
         @frame = Frame {
             mark = billet.slot_of("$always_mark:{number}"),
+            list = billet.slot_of("$always_list:{number}"),
             start = billet.fresh_label("always"),
             end = billet.fresh_label("always_end"),
             returning = billet.fresh_label("always_out"),
@@ -92,6 +94,7 @@ Endless = Box {
             held = holders(billet, body)
         }
         billet = executor.call(billet, "rt_turn_open")
+        billet = executor.store(billet, backend.ARG3, backend.FRAME, frame.list)
         billet = executor.store(billet, backend.REGION_MARK, backend.FRAME, frame.mark)
         (str.bytes(frame.outer_failure) > 0) {
             billet.current_function.failure = frame.failing
@@ -155,7 +158,9 @@ Endless = Box {
         billet = executor.load_immediate(billet, backend.ARG2, constants.REGION_VALUE_SKIPPED)
         billet = executor.move(billet, backend.ARG3, backend.STACK)
         billet = executor.call(billet, "rt_region_exit")
+        billet = executor.load(billet, backend.ARG3, backend.FRAME, frame.list)
         billet = executor.call(billet, "rt_turn_end")
+        billet = executor.store(billet, backend.ARG3, backend.FRAME, frame.list)
         drum (frame.held) {
             billet = executor.load(billet, backend.VALUE, backend.FRAME, billet.slot_of(beat))
             billet = executor.call(billet, "rt_turn_free")
@@ -169,6 +174,7 @@ Endless = Box {
             billet = executor.label(billet, frame.failing)
             billet = executor.push(billet, backend.VALUE)
             billet = executor.push(billet, backend.ERROR)
+            billet = executor.load(billet, backend.ARG3, backend.FRAME, frame.list)
             billet = executor.call(billet, "rt_turn_end")
             billet = executor.pop(billet, backend.ERROR)
             billet = executor.pop(billet, backend.VALUE)
