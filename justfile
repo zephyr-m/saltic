@@ -69,12 +69,13 @@ limits: _dirs
 
 # Быстрая проверка на родном x86-64 (global-check — редко): лимиты канона, случаи
 # языка без машинных эталонов и чужих процессоров (links, rva23, rv64, arm64,
-# machine — в just hosts) и весь набор ОС. Тестовые программы — x86-64 на этом ноутбуке.
+# machine — в just hosts) и весь набор ОС. Тестовые программы — x86-64 на этом ноутбуке,
+# без Nix shell: qemu и riscv-утилиты нужны только чужим хостам.
 quick: _dirs (tarantul "get")
     bootstrap/saltic workbench/check/limits/main.saltic .cache/build/workbench/limits 536870912 x86_64
     .cache/build/workbench/limits
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
-    SALTIC_TEST_HOST=x86_64 nix --extra-experimental-features "nix-command flakes" develop --command .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process native jtml ttf events mrpc"
+    SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process native jtml ttf events mrpc"
 
 rv64: _dirs
     bootstrap/saltic bootstrap/refresh-qemu.saltic .cache/build/workbench/refresh-qemu 536870912 x86_64
@@ -124,9 +125,10 @@ same *sources: _dirs
     bootstrap/saltic workbench/check/same.saltic .cache/build/workbench/same-check 536870912 x86_64
     .cache/build/workbench/same-check "$*"
 
+# Родной x86_64 без SALTIC_FOREIGN — без Nix shell; чужие хосты — в нём (qemu).
 test case="all" host="x86_64": _dirs (tarantul "get")
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
-    SALTIC_TEST_HOST="$2" nix --extra-experimental-features "nix-command flakes" develop --command .cache/build/workbench/tests "$1"
+    if [ "$2" = x86_64 ] && [ -z "${SALTIC_FOREIGN:-}" ]; then SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "$1"; else SALTIC_TEST_HOST="$2" nix --extra-experimental-features "nix-command flakes" develop --command .cache/build/workbench/tests "$1"; fi
 
 package:
     bash .github/package.sh
