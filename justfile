@@ -5,34 +5,19 @@ default:
 
 # папки для собранных инструментов: компилятор с полки пишет только в готовую папку
 _dirs:
-    mkdir -p .cache/build/workbench .cache/build/qemu_virt
-
-compile file="soul/canonical/main.saltic" output="/tmp/saltic.elf": (tarantul "get")
-    bootstrap/saltic "$1" "$2" 536870912 rv32i
-
-run file="soul/canonical/main.saltic" output="/tmp/saltic.elf" *args: (tarantul "get")
-    bootstrap/saltic "$1" "$2" 536870912 rv32i
-    nix --extra-experimental-features "nix-command flakes" develop --command qemu-riscv32 -B 0x100000000 "$2" "${@:3}"
+    mkdir -p .cache/build/workbench
 
 native file="soul/canonical/main.saltic" output="/tmp/saltic-native" *args: (tarantul "get")
     bootstrap/saltic "$1" "$2" 536870912 x86_64
     "$2" "${@:3}"
 
-qemu file="soul/toolchains/qemu_virt/checks/smoke.saltic": (tarantul "get")
-    mkdir -p .cache/build/qemu_virt
-    bootstrap/saltic "$1" .cache/build/qemu_virt/program.elf 536870912 rv32i
-
 bootstrap-refresh source="soul/toolchains/saltic/main.saltic": _dirs
     bootstrap/saltic bootstrap/refresh.saltic .cache/build/workbench/refresh 536870912 x86_64
     .cache/build/workbench/refresh "$1"
 
+# Вся проверка: родной хост и чужие под QEMU (тесты rv32i, rv64, arm64, платформы,
+# самосборка RV64 и ARM64); быстрая без виртуалок — just quick.
 global-check: _dirs (tarantul "get")
-    bootstrap/saltic workbench/check/global-check.saltic .cache/build/workbench/global-check 536870912 x86_64
-    .cache/build/workbench/global-check
-
-# Чужие хосты под QEMU — тесты rv32i, rv64, arm64, платформы, самосборка RV64 и
-# ARM64 — та же проверка, только эти ветки; гонять перед релизом.
-hosts: _dirs (tarantul "get")
     bootstrap/saltic workbench/check/global-check.saltic .cache/build/workbench/global-check 536870912 x86_64
     SALTIC_FOREIGN=1 .cache/build/workbench/global-check
 
@@ -69,7 +54,7 @@ limits: _dirs
 
 # Быстрая проверка на родном x86-64 (global-check — редко): лимиты канона, случаи
 # языка без машинных эталонов и чужих процессоров (links, rva23, rv64, arm64,
-# machine — в just hosts) и весь набор ОС. Тестовые программы — x86-64 на этом ноутбуке,
+# machine — в just global-check) и весь набор ОС. Тестовые программы — x86-64 на этом ноутбуке,
 # без Nix shell: qemu и riscv-утилиты нужны только чужим хостам.
 quick: _dirs (tarantul "get")
     bootstrap/saltic workbench/check/limits/main.saltic .cache/build/workbench/limits 536870912 x86_64
@@ -129,9 +114,6 @@ same *sources: _dirs
 test case="all" host="x86_64": _dirs (tarantul "get")
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
     if [ "$2" = x86_64 ] && [ -z "${SALTIC_FOREIGN:-}" ]; then SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "$1"; else SALTIC_TEST_HOST="$2" nix --extra-experimental-features "nix-command flakes" develop --command .cache/build/workbench/tests "$1"; fi
-
-package:
-    bash .github/package.sh
 
 clean:
     rm -rf -- .cache/build .cache/dist

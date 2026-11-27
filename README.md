@@ -135,12 +135,11 @@ UEFI, окно Wayland) — в реестре; `just tarantul` привозит 
 nix --extra-experimental-features "nix-command flakes" develop
 ```
 
-- `just global-check` — проверка на родном хосте: лимиты, самосборка полки
-  x86-64, тесты x86-64 и библиотек, кодировщики x86-64, ARM64 и ESP32, wasm —
-  карточками со случаями каждой ветки;
-- `just hosts` — чужие хосты под QEMU, перед релизом: тесты на rv32i, RV64 и
-  ARM64, платформы (qemu-virt, UEFI), программы под чужие процессоры (звенья,
-  RVA23, канон RV64 и ARM64, машинный слой RV32I), самосборка RV64 и ARM64;
+- `just global-check` — вся проверка: лимиты, самосборка полки x86-64, тесты
+  x86-64 и библиотек, кодировщики x86-64, ARM64 и ESP32, wasm, а под QEMU —
+  тесты на rv32i, RV64 и ARM64, платформы (qemu-virt, UEFI), программы под чужие
+  процессоры, самосборка RV64 и ARM64 — карточками со случаями каждой ветки;
+- `just quick` — быстрая проверка на родном хосте, без виртуалок и Nix;
 - `just test` — тесты (группы — [docs/process/TESTING.md](docs/process/TESTING.md));
 - `just entries` — все входы проекта через чекер, без сборки.
 
@@ -182,8 +181,7 @@ qemu-riscv64 -B 0x100000000 ./hello
    проверить по [docs/process/FOOTBALL.md](docs/process/FOOTBALL.md) — фичи, баги и уборку —
    и записать счёт в `VERSION`, `README.md` и `CHANGELOG.md`.
 2. `just bootstrap-refresh` — компиляторы на полке получат имя новой версии и
-   паспорта; потом `just global-check` (родной хост) и `just hosts` (чужие
-   хосты и платформы).
+   паспорта; потом `just global-check` (родной и чужие хосты, платформы).
 3. Закоммитить `release: Saltic F:B:C`, вместе с обоими компиляторами
    (эталон RV64 и родной x86-64).
 4. Аннотированный тег: `git tag -a vF.B.C -m "Saltic F:B:C — название"`.
