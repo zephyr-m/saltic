@@ -1,0 +1,146 @@
+-- stack — свой стек программы отдаёт тронутые страницы системе (28.11.2026): после
+-- глубокой рекурсии цикл наверху (сжатия региона, rt_stack_tick → rt_stack_release)
+-- возвращает ядру всё ниже ступеньки стека. Память процесса — страницы из
+-- /proc/self/statm (Linux; нет файла — случай про память пропускается честно).
+-- Глубина и значения после отдачи — те же: отдают только то, где никто не живёт.
+--
+-- resident() -> страниц у процесса или -1; dive(n) -> n (рекурсия, по кадру на шаг);
+-- churn(n) -> длина текста n ударов с мусором (регион сжимается — стек отдаётся)
+-- случаи: returned — после рекурсии и цикла страниц почти как до неё;
+--     again — пять ныряний подряд (вдвое глубже прочих случаев) не копят страниц; values — рекурсия после отдачи
+--     считает верно, а глубокая — снова глубоко; inside — ныряние внутри цикла, цикл
+--     продолжается и отдаёт; дно стека (StackExhausted) — в depth: здесь стек на 1 ГБ
+-- CASES — случаи; program(chosen) — один случай, "" — все, "список" — имена случаев
+
+use io.file
+use core.str
+use core.group
+use craft.testing
+use tests.memory.meter
+
+DEPTH = 300000
+CHURN = 20000
+CASES = ["после рекурсии стек отдан", "ныряния подряд не копят", "значения после отдачи", "ныряние внутри цикла"]
+
+skill resident() {
+    @text = file.read("/proc/self/statm") rescue |err| {
+        out -1
+    }
+    @parts = group.without(str.split(text, " "), "")
+    @pages = group.get(parts, 1)
+    @value = 0
+    drum (str.bytes(pages)) {
+        @digit = str.byte(pages, beat) - 48
+        (digit >= 0) {
+            (digit <= 9) {
+                value = value * 10 + digit
+            }
+        }
+    }
+    out value
+}
+
+skill dive(n) {
+    (n == 0) {
+        out 0
+    }
+    out dive(n - 1) + 1
+}
+
+skill churn(n) {
+    @total = 0
+    drum (n) {
+        @text = "удар {beat}"
+        total = total + str.bytes(text)
+    }
+    out total
+}
+
+skill returned(suite) {
+    @before = resident()
+    (before < 0) {
+        out testing.test_equal(suite, "отдан: нет /proc — пропуск", "пропуск", "пропуск")
+    }
+    @deep = dive(DEPTH)
+    @after = resident()
+    churn(CHURN)
+    @later = resident()
+    suite = testing.test_equal(suite, "отдан: глубина", deep, DEPTH)
+    suite = testing.test_equal(suite, "отдан: рекурсия тронула больше 1000 страниц", ((after - before) > 1000), yes)
+    out testing.test_equal(suite, "отдан: после цикла — меньше 200 страниц сверх начала", ((later - before) < 200), yes)
+}
+
+skill again(suite) {
+    @before = resident()
+    (before < 0) {
+        out testing.test_equal(suite, "подряд: нет /proc — пропуск", "пропуск", "пропуск")
+    }
+    @worst = 0
+    drum (5) {
+        dive(DEPTH * 2)
+        churn(CHURN)
+        @now = resident() - before
+        (now > worst) {
+            worst = now
+        }
+    }
+    out testing.test_equal(suite, "подряд: после каждого цикла — меньше 200 страниц сверх начала", (worst < 200), yes)
+}
+
+skill values(suite) {
+    dive(DEPTH)
+    churn(CHURN)
+    suite = testing.test_equal(suite, "значения: мелкая рекурсия после отдачи", dive(100), 100)
+    suite = testing.test_equal(suite, "значения: глубокая снова до дна", dive(DEPTH), DEPTH)
+    out testing.test_equal(suite, "значения: цикл после отдачи", churn(10), 100)
+}
+
+skill inside(suite) {
+    @before = resident()
+    @sum = 0
+    drum (40) {
+        (beat % 10 == 0) {
+            sum = sum + dive(DEPTH / 2)
+        }
+        sum = sum + churn(1000)
+    }
+    @later = resident()
+    suite = testing.test_equal(suite, "внутри: сумма", sum, 4 * DEPTH / 2 + 40 * churn(1000))
+    (before < 0) {
+        out suite
+    }
+    out testing.test_equal(suite, "внутри: после цикла — меньше 400 страниц сверх начала", ((later - before) < 400), yes)
+}
+
+skill run(suite, name) {
+    @result = suite
+    (name == "после рекурсии стек отдан") {
+        result = returned(suite)
+    }
+    (name == "ныряния подряд не копят") {
+        result = again(suite)
+    }
+    (name == "значения после отдачи") {
+        result = values(suite)
+    }
+    (name == "ныряние внутри цикла") {
+        result = inside(suite)
+    }
+    out result
+}
+
+program(chosen) {
+    @suite = testing.test_new()
+    @cases = CASES
+    (chosen == "список") {
+        out meter.list(CASES)
+    }
+    ((chosen == "") == no) {
+        cases = [chosen]
+    }
+    drum (cases) {
+        @case = group.get(cases, beat)
+        suite = run(suite, case)
+    }
+    out testing.test_finish(suite)
+}

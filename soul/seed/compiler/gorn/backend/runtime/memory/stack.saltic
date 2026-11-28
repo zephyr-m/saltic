@@ -1,0 +1,66 @@
+-- stack — свой стек программы отдаёт тронутые страницы системе (28.11.2026): после
+-- глубокой рекурсии ядро само их не забирает. Каждое STACK_PERIOD_MASK + 1-е сжатие
+-- региона (rt_region_exit зовёт rt_stack_tick) — rt_stack_release: всё от STACK_LIMIT
+-- до STACK − STACK_KEEP_BYTES, по страницам, уходит системе
+-- (rt_platform_stack_release; нет — пропуск). Глубину знать не нужно: ниже ступеньки
+-- стека никто не живёт. Нет своего стека (STACK_LIMIT = 0) — ничего.
+-- Команды — методами billet.executor (договор backend).
+--
+-- Stack — без полей: emit_stack(billet) — rt_stack_tick и rt_stack_release; оба
+--     берегут VALUE, ERROR, ARG2, ARG3, портят SCRATCH0, SCRATCH1
+-- STACK_PERIOD_MASK — раз в сколько сжатий; STACK_KEEP_BYTES — запас под ступенькой;
+--     PAGE_SHIFT — страница
+
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.memory.walk
+use compiler.gorn.backend.cell
+use compiler.gorn.platform
+
+STACK_PERIOD_MASK = 63
+STACK_KEEP_BYTES = 65536
+PAGE_SHIFT = 12
+
+Stack = Box {
+    skill emit_stack(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        executor.label("rt_stack_tick")
+        cell.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, walk.STACK_TICK_LABEL)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+        executor.store(backend.SCRATCH1, backend.SCRATCH0, 0)
+        executor.and_immediate(backend.SCRATCH1, backend.SCRATCH1, STACK_PERIOD_MASK)
+        executor.branch_nonzero(backend.SCRATCH1, ".L_stack_tick_out")
+        executor.jump("rt_stack_release")
+        executor.label(".L_stack_tick_out")
+        executor.ret()
+
+        executor.label("rt_stack_release")
+        executor.branch_zero(backend.STACK_LIMIT, ".L_stack_release_out")
+        executor.add_immediate(backend.STACK, backend.STACK, -w * 6)
+        executor.store(backend.RETURN, backend.STACK, w * 5)
+        executor.store(backend.VALUE, backend.STACK, 0)
+        executor.store(backend.ERROR, backend.STACK, w)
+        executor.store(backend.ARG2, backend.STACK, w * 2)
+        executor.store(backend.ARG3, backend.STACK, w * 3)
+        executor.shift_right_unsigned(backend.VALUE, backend.STACK_LIMIT, PAGE_SHIFT)
+        executor.shift_left(backend.VALUE, backend.VALUE, PAGE_SHIFT)
+        executor.load_immediate(backend.SCRATCH1, STACK_KEEP_BYTES)
+        executor.move(backend.ERROR, backend.STACK)
+        executor.sub(backend.ERROR, backend.ERROR, backend.SCRATCH1)
+        executor.shift_right_unsigned(backend.ERROR, backend.ERROR, PAGE_SHIFT)
+        executor.shift_left(backend.ERROR, backend.ERROR, PAGE_SHIFT)
+        executor.branch_greater_equal_unsigned(backend.VALUE, backend.ERROR, ".L_stack_release_back")
+        executor.sub(backend.ERROR, backend.ERROR, backend.VALUE)
+        executor.call(platform.STACK_RELEASE)
+        executor.label(".L_stack_release_back")
+        executor.load(backend.VALUE, backend.STACK, 0)
+        executor.load(backend.ERROR, backend.STACK, w)
+        executor.load(backend.ARG2, backend.STACK, w * 2)
+        executor.load(backend.ARG3, backend.STACK, w * 3)
+        executor.load(backend.RETURN, backend.STACK, w * 5)
+        executor.add_immediate(backend.STACK, backend.STACK, w * 6)
+        executor.label(".L_stack_release_out")
+        executor.ret()
+        out none
+    }
+}
