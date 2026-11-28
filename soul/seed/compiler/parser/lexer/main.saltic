@@ -1,5 +1,5 @@
 -- lexer — текст исходника -> поток токенов с местом (строка, столбец).
--- Токены лежат в TokenBuffer кусками по CHUNK = 256 (читать через at).
+-- Токены — обычная группа (дерево групп само делает добавление дешёвым).
 -- Сам: слова, числа, знаки; строки "…" и тексты #…# разбирает lexer/text
 -- (Text — один на проход scan; Text и Lexer знают друг друга, use по кругу).
 -- Комментарий -- допустим только до первого токена кода, иначе
@@ -10,11 +10,9 @@
 -- Токен и его вид — parser.token (Token, Token.Kind).
 --
 -- Lexer = Box { source, path } с методом scan() -> Scan; его части:
---     TokenBuffer — Box { chunks, tail, length }: keep(item) -> новый буфер на
---         токен длиннее (не пишет в свои поля: запись хвоста в поле в 3,6 раза
---         медленнее), at(index), count()
---     Scan — Box { tokens, diagnostics }; Lexeme — Box { token, next, line, col,
---         diagnostics } — кусок разбора (слово, число, строка от Text)
+--     Scan — Box { tokens — группа токенов, diagnostics }; Lexeme — Box {
+--         token, next, line, col, diagnostics } — кусок разбора (слово, число,
+--         строка от Text)
 
 use core.str
 use core.group
@@ -25,7 +23,6 @@ use compiler.parser.lexer.text
 
 NEWLINE = "\n"
 TAB = "\t"
-CHUNK = 256
 RING = "○"
 
 SIGNS = ["@", "\{", "\}", "[", "]", "(", ")", ",", ".", "|", "=", ">", "<", "+", "-", "*", "/", "%"]
@@ -52,41 +49,8 @@ Lexer = Box {
     source = "",
     path = ""
 
-    TokenBuffer = Box {
-        chunks = [],
-        tail = [],
-        length = 0
-
-        skill keep(item) {
-            @next_chunks = chunks
-            @next_tail = group.add(tail, item)
-            (group.count(next_tail) == CHUNK) {
-                next_chunks = group.add(next_chunks, next_tail)
-                next_tail = []
-            }
-            out TokenBuffer {
-                chunks = next_chunks,
-                tail = next_tail,
-                length = length + 1
-            }
-        }
-
-        skill at(index) {
-            @chunk_index = index / CHUNK
-            @item_index = index - chunk_index * CHUNK
-            (chunk_index < group.count(chunks)) {
-                out group.get(group.get(chunks, chunk_index), item_index)
-            }
-            out group.get(tail, item_index)
-        }
-
-        skill count() {
-            out length
-        }
-    }
-
     Scan = Box {
-        tokens = TokenBuffer {},
+        tokens = [],
         diagnostics = []
     }
 
@@ -197,8 +161,8 @@ Lexer = Box {
     }
 
     skill has_code(tokens) {
-        drum (tokens.count()) {
-            @item = tokens.at(beat)
+        drum (group.count(tokens)) {
+            @item = group.get(tokens, beat)
             ((item.kind == Token.Kind.NEWLINE) == no) { out yes }
         }
         out no
@@ -217,7 +181,7 @@ Lexer = Box {
             source = source,
             path = path
         }
-        @tokens = TokenBuffer()
+        @tokens = []
         @diagnostics = []
         @index = 0
         @line = 1
@@ -236,7 +200,7 @@ Lexer = Box {
                     col = col + 1
                 }
                 (ch == NEWLINE) {
-                    tokens = tokens.keep(token(Token.Kind.NEWLINE, NEWLINE, line, col))
+                    tokens = group.add(tokens, token(Token.Kind.NEWLINE, NEWLINE, line, col))
                     index = index + 1
                     line = line + 1
                     col = 1
@@ -245,11 +209,11 @@ Lexer = Box {
                     @size = str.bytes(RING)
                     pick {
                         (str.starts_at(source, RING, index + size) == yes) {
-                            tokens = tokens.keep(token(Token.Kind.OR, "{RING}{RING}", line, col))
+                            tokens = group.add(tokens, token(Token.Kind.OR, "{RING}{RING}", line, col))
                             size = size * 2
                         }
                         {
-                            tokens = tokens.keep(token(Token.Kind.AND, RING, line, col))
+                            tokens = group.add(tokens, token(Token.Kind.AND, RING, line, col))
                         }
                     }
                     index = index + size
@@ -257,14 +221,14 @@ Lexer = Box {
                 }
                 (ident_start(ch) == yes) {
                     @lexeme = word(index, line, col)
-                    tokens = tokens.keep(lexeme.token)
+                    tokens = group.add(tokens, lexeme.token)
                     index = lexeme.next
                     line = lexeme.line
                     col = lexeme.col
                 }
                 (str.is_digit(ch) == yes) {
                     @lexeme = number(index, line, col)
-                    tokens = tokens.keep(lexeme.token)
+                    tokens = group.add(tokens, lexeme.token)
                     index = lexeme.next
                     line = lexeme.line
                     col = lexeme.col
@@ -276,7 +240,7 @@ Lexer = Box {
                     col = lexeme.col
                     diagnostics = lexeme.diagnostics
                     (report_ops.has(diagnostics) == yes) { leave }
-                    tokens = tokens.keep(lexeme.token)
+                    tokens = group.add(tokens, lexeme.token)
                 }
                 (pair_at(index) == "--") {
                     (has_code(tokens) == yes) {
@@ -289,27 +253,27 @@ Lexer = Box {
                     index = end
                 }
                 (pair_at(index) == "==") {
-                    tokens = tokens.keep(token(Token.Kind.EQ, "==", line, col))
+                    tokens = group.add(tokens, token(Token.Kind.EQ, "==", line, col))
                     index = index + 2
                     col = col + 2
                 }
                 (pair_at(index) == ">=") {
-                    tokens = tokens.keep(token(Token.Kind.GE, ">=", line, col))
+                    tokens = group.add(tokens, token(Token.Kind.GE, ">=", line, col))
                     index = index + 2
                     col = col + 2
                 }
                 (pair_at(index) == "<=") {
-                    tokens = tokens.keep(token(Token.Kind.LE, "<=", line, col))
+                    tokens = group.add(tokens, token(Token.Kind.LE, "<=", line, col))
                     index = index + 2
                     col = col + 2
                 }
                 (pair_at(index) == "~=") {
-                    tokens = tokens.keep(token(Token.Kind.NEAR, "~=", line, col))
+                    tokens = group.add(tokens, token(Token.Kind.NEAR, "~=", line, col))
                     index = index + 2
                     col = col + 2
                 }
                 (pair_at(index) == "=>") {
-                    tokens = tokens.keep(token(Token.Kind.ARROW, "=>", line, col))
+                    tokens = group.add(tokens, token(Token.Kind.ARROW, "=>", line, col))
                     index = index + 2
                     col = col + 2
                 }
@@ -319,13 +283,13 @@ Lexer = Box {
                     leave
                 }
                 {
-                    tokens = tokens.keep(token(sign_kind(ch), ch, line, col))
+                    tokens = group.add(tokens, token(sign_kind(ch), ch, line, col))
                     index = index + 1
                     col = col + 1
                 }
             }
         }
-        tokens = tokens.keep(token(Token.Kind.EOF, "", line, col))
+        tokens = group.add(tokens, token(Token.Kind.EOF, "", line, col))
         out Scan { tokens = tokens, diagnostics = diagnostics }
     }
 }
