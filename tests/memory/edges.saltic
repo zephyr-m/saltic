@@ -1,0 +1,388 @@
+-- edges — края закона одного хозяина (решения автора 27.11.2026): у Box одно ребро.
+-- Законное — переезд: дом уходит к другому хозяину, когда старый его отпустил;
+-- диван переходит в новый дом того же хозяина; тот же дом в то же поле; строки и
+-- группы без Box делятся под счётчиком. Нарушение — второй живой хозяин: OwnerTaken
+-- на той записи, что его дала, и поле не меняется. Края, где закон ещё не стоит
+-- (PLAN, раздел 1, до 28.11.2026): Box внутри группы у двух хозяев, молодой Box (создан
+-- в этом же навыке или ударе цикла) у двух держателей, Box комнаты машины в поле хозяина,
+-- молодой держатель, уехавший в хранилище позже, — все ловятся. Молодой держатель — не
+-- хозяин: рёбра считает хранилище, ошибка приходит, когда держатель уезжает туда.
+--
+-- Sofa { name } / House { sofa } — дом с диваном; Keeper { house, spare, list } — хозяин
+-- Holder { state, house } — машина Hold: EMPTY и FULL |what| с вещью kept — комната
+--     держит дом; give(other) — отдаёт вещь комнаты в поле другого хозяина; lend() — новый
+--     дом наружу событием без перехода (законно)
+-- fresh_house(name) -> новый дом с диваном; settled(name) -> Keeper с долгим домом: запись
+--     в поле из навыка ниже (put) увозит хозяина и дом в хранилище — так они долгие
+-- taken(suite, title, value) — «OwnerTaken» ли value; whole(suite, title, keeper,
+--     name) — диван в поле house цел и тот же
+-- законные: moved_away / sofa_to_new_home / same_field_twice / shared_text /
+--     moved_in_drum / room_lends; нарушения: two_fields / same_keeper_twice / sofa_in_two_homes /
+--     young_in_skill / young_in_drum / group_two_keepers / group_and_field /
+--     nested_group / room_thing / late_holder
+-- CASES — случаи; run(suite, name); program(chosen) — один случай, "" — все,
+--     "список" — имена случаев
+
+use craft.testing
+use tests.memory.meter
+use core.group
+
+TURNS = 500
+CASES = ["дом переезжает к другому хозяину", "диван в новый дом того же хозяина", "тот же дом в то же поле", "строки и группы без Box — общие", "переезды в цикле", "событие отдаёт дом наружу", "один дом в двух полях", "дом в двух полях одного хозяина", "диван в двух домах", "молодой дом у двух держателей", "молодой дом в ударе цикла", "дом в группах двух хозяев", "дом в группе и в поле", "дом глубоко в группе", "вещь комнаты в поле чужого", "держатель уезжает в хранилище позже"]
+
+Sofa = Box {
+    name = ""
+}
+
+House = Box {
+    sofa = Sofa {}
+}
+
+Keeper = Box {
+    house = House {},
+    spare = House {},
+    list = []
+}
+
+Holder = Box {
+    state = Hold.EMPTY
+
+    Hold = machine {
+        EMPTY {
+            skill fill(name) => FULL {
+                out name
+            }
+        }
+        FULL |what| {
+            kept = House {},
+
+            skill furnish() {
+                kept = fresh_house(what)
+                out none
+            }
+            skill lend() {
+                out fresh_house("{what} на вынос")
+            }
+            skill give(other) {
+                other.house = kept
+                out none
+            }
+            skill empty() => EMPTY {
+                out none
+            }
+        }
+    }
+}
+
+skill fresh_house(name) {
+    out House {
+        sofa = Sofa {
+            name = name
+        }
+    }
+}
+
+skill settled(name) {
+    @keeper = Keeper {}
+    put(keeper, fresh_house(name))
+    out keeper
+}
+
+skill put(keeper, house) {
+    keeper.house = house
+    out none
+}
+
+skill put_spare(keeper, house) {
+    keeper.spare = house
+    out none
+}
+
+skill put_list(keeper, items) {
+    keeper.list = items
+    out none
+}
+
+skill taken(suite, title, seen) {
+    out testing.test_equal(suite, title, seen, "OwnerTaken")
+}
+
+skill whole(suite, title, keeper, name) {
+    out testing.test_equal(suite, title, keeper.house.sofa.name, name)
+}
+
+skill moved_away(suite) {
+    @first = settled("диван A")
+    @second = Keeper {}
+    @house = first.house
+    first.house = House {}
+    put(second, house)
+    suite = whole(suite, "переезд: дом у нового хозяина", second, "диван A")
+    out testing.test_equal(suite, "переезд: у старого — пустой дом", first.house.sofa.name, "")
+}
+
+skill sofa_to_new_home(suite) {
+    @keeper = settled("диван B")
+    @old = keeper.house
+    keeper.house = House {
+        sofa = old.sofa
+    }
+    suite = whole(suite, "новый дом: диван тот же", keeper, "диван B")
+    out testing.test_equal(suite, "новый дом: old ещё видит диван", old.sofa.name, "диван B")
+}
+
+skill same_field_twice(suite) {
+    @keeper = settled("диван C")
+    @house = keeper.house
+    put(keeper, house)
+    put(keeper, house)
+    out whole(suite, "то же поле: дом на месте", keeper, "диван C")
+}
+
+skill shared_text(suite) {
+    @names = ["один", "два", "три"]
+    @first = Keeper {}
+    @second = Keeper {}
+    put_list(first, names)
+    put_list(second, names)
+    @count = group.count(first.list) + group.count(second.list)
+    suite = testing.test_equal(suite, "общие: обе группы целы", count, 6)
+    out testing.test_equal(suite, "общие: строка та же", group.get(second.list, 2), "три")
+}
+
+skill moved_in_drum(suite) {
+    @keeper = settled("диван D")
+    @other = Keeper {}
+    drum (TURNS) {
+        @house = keeper.house
+        keeper.house = House {}
+        put(other, house)
+        @back = other.house
+        other.house = House {}
+        put(keeper, back)
+    }
+    suite = whole(suite, "цикл: дом вернулся к хозяину", keeper, "диван D")
+    out testing.test_equal(suite, "цикл: у другого — пустой", other.house.sofa.name, "")
+}
+
+skill two_fields(suite) {
+    @first = settled("диван E")
+    @second = Keeper {}
+    @seen = "без ошибки"
+    put(second, first.house) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "два поля: OwnerTaken", seen)
+    suite = whole(suite, "два поля: дом у первого", first, "диван E")
+    out testing.test_equal(suite, "два поля: поле второго не изменилось", second.house.sofa.name, "")
+}
+
+skill same_keeper_twice(suite) {
+    @keeper = settled("диван F")
+    @seen = "без ошибки"
+    put_spare(keeper, keeper.house) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "два поля одного: OwnerTaken", seen)
+    out testing.test_equal(suite, "два поля одного: запасной не изменился", keeper.spare.sofa.name, "")
+}
+
+skill sofa_in_two_homes(suite) {
+    @first = settled("диван G")
+    @second = Keeper {}
+    @sofa = first.house.sofa
+    @seen = "без ошибки"
+    put(second, House {
+        sofa = sofa
+    }) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "диван в двух домах: OwnerTaken", seen)
+    out whole(suite, "диван в двух домах: у первого цел", first, "диван G")
+}
+
+skill young_in_skill(suite) {
+    @first = Keeper {}
+    @second = Keeper {}
+    @house = fresh_house("диван H")
+    put(first, house)
+    @seen = "без ошибки"
+    put(second, house) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "молодой: OwnerTaken", seen)
+    out whole(suite, "молодой: дом у первого", first, "диван H")
+}
+
+skill young_in_drum(suite) {
+    @first = Keeper {}
+    @second = Keeper {}
+    @seen = "без ошибки"
+    drum (3) {
+        @house = fresh_house("диван {beat}")
+        put(first, house)
+        put(second, house) rescue |err| {
+            seen = "{err}"
+        }
+    }
+    suite = taken(suite, "удар цикла: OwnerTaken", seen)
+    out whole(suite, "удар цикла: последний дом у первого", first, "диван 2")
+}
+
+skill group_two_keepers(suite) {
+    @first = Keeper {}
+    @second = Keeper {}
+    @house = fresh_house("диван I")
+    put_list(first, [house])
+    @seen = "без ошибки"
+    put_list(second, [house]) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "группы двух хозяев: OwnerTaken", seen)
+    out testing.test_equal(suite, "группы двух хозяев: у второго пусто", group.count(second.list), 0)
+}
+
+skill group_and_field(suite) {
+    @first = settled("диван J")
+    @second = Keeper {}
+    @seen = "без ошибки"
+    put_list(second, [first.house]) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "группа и поле: OwnerTaken", seen)
+    out whole(suite, "группа и поле: дом у первого", first, "диван J")
+}
+
+skill nested_group(suite) {
+    @first = Keeper {}
+    @second = Keeper {}
+    @house = fresh_house("диван K")
+    put_list(first, [["снаружи", [house]]])
+    @seen = "без ошибки"
+    put(second, house) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "глубоко в группе: OwnerTaken", seen)
+    out testing.test_equal(suite, "глубоко в группе: поле второго не изменилось", second.house.sofa.name, "")
+}
+
+skill room_thing(suite) {
+    @holder = Holder {}
+    @other = Keeper {}
+    holder.fill("диван L")
+    holder.furnish()
+    @seen = "без ошибки"
+    holder.give(other) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "вещь комнаты: OwnerTaken", seen)
+    holder.empty()
+    out testing.test_equal(suite, "вещь комнаты: поле чужого не изменилось", other.house.sofa.name, "")
+}
+
+skill late_holder(suite) {
+    @second = Keeper {}
+    @house = fresh_house("диван M")
+    put(second, house)
+    @first = Keeper {}
+    first.house = house
+    @shelf = Keeper {}
+    @seen = "без ошибки"
+    put_list(shelf, [first]) rescue |err| {
+        seen = "{err}"
+    }
+    suite = taken(suite, "держатель уехал позже: OwnerTaken на переезде", seen)
+    suite = testing.test_equal(suite, "держатель уехал позже: полка пуста", group.count(shelf.list), 0)
+    out whole(suite, "держатель уехал позже: дом у второго", second, "диван M")
+}
+
+skill room_lends(suite) {
+    @holder = Holder {}
+    @keeper = Keeper {}
+    holder.fill("диван N")
+    @lent = holder.lend()
+    put(keeper, lent)
+    holder.empty()
+    out whole(suite, "на вынос: дом у хозяина после выхода из комнаты", keeper, "диван N на вынос")
+}
+
+skill run(suite, name) {
+    @result = suite
+    (name == "дом переезжает к другому хозяину") {
+        result = moved_away(suite) rescue |err| {
+            testing.test_equal(suite, "переезд: без ошибки", "{err}", "")
+        }
+    }
+    (name == "диван в новый дом того же хозяина") {
+        result = sofa_to_new_home(suite) rescue |err| {
+            testing.test_equal(suite, "новый дом: без ошибки", "{err}", "")
+        }
+    }
+    (name == "тот же дом в то же поле") {
+        result = same_field_twice(suite) rescue |err| {
+            testing.test_equal(suite, "то же поле: без ошибки", "{err}", "")
+        }
+    }
+    (name == "строки и группы без Box — общие") {
+        result = shared_text(suite) rescue |err| {
+            testing.test_equal(suite, "общие: без ошибки", "{err}", "")
+        }
+    }
+    (name == "переезды в цикле") {
+        result = moved_in_drum(suite) rescue |err| {
+            testing.test_equal(suite, "цикл: без ошибки", "{err}", "")
+        }
+    }
+    (name == "событие отдаёт дом наружу") {
+        result = room_lends(suite) rescue |err| {
+            testing.test_equal(suite, "на вынос: без ошибки", "{err}", "")
+        }
+    }
+    (name == "держатель уезжает в хранилище позже") {
+        result = late_holder(suite)
+    }
+    (name == "один дом в двух полях") {
+        result = two_fields(suite)
+    }
+    (name == "дом в двух полях одного хозяина") {
+        result = same_keeper_twice(suite)
+    }
+    (name == "диван в двух домах") {
+        result = sofa_in_two_homes(suite)
+    }
+    (name == "молодой дом у двух держателей") {
+        result = young_in_skill(suite)
+    }
+    (name == "молодой дом в ударе цикла") {
+        result = young_in_drum(suite)
+    }
+    (name == "дом в группах двух хозяев") {
+        result = group_two_keepers(suite)
+    }
+    (name == "дом в группе и в поле") {
+        result = group_and_field(suite)
+    }
+    (name == "дом глубоко в группе") {
+        result = nested_group(suite)
+    }
+    (name == "вещь комнаты в поле чужого") {
+        result = room_thing(suite)
+    }
+    out result
+}
+
+program(chosen) {
+    @suite = testing.test_new()
+    @cases = CASES
+    (chosen == "список") {
+        out meter.list(CASES)
+    }
+    ((chosen == "") == no) {
+        cases = [chosen]
+    }
+    drum (cases) {
+        @case = group.get(cases, beat)
+        suite = run(suite, case)
+    }
+    out testing.test_finish(suite)
+}
