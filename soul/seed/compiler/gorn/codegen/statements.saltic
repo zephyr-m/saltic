@@ -3,7 +3,8 @@
 -- (at_line). Выражения — у codegen (compile_expression и соседи); вынесено из
 -- codegen/main, когда он перерос 512 строк (22.11.2026).
 --
--- compile_block(billet, block, last); compile_statement(billet, node, last)
+-- compile_block(billet, block, last); compile_statement(billet, node, last); straight(node) ->
+--     yes у var, assign, field-assign, expr — вокруг прочих и на краях блока forget_fresh
 
 use core.str
 use core.group
@@ -20,6 +21,7 @@ use compiler.gorn.codegen.lookup
 use compiler.gorn.codegen.emitters
 use compiler.gorn.codegen.loops
 use compiler.gorn.codegen.endless
+use compiler.gorn.codegen.inplace
 use compiler.gorn.codegen.failures
 use compiler.gorn.codegen
 use compiler.gorn.codegen.calls
@@ -33,26 +35,42 @@ Statements = Box {
     emission = emitters.Emitters {},
     loop_ops = loops.Loops {},
     failure_ops = failures.Failures {},
-    endless_ops = endless.Endless {}
+    endless_ops = endless.Endless {},
+    inplace_ops = inplace.Inplace {}
 
     skill compile_block(billet, block, keep) {
         @plain = node_ops.plain(block)
         @count = group.count(plain)
         @outer = billet.current_function.line
+        emission.forget_fresh(billet)
         drum (count - 1) {
             @last = no
             ((keep == yes) ○ (beat + 2 == count)) {
                 last = yes
             }
-            billet.at_line(group.get(plain, beat + 1))
-            compile_statement(billet, group.get(plain, beat + 1), last)
+            @statement = group.get(plain, beat + 1)
+            @straight = straight(statement)
+            (straight == no) {
+                emission.forget_fresh(billet)
+            }
+            billet.at_line(statement)
+            compile_statement(billet, statement, last)
+            (straight == no) {
+                emission.forget_fresh(billet)
+            }
         }
+        emission.forget_fresh(billet)
         billet.current_function.line = outer
         ((keep == yes) ○ (count == 1)) {
             @executor = billet.executor
             executor.load_immediate(backend.VALUE, abi.NONE)
         }
         out none
+    }
+
+    skill straight(node) {
+        @tag = group.get(node_ops.plain(node), 0)
+        out (group.contains(["var", "assign", "field-assign", "expr"], tag) == yes)
     }
 
     skill compile_statement(billet, node, keep) {
@@ -71,7 +89,7 @@ Statements = Box {
             (emission.subject_field(billet, name) == yes) {
                 expressions.compile_expression(billet, group.get(plain, 2))
                 call_ops.pack_fixed(billet, group.get(plain, 2))
-                emission.store_subject_field(billet, name)
+                inplace_ops.subject_store(billet, name)
                 out none
             }
             expressions.compile_expression(billet, group.get(plain, 2))

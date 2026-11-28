@@ -8,8 +8,8 @@
 --     есть константа (число, -число, answer, none; fixed — и wide-number)
 -- immediate_operand / simple_operand / literal_ops.number_operand(billet, node) -> yes/no;
 --     number_tags(billet, left, right) — тег NUMBER у VALUE и ERROR, иначе TypeMismatch
--- emit_field_get / emit_field_set(billet, name) — rt_box_get / rt_box_set, ошибка — в failure;
---     loop_field_get(billet, field) — своё поле в цикле: поле на месте — прямо, подъём — rt_box_lift
+-- emit_field_get / emit_field_set(billet, name) — rt_box_get / rt_box_set (запись — и forget_fresh); loop_field_get(billet,
+--     name) — своё поле в цикле: на месте, подъём — rt_box_lift; уже прочитанное в прямом куске — fresh_field_get по $fresh:N
 -- subject_field(billet, name) -> yes: не локальная, а поле Box метода; load_subject_field /
 --     store_subject_field(billet, name) — чтение и запись (значение в VALUE) через $self
 -- emit_word_result(billet) — ERROR = CALL_NO_ERROR; emit_answer_from_bit — бит VALUE → yes/no
@@ -162,7 +162,56 @@ Emitters = Box {
         out none
     }
 
-    skill loop_field_get(billet, field) {
+    skill forget_fresh(billet) {
+        billet.current_function.fresh = []
+        out none
+    }
+
+    skill fresh_slot(billet, name) {
+        @fresh = billet.current_function.fresh
+        drum (fresh) {
+            @entry = group.get(fresh, beat)
+            (group.get(entry, 0) == name) {
+                out group.get(entry, 1)
+            }
+        }
+        out ""
+    }
+
+    skill fresh_field_get(billet, field, cache) {
+        @executor = billet.executor
+        @slow = billet.fresh_label("fresh_slow")
+        @done = billet.fresh_label("fresh_done")
+        executor.load(backend.SCRATCH2, backend.FRAME, billet.slot_of(cache))
+        executor.branch_zero(backend.SCRATCH2, slow)
+        executor.load(backend.VALUE, backend.SCRATCH2, 0)
+        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
+        executor.jump(done)
+        executor.label(slow)
+        executor.load_immediate(backend.ERROR, field.value)
+        executor.load_immediate(backend.ARG2, field.slot)
+        executor.call("rt_box_get")
+        on_error(billet)
+        executor.label(done)
+        out none
+    }
+
+    skill loop_field_get(billet, name) {
+        @billet_fields = billet.fields
+        @field = billet_fields.find(name)
+        @known = fresh_slot(billet, name)
+        (str.bytes(known) > 0) {
+            fresh_field_get(billet, field, known)
+            out none
+        }
+        @current = billet.current_function
+        @used = group.count(current.fresh)
+        @cache = ""
+        (used < locals.FRESH_SLOTS) {
+            @number = num.text(used + 1)
+            cache = "$fresh:{number}"
+            current.fresh = group.add(current.fresh, [name, cache])
+        }
         @executor = billet.executor
         @words = billet.words
         @place = words.payload + words.box_fields + field.slot * words.box_field
@@ -182,11 +231,18 @@ Emitters = Box {
         executor.load_immediate(backend.SCRATCH1, field.value)
         executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH1, slow)
         executor.load(backend.VALUE, backend.SCRATCH2, place + words.box_field_value)
+        (str.bytes(cache) > 0) {
+            executor.add_immediate(backend.SCRATCH1, backend.SCRATCH2, place + words.box_field_value)
+            executor.store(backend.SCRATCH1, backend.FRAME, billet.slot_of(cache))
+        }
         executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
         walks.emit_lift_check(billet, backend.VALUE, done)
         executor.call("rt_box_lift")
         executor.jump(done)
         executor.label(slow)
+        (str.bytes(cache) > 0) {
+            executor.store_zero(backend.FRAME, billet.slot_of(cache))
+        }
         executor.load_immediate(backend.ERROR, field.value)
         executor.load_immediate(backend.ARG2, field.slot)
         executor.call("rt_box_get")
@@ -212,8 +268,7 @@ Emitters = Box {
         @executor = billet.executor
         executor.load(backend.VALUE, backend.FRAME, billet.slot_of("$self"))
         (str.bytes(billet.current_function.drum_exit) > 0) {
-            @billet_fields = billet.fields
-            loop_field_get(billet, billet_fields.find(name))
+            loop_field_get(billet, name)
             out none
         }
         emit_field_get(billet, name)
@@ -236,6 +291,7 @@ Emitters = Box {
         executor.load_immediate(backend.ARG3, field.slot)
         executor.call("rt_box_set")
         on_error(billet)
+        forget_fresh(billet)
         out none
     }
 

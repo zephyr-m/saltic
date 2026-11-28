@@ -2,7 +2,8 @@
 -- диспетчер), встроенный навык, показ, хранение и упаковка фиксированных,
 -- аргументы. Вынесено из codegen/main, когда он упёрся в 512 строк (22.11.2026).
 --
--- compile_call(billet, node); compile_arguments / compile_stored /
+-- compile_call(billet, node) — вызов; после настоящего (call_body -> no; байты на месте — yes)
+--     forget_fresh; compile_arguments (число и локальная — прямо в регистр, direct) / compile_stored /
 --     compile_show / compile_fixed_from / pack_fixed — его части
 
 use core.str
@@ -22,6 +23,7 @@ use compiler.gorn.codegen.emitters
 use compiler.gorn.codegen.loops
 use compiler.gorn.codegen.endless
 use compiler.gorn.codegen.failures
+use compiler.gorn.codegen.inplace
 use compiler.gorn.codegen.statements
 use compiler.gorn.codegen
 use compiler.gorn.codegen.literals
@@ -36,9 +38,17 @@ Calls = Box {
     constant_ops = constants.Constants {},
     emission = emitters.Emitters {},
     literal_ops = literals.Literals {},
-    failure_ops = failures.Failures {}
+    failure_ops = failures.Failures {},
+    inplace_ops = inplace.Inplace {}
 
     skill compile_call(billet, node) {
+        (call_body(billet, node) == no) {
+            emission.forget_fresh(billet)
+        }
+        out none
+    }
+
+    skill call_body(billet, node) {
         @expressions = billet.expressions
         @executor = billet.executor
         @plain = node_ops.plain(node)
@@ -48,32 +58,32 @@ Calls = Box {
         @seed_kind = contract_ops.find(name)
         (contract_ops.is_show(seed_kind) == yes) {
             compile_show(billet, args)
-            out none
+            out no
         }
         @made = contract_ops.conversion(seed_kind)
         (str.bytes(made) > 0) {
             compile_fixed_from(billet, made, group.get(args, 0))
-            out none
+            out no
         }
         (name == "core.num.maximum") {
             (billet.words.bytes == 8) {
                 literal_ops.load_wide_number(billet, value.WIDE_NUMBER_MAXIMUM_TEXT)
-                out none
+                out no
             }
             literal_ops.load_number(billet, value.NUMBER_MAXIMUM)
-            out none
+            out no
         }
         (name == "core.num.from") {
             @argument = group.get(args, 0)
             @source_type = resolver.infer_type(billet, argument)
             expressions.compile_expression(billet, argument)
             (contract_ops.is_fixed_type(source_type) == no) {
-                out none
+                out no
             }
             executor.load_immediate(backend.FIXED_SOURCE_KIND, contract_ops.fixed_kind(source_type))
             executor.call("rt_fixed_to_number")
             failure_ops.check(billet)
-            out none
+            out no
         }
         @fixed_target = ""
         (contract_ops.is_fixed_call(seed_kind) == yes) {
@@ -85,7 +95,7 @@ Calls = Box {
             executor.load_immediate(backend.FIXED_SOURCE_KIND, contract_ops.fixed_kind(fixed_type))
             executor.call(fixed_target)
             failure_ops.check(billet)
-            out none
+            out no
         }
         @memory_target = ""
         (group.count(args) > 0) {
@@ -98,12 +108,12 @@ Calls = Box {
             compile_arguments(billet, args)
             executor.call(memory_target)
             failure_ops.check(billet)
-            out none
+            out no
         }
         @resolved_box = resolver.resolve_symbol(billet, billet.boxes, name)
         (str.bytes(resolved_box) > 0) {
             expressions.compile_box(billet, resolved_box, [])
-            out none
+            out no
         }
         @forms = Shapes {}
         @box_name = forms.box_name(node_ops.type_of(group.get(plain, 1)))
@@ -119,7 +129,7 @@ Calls = Box {
             target = str.concat(target, method)
             executor.call(str.concat("saltic_", label_ops.safe(target)))
             failure_ops.check(billet)
-            out none
+            out no
         }
         @target = resolver.intrinsic(name)
         (str.bytes(target) == 0) {
@@ -138,7 +148,7 @@ Calls = Box {
                     }
                     executor.call(label_ops.dispatch_label(group.get(callee, 2)))
                     failure_ops.check(billet)
-                    out none
+                    out no
                 }
             }
             @call_text = node_ops.path_text(callee)
@@ -149,33 +159,63 @@ Calls = Box {
             compile_stored(billet, args)
             executor.call(target)
             failure_ops.check(billet)
-            out none
+            out no
         }
         compile_arguments(billet, args)
+        (inplace_ops.in_loop(billet) == yes) {
+            (target == "rt_bytes_get") {
+                inplace_ops.bytes_get(billet)
+                out yes
+            }
+            (target == "rt_bytes_set") {
+                inplace_ops.bytes_set(billet)
+                out yes
+            }
+        }
         executor.call(target)
         failure_ops.check(billet)
-        out none
+        out no
     }
 
     skill compile_arguments(billet, args) {
         @expressions = billet.expressions
         @executor = billet.executor
         @count = group.count(args)
+        @pushed = 0
         drum (args) {
             @arg = group.get(args, beat)
-            expressions.compile_expression(billet, arg)
-            (str.starts_with(node_ops.type_of(arg), "pack:") == yes) {
-                pack_fixed(billet, arg)
+            (direct(billet, arg) == no) {
+                expressions.compile_expression(billet, arg)
+                (str.starts_with(node_ops.type_of(arg), "pack:") == yes) {
+                    pack_fixed(billet, arg)
+                }
+                executor.push(backend.VALUE)
+                pushed = pushed + 1
             }
-            executor.push(backend.VALUE)
         }
+        @taken = 0
         drum (count) {
-            executor.load(backend.argument(beat), backend.STACK, constant_ops.stack_source_offset(billet.words, count, beat))
+            @arg_2 = group.get(args, beat)
+            @plain_load = direct(billet, arg_2)
+            (plain_load == yes) {
+                literal_ops.load_simple(billet, arg_2, backend.argument(beat))
+            }
+            (plain_load == no) {
+                executor.load(backend.argument(beat), backend.STACK, constant_ops.stack_source_offset(billet.words, pushed, taken))
+                taken = taken + 1
+            }
         }
-        (count > 0) {
-            executor.add_immediate(backend.STACK, backend.STACK, constant_ops.stack_bytes(billet.words, count))
+        (pushed > 0) {
+            executor.add_immediate(backend.STACK, backend.STACK, constant_ops.stack_bytes(billet.words, pushed))
         }
         out none
+    }
+
+    skill direct(billet, arg) {
+        (str.starts_with(node_ops.type_of(arg), "pack:") == yes) {
+            out no
+        }
+        out literal_ops.simple_operand(billet, arg)
     }
 
     skill compile_stored(billet, args) {
