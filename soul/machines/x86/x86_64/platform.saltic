@@ -18,6 +18,8 @@
 --     прыжок на _start со стеком ядра ([argc, argv…] по 8 байт); подпрограмма
 --     syscall — 64-битные пересылки, указатели как есть
 -- append_wide_entry / append_wide_syscall(machine, entry) — части
+-- append_wide_profile(machine) — вход профиля x86_profile_entry (RIP из ucontext → ERROR,
+--     rt_profile_tick) и x86_profile_restorer (rt_sigreturn), если есть rt_profile_tick
 -- append_wide_signal(machine) — вход сигнала x86_signal_entry, если в машине есть
 --     rt_crash_signal (billet.signals): ядро даёт rsi = siginfo, rdx = ucontext;
 --     адрес сбоя (siginfo + SIGNAL_ADDRESS) — в VALUE (rax), вершина стека в момент
@@ -54,6 +56,7 @@ THIRD_IS_POINTER = 2
 SIGNAL_ADDRESS = 16
 SIGNAL_RIP = 168
 SIGNAL_RSP = 160
+SIGRETURN = 15
 SYSCALLS = [
     [134, 13, SECOND_IS_POINTER],
     [29, 16, THIRD_IS_POINTER],
@@ -83,6 +86,7 @@ SYSCALLS = [
     [101, 35, 0],
     [222, 9, 0],
     [233, 28, 0],
+    [103, 38, SECOND_IS_POINTER],
     [52, 91, 0]
 ]
 SAVED = [encoder.ECX, encoder.R11D, encoder.EDI, encoder.ESI, encoder.EDX, encoder.R8D, encoder.R9D, encoder.R10D]
@@ -273,9 +277,34 @@ LinuxRuntime = Box {
         out machine
     }
 
+    skill append_wide_profile(machine) {
+        @tick = machine.find_label("rt_profile_tick")
+        (tick.present == no) {
+            out machine
+        }
+        machine.define_label(Layout.Section.CODE, "x86_profile_entry")
+        @code = machine.code
+        code = coder.memory(code, encoder.LOAD64, encoder.EDX, encoder.EDX, encoder.NONE, SIGNAL_RIP)
+        code = coder.relative(code, encoder.CALL, 0)
+        machine.code = code
+        machine.note_patch(Patch {
+            kind = Patch.Kind.REL32,
+            label = "rt_profile_tick",
+            offset = code.length - REL32_BYTES
+        })
+        code = coder.single(machine.code, encoder.RET)
+        machine.code = code
+        machine.define_label(Layout.Section.CODE, "x86_profile_restorer")
+        code = coder.operate_immediate(machine.code, 4, encoder.MOVE, encoder.EAX, SIGRETURN)
+        code = coder.single(code, encoder.SYSCALL)
+        machine.code = code
+        out machine
+    }
+
     skill append_wide(machine) {
         machine = append_wide_entry(machine)
         machine = append_wide_signal(machine)
+        machine = append_wide_profile(machine)
         drum (SYSCALLS) {
             @syscall = group.get(SYSCALLS, beat)
             machine = append_wide_syscall(machine, syscall)

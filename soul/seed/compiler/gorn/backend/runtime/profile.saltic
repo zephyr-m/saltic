@@ -1,0 +1,174 @@
+-- profile — профилировщик программы (28.11.2026, режим сборки SALTIC_PROFILE=1; x86-64
+-- Linux — там, где есть сигналы): таймер ядра (setitimer ITIMER_PROF) раз в
+-- PERIOD_MICROSECONDS шлёт SIGPROF; вход платформы x86_profile_entry кладёт адрес
+-- прерванной команды в ERROR и зовёт rt_profile_tick: он находит, чья это метка —
+-- навык (saltic_…) или процедура рантайма (rt_…; цепочка сравнений по меткам кода в
+-- порядке образа, последняя не выше адреса), и прибавляет ей единицу в
+-- PROFILE_COUNTS. В конце программы rt_profile_report печатает в поток ошибок
+-- «тиков  метка» для каждой метки с тиками; тик — PERIOD_MICROSECONDS процессорного
+-- времени. Возврат из сигнала — x86_profile_restorer (rt_sigreturn).
+-- Команды — методами billet.executor (договор backend).
+--
+-- Profile — без полей:
+--     emit(billet) — rt_profile_start / rt_profile_tick / rt_profile_report и данные;
+--         зовётся последним из кода, когда все метки уже в образе
+--     profile_spots(billet) -> [метка…] — метки кода навыков и рантайма в порядке образа
+--     emit_start / emit_profile_tick(billet, marks) / emit_profile_report(billet, marks) / emit_profile_data(billet, marks)
+-- SIGPROF, ITIMER_PROF, SET_TIMER (setitimer), SIGACTION — Linux; PROFILE_FLAGS — SA_SIGINFO и
+--     SA_RESTORER, SA_RESTART — битом 1 << RESTART_SHIFT (число целиком не влезает в обычное)
+
+use core.str
+use core.group
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.backend.cell
+use compiler.gorn.backend.runtime.crash
+use compiler.gorn.backend.layout
+use compiler.gorn.platform
+use compiler.gorn.machine.word
+
+PROFILE_COUNTS = "rt_profile_counts"
+PROFILE_TIMER = "rt_profile_timer"
+PROFILE_ENTRY = "x86_profile_entry"
+PROFILE_RESTORER = "x86_profile_restorer"
+PERIOD_MICROSECONDS = 1000
+SIGPROF = 27
+ITIMER_PROF = 2
+SET_TIMER = 103
+SIGACTION = 134
+PROFILE_FLAGS = 67108868
+RESTART_SHIFT = 28
+STDERR = 2
+
+Profile = Box {
+    skill profile_spots(billet) {
+        @translator = billet.executor
+        @image = translator.image_of()
+        @marks = []
+        drum (image.labels) {
+            @label = group.get(image.labels, beat)
+            (label.section == Layout.Section.CODE) {
+                @name = label.name
+                @own = str.starts_with(name, "saltic_")
+                (str.starts_with(name, "rt_") == yes) {
+                    own = yes
+                }
+                (own == yes) {
+                    marks = group.add(marks, name)
+                }
+            }
+        }
+        out marks
+    }
+
+    skill emit_profile_start(billet) {
+        @executor = billet.executor
+        executor.label("rt_profile_start")
+        executor.add_immediate(backend.STACK, backend.STACK, -48)
+        executor.store(backend.RETURN, backend.STACK, 40)
+        executor.load_address(backend.SCRATCH0, PROFILE_ENTRY, 0)
+        executor.store(backend.SCRATCH0, backend.STACK, 0)
+        executor.load_address(backend.SCRATCH0, PROFILE_RESTORER, 0)
+        executor.store(backend.SCRATCH0, backend.STACK, 16)
+        executor.load_immediate(backend.SCRATCH0, PROFILE_FLAGS)
+        executor.load_immediate(backend.SCRATCH1, 1)
+        executor.shift_left(backend.SCRATCH1, backend.SCRATCH1, RESTART_SHIFT)
+        executor.or(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
+        executor.store(backend.SCRATCH0, backend.STACK, 8)
+        executor.store_zero(backend.STACK, 24)
+        executor.load_immediate(backend.VALUE, SIGPROF)
+        executor.move(backend.ERROR, backend.STACK)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.load_immediate(backend.ARG3, 8)
+        executor.syscall(SIGACTION)
+        executor.load_immediate(backend.VALUE, ITIMER_PROF)
+        executor.load_address(backend.ERROR, PROFILE_TIMER, 0)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.syscall(SET_TIMER)
+        executor.load(backend.RETURN, backend.STACK, 40)
+        executor.add_immediate(backend.STACK, backend.STACK, 48)
+        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
+        executor.ret()
+        out none
+    }
+
+    skill emit_profile_tick(billet, marks) {
+        @executor = billet.executor
+        executor.label("rt_profile_tick")
+        executor.load_immediate(backend.SCRATCH1, group.count(marks))
+        drum (marks) {
+            @next = ".L_profile_next_{beat}"
+            executor.load_address(backend.SCRATCH0, group.get(marks, beat), 0)
+            executor.branch_greater_equal_unsigned(backend.ERROR, backend.SCRATCH0, next)
+            executor.jump(".L_profile_found")
+            executor.label(next)
+            executor.load_immediate(backend.SCRATCH1, beat)
+        }
+        executor.label(".L_profile_found")
+        executor.shift_left(backend.SCRATCH1, backend.SCRATCH1, billet.words.shift)
+        executor.load_address(backend.SCRATCH0, PROFILE_COUNTS, 0)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, 0)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+        executor.store(backend.SCRATCH1, backend.SCRATCH0, 0)
+        executor.ret()
+        out none
+    }
+
+    skill emit_profile_report(billet, marks) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        executor.label("rt_profile_report")
+        executor.add_immediate(backend.STACK, backend.STACK, -w * 2)
+        executor.store(backend.RETURN, backend.STACK, w)
+        executor.load_immediate(backend.SCRATCH1, STDERR)
+        cell.cell_store(executor, backend.SCRATCH1, backend.SCRATCH0, crash.OUT_FD)
+        drum (marks) {
+            @skip = ".L_profile_quiet_{beat}"
+            executor.load_address(backend.SCRATCH0, PROFILE_COUNTS, 0)
+            executor.load(backend.VALUE, backend.SCRATCH0, beat * w)
+            executor.branch_zero(backend.VALUE, skip)
+            executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+            executor.call("rt_show")
+            @name = group.get(marks, beat)
+            executor.load_immediate(backend.VALUE, STDERR)
+            executor.load_address(backend.ERROR, "rt_profile_name_{beat}", 0)
+            executor.load_immediate(backend.ARG2, str.bytes(name) + 3)
+            executor.call(platform.WRITE)
+            executor.label(skip)
+        }
+        executor.load(backend.RETURN, backend.STACK, w)
+        executor.add_immediate(backend.STACK, backend.STACK, w * 2)
+        executor.ret()
+        out none
+    }
+
+    skill emit_profile_data(billet, marks) {
+        @executor = billet.executor
+        executor.align(backend.DATA, billet.words.bytes)
+        executor.data_label(backend.DATA, PROFILE_TIMER)
+        executor.data_word(backend.DATA, word.from_number(0))
+        executor.data_word(backend.DATA, word.from_number(PERIOD_MICROSECONDS))
+        executor.data_word(backend.DATA, word.from_number(0))
+        executor.data_word(backend.DATA, word.from_number(PERIOD_MICROSECONDS))
+        executor.data_label(backend.DATA, PROFILE_COUNTS)
+        drum (group.count(marks) + 1) {
+            executor.data_word(backend.DATA, word.from_number(0))
+        }
+        drum (marks) {
+            @mark = group.get(marks, beat)
+            executor.data_label(backend.RODATA, "rt_profile_name_{beat}")
+            executor.data_text(backend.RODATA, "  {mark}\n")
+        }
+        out none
+    }
+
+    skill emit(billet) {
+        @marks = profile_spots(billet)
+        emit_profile_start(billet)
+        emit_profile_tick(billet, marks)
+        emit_profile_report(billet, marks)
+        emit_profile_data(billet, marks)
+        out none
+    }
+}

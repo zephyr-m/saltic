@@ -32,6 +32,13 @@ lens-serve: _dirs
 
 # Таблица лидеров по скорости: Saltic против языков, что есть на машине
 # (docs/numbers/benchmarks), итог — .cache/build/workbench/bench.md.
+# Профиль программы x86-64: сборка с SALTIC_PROFILE=1, запуск, метки по тикам (тик — 1 мс
+# процессорного времени), отчёт целиком — .cache/build/workbench/profile.txt
+profile file *args: _dirs (tarantul "get")
+    SALTIC_PROFILE=1 bootstrap/saltic "$1" .cache/build/workbench/profiled 1073741824 x86_64
+    .cache/build/workbench/profiled "${@:2}" 2> .cache/build/workbench/profile.txt
+    sort -rn .cache/build/workbench/profile.txt | head -30
+
 bench: _dirs
     bootstrap/saltic workbench/bench.saltic .cache/build/workbench/bench-run 268435456 x86_64
     .cache/build/workbench/bench-run
