@@ -24,8 +24,9 @@
 --     паспорт рядом с папкой (библиотека)
 -- program(command) — get, update, list или check
 -- Внутри: shelf() -> Catalog из MANIFEST и LOCK; source(path) — путь в каталоге;
---     listed / find — пакеты каталога; install(package, packages, asker, old) ->
---     storage.Locked; fingerprint(folder) -> «crc32 XXXXXXXX»; closure(names,
+--     listed / find — пакеты каталога; install(package, packages, asker, old) -> storage.Locked;
+--     same(…) -> Locked без копии: get по коммиту замка, версия и отпечаток папки
+--     совпали (иначе копия); папки пакета — одним mkdir; fingerprint(folder) -> «crc32 XXXXXXXX»; closure(names,
 --     packages) -> [[имя, кто попросил]]; MANIFEST и LOCK на диске — ребёнок storage;
 --     rewritten / copy — пути на tarantul; declared / locals — пакет-проект
 
@@ -334,8 +335,6 @@ skill closure(names, packages) {
 }
 
 skill copy(from, to, packages, local) {
-    @folder = parent(to)
-    must(process.run(["mkdir", "-p", folder], "", []), "папка {folder}")
     drum (TEXTS) {
         (str.ends_with(from, beat) == yes) {
             @text = file.read(from) rescue |err| {
@@ -352,17 +351,36 @@ skill copy(from, to, packages, local) {
     out file.write_bytes(to, data)
 }
 
+skill same(package, asker, old, pinned) {
+    (pinned == no) { out none }
+    (old) |old| {
+        ((old.version == package.version) == no) { out none }
+        @have = fingerprint("{HOME}/{package.name}") rescue |err| { out none }
+        ((have == old.print) == no) { out none }
+        out storage.Locked { name = package.name, version = package.version, source = package.root, print = old.print, asker = asker }
+    }
+    out none
+}
+
 skill install(package, packages, asker, old) {
     @place = "{HOME}/{package.name}"
     @fresh = "{HOME}/.{package.name}.new"
     must(process.run(["rm", "-rf", fresh], "", []), "убрать {fresh}")
     @from = source(package.root)
     @local = locals(package)
-    drum (files(from)) { copy(beat, str.concat(fresh, str.slice(beat, str.bytes(from), str.bytes(beat))), packages, local) }
+    @pairs = []
+    drum (files(from)) { pairs = group.add(pairs, [beat, str.concat(fresh, str.slice(beat, str.bytes(from), str.bytes(beat)))]) }
     drum (outside(package)) {
         @target = group.get(beat, 1)
-        copy(group.get(beat, 0), "{fresh}/{target}", packages, local)
+        pairs = group.add(pairs, [group.get(beat, 0), "{fresh}/{target}"])
     }
+    @folders = []
+    drum (pairs) {
+        @folder = parent(group.get(beat, 1))
+        (group.contains(folders, folder) == no) { folders = group.add(folders, folder) }
+    }
+    must(process.run(group.concat(["mkdir", "-p"], folders), "", []), "папки {fresh}")
+    drum (pairs) { copy(group.get(beat, 0), group.get(beat, 1), packages, local) }
     @print = fingerprint(fresh)
     (old) |old| {
         (old.version == package.version) {
@@ -422,12 +440,27 @@ skill fetch(fresh) {
     @queue = closure(names, packages)
     @total = group.count(queue)
     @made = []
+    @copied = 0
     drum (total) {
         @name = group.get(group.get(queue, beat), 0)
         @package = find(packages, name)
         @number = beat + 1
-        io.show("tarantul: {number}/{total} {name} {package.version} ← {package.root}")
-        made = group.add(made, install(package, packages, group.get(group.get(queue, beat), 1), storage.locked(previous, name)))
+        @pinned = no
+        (fresh == no) {
+            ((place.commit == "") == no) { pinned = yes }
+        }
+        @asker = group.get(group.get(queue, beat), 1)
+        @old = storage.locked(previous, name)
+        @ready = same(package, asker, old, pinned)
+        (ready) |ready| {
+            made = group.add(made, ready)
+            io.show("tarantul: {number}/{total} {name} {package.version} ← {package.root} — на месте")
+        }
+        (ready == none) {
+            copied = copied + 1
+            io.show("tarantul: {number}/{total} {name} {package.version} ← {package.root} — привожу")
+            made = group.add(made, install(package, packages, asker, old))
+        }
     }
     storage.save_lock(made, place)
     (fresh == yes) {
@@ -435,7 +468,7 @@ skill fetch(fresh) {
         io.show("tarantul: {MANIFEST} — версии каталога")
     }
     ignored()
-    out io.show("tarantul: привезено {total} в {HOME}/, замок — {LOCK}")
+    out io.show("tarantul: {total} в {HOME}/ (привезено заново {copied}, остальные на месте), замок — {LOCK}")
 }
 
 skill list() {
