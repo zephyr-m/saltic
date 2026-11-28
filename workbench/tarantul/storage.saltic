@@ -11,6 +11,7 @@
 -- quoted(text) -> строка JSON в кавычках; pinned(place) -> строка каталога в замке
 -- save_lock(entries, place) / save_manifest(wanted, place) — записать LOCK / MANIFEST
 -- MANIFEST, LOCK — имена файлов; PROJECT — ключ имени проекта и «кто попросил»
+-- Storage — хозяин навыков модуля (СОП, 29.11.2026): зовут через его экземпляр
 
 use io
 use io.file
@@ -34,122 +35,126 @@ Locked = Box {
     asker = ""
 }
 
-skill json_of(path, missing) {
-    @text = file.read(path) rescue |err| {
-        out missing
-    }
-    @parsed = reader.parse(text)
-    (parsed.ok == no) {
-        io.show("tarantul: {path} — не JSON: {parsed.message} (знак {parsed.index})")
-        out error.BadJson
-    }
-    out parsed.value
-}
-
-skill members(item, key) {
-    @found = value.get(item, key)
-    (found.found == no) {
-        out []
-    }
-    out found.value.members
-}
-
-skill named(member) {
-    out mrpc.plain(value.string_text(member.name))
-}
-
-skill manifest() {
-    @made = json_of(MANIFEST, none)
-    (made == none) {
-        io.show("tarantul: нет {MANIFEST} в корне проекта — \{\"project\": имя, \"packages\": \{имя: версия\}\}")
-        out error.NoManifest
-    }
-    @found = []
-    @members_2 = members(made, "packages")
-    drum (members_2) {
-        @member = group.get(members_2, beat)
-        found = group.add(found, [named(member), mrpc.plain(member.value)])
-    }
-    out found
-}
-
-skill project_name() {
-    @made = json_of(MANIFEST, value.object([]))
-    out passport.field(made, PROJECT)
-}
-
-skill locks() {
-    @made = json_of(LOCK, value.object([]))
-    @found = []
-    @members_2 = members(made, "packages")
-    drum (members_2) {
-        @member = group.get(members_2, beat)
-        @item = member.value
-        found = group.add(found, Locked {
-            name = named(member),
-            version = passport.field(item, "version"),
-            source = passport.field(item, "source"),
-            print = passport.field(item, "fingerprint"),
-            asker = passport.field(item, "required_by")
-        })
-    }
-    out found
-}
-
-skill locked(entries, name) {
-    drum (entries) {
-        @entry = group.get(entries, beat)
-        (entry.name == name) {
-            out entry
+Storage = Box {
+    skill json_of(path, missing) {
+        @text = file.read(path) rescue |err| {
+            out missing
         }
+        @parsed = reader.parse(text)
+        (parsed.ok == no) {
+            io.show("tarantul: {path} — не JSON: {parsed.message} (знак {parsed.index})")
+            out error.BadJson
+        }
+        out parsed.value
     }
-    out none
-}
 
-skill quoted(text) {
-    @made = mrpc.quoted_text(text)
-    out utf8.decode(made, 0, group.count(made))
-}
+    skill members(item, key) {
+        @found = value.get(item, key)
+        (found.found == no) {
+            out []
+        }
+        out found.value.members
+    }
 
-skill pinned(place) {
-    (place.from == "") {
-        out ""
+    skill named(member) {
+        out mrpc.plain(value.string_text(member.name))
     }
-    @from = quoted(place.from)
-    @commit = quoted(place.commit)
-    out "  \"catalog\": \{\"from\": {from}, \"commit\": {commit}\},\n"
-}
 
-skill save_lock(entries, place) {
-    @rows = []
-    drum (entries) {
-        @entry = group.get(entries, beat)
-        @name = quoted(entry.name)
-        @version = quoted(entry.version)
-        @from = quoted(entry.source)
-        @print = quoted(entry.print)
-        @asker = quoted(entry.asker)
-        rows = group.add(rows, "    {name}: \{\"version\": {version}, \"source\": {from}, \"fingerprint\": {print}, \"required_by\": {asker}\}")
+    skill manifest() {
+        @made = json_of(MANIFEST, none)
+        (made == none) {
+            io.show("tarantul: нет {MANIFEST} в корне проекта — \{\"project\": имя, \"packages\": \{имя: версия\}\}")
+            out error.NoManifest
+        }
+        @found = []
+        @members_2 = members(made, "packages")
+        drum (members_2) {
+            @member = group.get(members_2, beat)
+            found = group.add(found, [named(member), mrpc.plain(member.value)])
+        }
+        out found
     }
-    @inside = str.join(rows, ",\n")
-    @head = pinned(place)
-    out file.write(LOCK, "\{\n{head}  \"packages\": \{\n{inside}\n  \}\n\}\n")
-}
 
-skill save_manifest(wanted, place) {
-    @rows = []
-    drum (wanted) {
-        @entry = group.get(wanted, beat)
-        @name = quoted(group.get(entry, 0))
-        @version = quoted(group.get(entry, 1))
-        rows = group.add(rows, "    {name}: {version}")
+    skill project_name() {
+        @passport_ops = passport.Passport {}
+        @made = json_of(MANIFEST, value.object([]))
+        out passport_ops.field(made, PROJECT)
     }
-    @inside = str.join(rows, ",\n")
-    @title = quoted(project_name())
-    @from = ""
-    ((place.from == "") == no) {
-        @address = quoted(place.from)
-        from = "  \"catalog\": \{\"from\": {address}\},\n"
+
+    skill locks() {
+        @passport_ops = passport.Passport {}
+        @made = json_of(LOCK, value.object([]))
+        @found = []
+        @members_2 = members(made, "packages")
+        drum (members_2) {
+            @member = group.get(members_2, beat)
+            @item = member.value
+            found = group.add(found, Locked {
+                name = named(member),
+                version = passport_ops.field(item, "version"),
+                source = passport_ops.field(item, "source"),
+                print = passport_ops.field(item, "fingerprint"),
+                asker = passport_ops.field(item, "required_by")
+            })
+        }
+        out found
     }
-    out file.write(MANIFEST, "\{\n  \"project\": {title},\n{from}  \"packages\": \{\n{inside}\n  \}\n\}\n")
+
+    skill locked(entries, name) {
+        drum (entries) {
+            @entry = group.get(entries, beat)
+            (entry.name == name) {
+                out entry
+            }
+        }
+        out none
+    }
+
+    skill quoted(text) {
+        @made = mrpc.quoted_text(text)
+        out utf8.decode(made, 0, group.count(made))
+    }
+
+    skill pinned(place) {
+        (place.from == "") {
+            out ""
+        }
+        @from = quoted(place.from)
+        @commit = quoted(place.commit)
+        out "  \"catalog\": \{\"from\": {from}, \"commit\": {commit}\},\n"
+    }
+
+    skill save_lock(entries, place) {
+        @rows = []
+        drum (entries) {
+            @entry = group.get(entries, beat)
+            @name = quoted(entry.name)
+            @version = quoted(entry.version)
+            @from = quoted(entry.source)
+            @print = quoted(entry.print)
+            @asker = quoted(entry.asker)
+            rows = group.add(rows, "    {name}: \{\"version\": {version}, \"source\": {from}, \"fingerprint\": {print}, \"required_by\": {asker}\}")
+        }
+        @inside = str.join(rows, ",\n")
+        @head = pinned(place)
+        out file.write(LOCK, "\{\n{head}  \"packages\": \{\n{inside}\n  \}\n\}\n")
+    }
+
+    skill save_manifest(wanted, place) {
+        @rows = []
+        drum (wanted) {
+            @entry = group.get(wanted, beat)
+            @name = quoted(group.get(entry, 0))
+            @version = quoted(group.get(entry, 1))
+            rows = group.add(rows, "    {name}: {version}")
+        }
+        @inside = str.join(rows, ",\n")
+        @title = quoted(project_name())
+        @from = ""
+        ((place.from == "") == no) {
+            @address = quoted(place.from)
+            from = "  \"catalog\": \{\"from\": {address}\},\n"
+        }
+        out file.write(MANIFEST, "\{\n  \"project\": {title},\n{from}  \"packages\": \{\n{inside}\n  \}\n\}\n")
+    }
 }
