@@ -4,10 +4,10 @@
 -- выше 1114111; сообщения об ошибках — по-русски в message.
 --
 -- add(subject, unit) -> Text с добавленной кодовой точкой
--- count(subject) -> число точек; at(subject, index) -> точка
+-- count(subject) -> число точек; char_at(subject, index) -> точка
 -- read_utf8(source, index) -> json.CodepointRead { ok, value, index }
 -- read(source) -> json.TextRead { ok, text, index, message }
--- equal(left, right) -> yes, если два Text совпадают по точкам
+-- same_text(left, right) -> yes, если два Text совпадают по точкам
 -- equal_string(left, строка) -> yes, если Text равен строке
 -- continuation(byte) / codepoint_failure / read_failure(index, message)
 --     — внутренние; read_failure также зовёт reader
@@ -16,53 +16,51 @@ use core.str
 use core.group
 use craft.protocols.data.json
 
-skill add(subject, unit) {
-    out json.Text {
-        units = group.add(subject.units, unit)
+JsonText = Box {
+    skill add(subject, unit) {
+        out json.Text {
+            units = group.add(subject.units, unit)
+        }
     }
-}
 
-skill count(subject) {
-    out group.count(subject.units)
-}
+    skill count(subject) {
+        out group.count(subject.units)
+    }
 
-skill at(subject, index) {
-    out group.get(subject.units, index)
-}
+    skill char_at(subject, index) {
+        out group.get(subject.units, index)
+    }
 
-skill continuation(byte) {
-    (byte > 127) {
-        (byte < 192) {
+    skill continuation(byte) {
+        ((byte > 127) ○ (byte < 192)) {
             out yes
         }
-    }
-    out no
-}
-
-skill codepoint_failure(index, message) {
-    out json.CodepointRead {
-        index = index,
-        message = message
-    }
-}
-
-skill read_utf8(source, index) {
-    @length = str.bytes(source)
-    (index >= length) {
-        out codepoint_failure(index, "неожиданный конец текста UTF-8")
+        out no
     }
 
-    @first = str.byte(source, index)
-    (first < 128) {
+    skill codepoint_failure(index, message) {
         out json.CodepointRead {
-            ok = yes,
-            value = first,
-            index = index + 1
+            index = index,
+            message = message
         }
     }
 
-    (first > 193) {
-        (first < 224) {
+    skill read_utf8(source, index) {
+        @length = str.bytes(source)
+        (index >= length) {
+            out codepoint_failure(index, "неожиданный конец текста UTF-8")
+        }
+
+        @first = str.byte(source, index)
+        (first < 128) {
+            out json.CodepointRead {
+                ok = yes,
+                value = first,
+                index = index + 1
+            }
+        }
+
+        ((first > 193) ○ (first < 224)) {
             (index + 1 >= length) {
                 out codepoint_failure(index, "неполная двухбайтовая последовательность UTF-8")
             }
@@ -77,10 +75,8 @@ skill read_utf8(source, index) {
                 index = index + 2
             }
         }
-    }
 
-    (first > 223) {
-        (first < 240) {
+        ((first > 223) ○ (first < 240)) {
             (index + 2 >= length) {
                 out codepoint_failure(index, "неполная трёхбайтовая последовательность UTF-8")
             }
@@ -96,10 +92,8 @@ skill read_utf8(source, index) {
             (value < 2048) {
                 out codepoint_failure(index, "избыточно длинная последовательность UTF-8")
             }
-            (value > 55295) {
-                (value < 57344) {
-                    out codepoint_failure(index, "последовательность UTF-8 кодирует суррогат")
-                }
+            ((value > 55295) ○ (value < 57344)) {
+                out codepoint_failure(index, "последовательность UTF-8 кодирует суррогат")
             }
             out json.CodepointRead {
                 ok = yes,
@@ -107,10 +101,8 @@ skill read_utf8(source, index) {
                 index = index + 3
             }
         }
-    }
 
-    (first > 239) {
-        (first < 245) {
+        ((first > 239) ○ (first < 245)) {
             (index + 3 >= length) {
                 out codepoint_failure(index, "неполная четырёхбайтовая последовательность UTF-8")
             }
@@ -139,70 +131,72 @@ skill read_utf8(source, index) {
                 index = index + 4
             }
         }
+
+        out codepoint_failure(index, "некорректный начальный байт UTF-8")
     }
 
-    out codepoint_failure(index, "некорректный начальный байт UTF-8")
-}
-
-skill read_failure(index, message) {
-    out json.TextRead {
-        index = index,
-        message = message
-    }
-}
-
-skill read(source) {
-    @subject = json.Text {}
-    @index = 0
-    @length = str.bytes(source)
-    @active = yes
-    drum (length + 1) {
-        (active == yes) {
-            (index < length) {
-                @unit = read_utf8(source, index)
-                (unit.ok == no) {
-                    out read_failure(unit.index, unit.message)
-                }
-                subject = add(subject, unit.value)
-                index = unit.index
-            }
-            (index == length) {
-                active = no
-            }
+    skill read_failure(index, message) {
+        out json.TextRead {
+            index = index,
+            message = message
         }
     }
-    out json.TextRead {
-        ok = yes,
-        text = subject,
-        index = index
-    }
-}
 
-skill equal(left, right) {
-    @size = count(left)
-    (size == count(right)) {
-        @same = yes
+    skill read(source) {
+        @subject = json.Text {}
         @index = 0
-        drum (size) {
-            (index < size) {
-                @unit_equal = (at(left, index) == at(right, index))
-                (unit_equal == yes) {
-                    index = index + 1
+        @length = str.bytes(source)
+        @active = yes
+        drum (length + 1) {
+            (active == yes) {
+                (index < length) {
+                    @unit = read_utf8(source, index)
+                    (unit.ok == no) {
+                        out read_failure(unit.index, unit.message)
+                    }
+                    subject = add(subject, unit.value)
+                    index = unit.index
                 }
-                (unit_equal == no) {
-                    same = no index = size
+                (index == length) {
+                    active = no
                 }
             }
         }
-        out same
+        out json.TextRead {
+            ok = yes,
+            text = subject,
+            index = index
+        }
     }
-    out no
-}
 
-skill equal_string(left, right) {
-    @read = read(right)
-    (read.ok == no) {
+    skill same_text(left, right) {
+        @size = count(left)
+        (size == count(right)) {
+            @same = yes
+            @index = 0
+            drum (size) {
+                (index < size) {
+                    @unit_equal = (char_at(left, index) == char_at(right, index))
+                    pick {
+                        (unit_equal == yes) {
+                            index = index + 1
+                        }
+                        (unit_equal == no) {
+                            same = no index = size
+                        }
+                    }
+                }
+            }
+            out same
+        }
         out no
     }
-    out equal(left, read.text)
+
+    skill equal_string(left, right) {
+        @read = read(right)
+        (read.ok == no) {
+            out no
+        }
+        out same_text(left, read.text)
+    }
 }

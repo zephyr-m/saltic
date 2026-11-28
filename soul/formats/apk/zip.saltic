@@ -12,7 +12,7 @@
 -- archive(entries) -> буфер zip
 -- Внутри: put16 / put32 / put_bytes / put_text(buffer, at, …) -> at; local_size(entry, at)
 --     -> [начало данных, длина extra]; alignment(buffer, at, pad, align) -> at — блок
---     0xD935; header(buffer, at, entry, crc, pad, central) -> at
+--     0xD935; entry_header(buffer, at, entry, crc, pad, central) -> at
 
 use core.str
 use core.num
@@ -39,169 +39,173 @@ Entry = Box {
     align = 4
 }
 
-skill crc_table() {
-    @poly = bits32.or(bits32.shift_left(bits32.from(60856), u8.from(16)), bits32.from(33568))
-    @one = bits32.from(1)
-    @shift = u8.from(1)
-    @table = []
-    drum (256) {
-        @value = bits32.from(beat)
-        drum (8) {
-            @low = bits32.and(value, one)
-            value = bits32.shift_right(value, shift)
-            (low == one) {
-                value = bits32.xor(value, poly)
-            }
-        }
-        table = group.add(table, [num.from(bits32.shift_right(value, u8.from(16))), num.from(bits32.and(value, bits32.from(65535)))])
-    }
-    out table
-}
-
-skill crc32(buffer, table) {
-    @mask = bits32.from(255)
-    @eight = u8.from(8)
-    @sixteen = u8.from(16)
-    @value = bits32.invert(bits32.from(0))
-    drum (bytes.count(buffer)) {
-        @index = num.from(bits32.and(bits32.xor(value, bits32.from(bytes.get(buffer, beat))), mask))
-        @half = group.get(table, index)
-        @item = bits32.or(bits32.shift_left(bits32.from(group.get(half, 0)), sixteen), bits32.from(group.get(half, 1)))
-        value = bits32.xor(item, bits32.shift_right(value, eight))
-    }
-    value = bits32.invert(value)
-    @result = []
-    drum (4) {
-        result = group.add(result, num.from(bits32.and(bits32.shift_right(value, u8.from(beat * 8)), mask)))
-    }
-    out result
-}
-
-skill put16(buffer, at, value) {
-    bytes.set(buffer, at, value % 256)
-    bytes.set(buffer, at + 1, value / 256 % 256)
-    out at + 2
-}
-
-skill put32(buffer, at, value) {
-    @rest = value
-    drum (4) {
-        bytes.set(buffer, at + beat, rest % 256)
-        rest = rest / 256
-    }
-    out at + 4
-}
-
-skill put_bytes(buffer, at, items) {
-    drum (items) {
-        bytes.set(buffer, at + beat, group.get(items, beat))
-    }
-    out at + group.count(items)
-}
-
-skill put_text(buffer, at, text) {
-    drum (str.bytes(text)) {
-        bytes.set(buffer, at + beat, str.byte(text, beat))
-    }
-    out at + str.bytes(text)
-}
-
-skill local_size(entry, at) {
-    @base = at + LOCAL + str.bytes(entry.name)
-    @pad = 0
-    (entry.align > 1) {
-        @rest = base % entry.align
-        (rest > 0) {
-            pad = entry.align - rest
-        }
-        (pad > 0) {
-            always {
-                (pad >= ALIGNMENT_HEAD) {
-                    leave
+Zip = Box {
+    skill crc_table() {
+        @poly = bits32.or(bits32.shift_left(bits32.from(60856), u8.from(16)), bits32.from(33568))
+        @one = bits32.from(1)
+        @shift = u8.from(1)
+        @table = []
+        drum (256) {
+            @value = bits32.from(beat)
+            drum (8) {
+                @low = bits32.and(value, one)
+                value = bits32.shift_right(value, shift)
+                (low == one) {
+                    value = bits32.xor(value, poly)
                 }
-                pad = pad + entry.align
+            }
+            table = group.add(table, [num.from(bits32.shift_right(value, u8.from(16))), num.from(bits32.and(value, bits32.from(65535)))])
+        }
+        out table
+    }
+
+    skill crc32(buffer, table) {
+        @mask = bits32.from(255)
+        @eight = u8.from(8)
+        @sixteen = u8.from(16)
+        @value = bits32.invert(bits32.from(0))
+        drum (bytes.count(buffer)) {
+            @index = num.from(bits32.and(bits32.xor(value, bits32.from(bytes.get(buffer, beat))), mask))
+            @half = group.get(table, index)
+            @item = bits32.or(bits32.shift_left(bits32.from(group.get(half, 0)), sixteen), bits32.from(group.get(half, 1)))
+            value = bits32.xor(item, bits32.shift_right(value, eight))
+        }
+        value = bits32.invert(value)
+        @result = []
+        drum (4) {
+            result = group.add(result, num.from(bits32.and(bits32.shift_right(value, u8.from(beat * 8)), mask)))
+        }
+        out result
+    }
+
+    skill put16(buffer, at, value) {
+        bytes.set(buffer, at, value % 256)
+        bytes.set(buffer, at + 1, value / 256 % 256)
+        out at + 2
+    }
+
+    skill put32(buffer, at, value) {
+        @rest = value
+        drum (4) {
+            bytes.set(buffer, at + beat, rest % 256)
+            rest = rest / 256
+        }
+        out at + 4
+    }
+
+    skill put_raw(buffer, at, items) {
+        drum (items) {
+            bytes.set(buffer, at + beat, group.get(items, beat))
+        }
+        out at + group.count(items)
+    }
+
+    skill put_text(buffer, at, text) {
+        drum (str.bytes(text)) {
+            bytes.set(buffer, at + beat, str.byte(text, beat))
+        }
+        out at + str.bytes(text)
+    }
+
+    skill local_size(entry, at) {
+        @base = at + LOCAL + str.bytes(entry.name)
+        @pad = 0
+        (entry.align > 1) {
+            @rest = base % entry.align
+            (rest > 0) {
+                pad = entry.align - rest
+            }
+            (pad > 0) {
+                always {
+                    (pad >= ALIGNMENT_HEAD) {
+                        leave
+                    }
+                    pad = pad + entry.align
+                }
             }
         }
+        out [base + pad, pad]
     }
-    out [base + pad, pad]
-}
 
-skill alignment(buffer, at, pad, align) {
-    (pad == 0) {
-        out at
-    }
-    at = put16(buffer, at, ALIGNMENT_ID)
-    at = put16(buffer, at, pad - 4)
-    put16(buffer, at, align)
-    out at - 4 + pad
-}
-
-skill header(buffer, at, entry, crc, pad, central) {
-    @size = bytes.count(entry.data)
-    (central == no) {
-        at = put_bytes(buffer, at, LOCAL_MAGIC)
-    }
-    (central == yes) {
-        at = put_bytes(buffer, at, CENTRAL_MAGIC)
-        at = put16(buffer, at, VERSION)
-    }
-    at = put16(buffer, at, VERSION)
-    at = put16(buffer, at, 0)
-    at = put16(buffer, at, STORED)
-    at = put16(buffer, at, 0)
-    at = put16(buffer, at, DATE_1980)
-    at = put_bytes(buffer, at, crc)
-    at = put32(buffer, at, size)
-    at = put32(buffer, at, size)
-    at = put16(buffer, at, str.bytes(entry.name))
-    out put16(buffer, at, pad)
-}
-
-skill archive(entries) {
-    @table = crc_table()
-    @offsets = []
-    @pads = []
-    @crcs = []
-    @at = 0
-    @directory = 0
-    drum (entries) {
-        @entry_2 = group.get(entries, beat)
-        @placed = local_size(entry_2, at)
-        offsets = group.add(offsets, at)
-        pads = group.add(pads, group.get(placed, 1))
-        crcs = group.add(crcs, crc32(entry_2.data, table))
-        at = group.get(placed, 0) + bytes.count(entry_2.data)
-        directory = directory + CENTRAL + str.bytes(entry_2.name)
-    }
-    @central_at = at
-    @buffer = bytes.new(at + directory + END)
-    drum (entries) {
-        @entry = group.get(entries, beat)
-        @pad = group.get(pads, beat)
-        @cursor = header(buffer, group.get(offsets, beat), entry, group.get(crcs, beat), pad, no)
-        cursor = alignment(buffer, put_text(buffer, cursor, entry.name), pad, entry.align)
-        drum (bytes.count(entry.data)) {
-            bytes.set(buffer, cursor + beat, bytes.get(entry.data, beat))
+    skill alignment(buffer, at, pad, align) {
+        (pad == 0) {
+            out at
         }
+        at = put16(buffer, at, ALIGNMENT_ID)
+        at = put16(buffer, at, pad - 4)
+        put16(buffer, at, align)
+        out at - 4 + pad
     }
-    @cursor = central_at
-    drum (entries) {
-        @entry = group.get(entries, beat)
-        cursor = header(buffer, cursor, entry, group.get(crcs, beat), 0, yes)
-        cursor = put16(buffer, cursor, 0)
-        cursor = put16(buffer, cursor, 0)
-        cursor = put16(buffer, cursor, 0)
-        cursor = put32(buffer, cursor, 0)
-        cursor = put32(buffer, cursor, group.get(offsets, beat))
-        cursor = put_text(buffer, cursor, entry.name)
+
+    skill entry_header(buffer, at, entry, crc, pad, central) {
+        @size = bytes.count(entry.data)
+        pick {
+            (central == no) {
+                at = put_raw(buffer, at, LOCAL_MAGIC)
+            }
+            (central == yes) {
+                at = put_raw(buffer, at, CENTRAL_MAGIC)
+                at = put16(buffer, at, VERSION)
+            }
+        }
+        at = put16(buffer, at, VERSION)
+        at = put16(buffer, at, 0)
+        at = put16(buffer, at, STORED)
+        at = put16(buffer, at, 0)
+        at = put16(buffer, at, DATE_1980)
+        at = put_raw(buffer, at, crc)
+        at = put32(buffer, at, size)
+        at = put32(buffer, at, size)
+        at = put16(buffer, at, str.bytes(entry.name))
+        out put16(buffer, at, pad)
     }
-    cursor = put_bytes(buffer, cursor, END_MAGIC)
-    cursor = put16(buffer, cursor, 0)
-    cursor = put16(buffer, cursor, 0)
-    cursor = put16(buffer, cursor, group.count(entries))
-    cursor = put16(buffer, cursor, group.count(entries))
-    cursor = put32(buffer, cursor, directory)
-    cursor = put32(buffer, cursor, central_at)
-    put16(buffer, cursor, 0)
-    out buffer
+
+    skill archive(entries) {
+        @table = crc_table()
+        @offsets = []
+        @pads = []
+        @crcs = []
+        @at = 0
+        @directory = 0
+        drum (entries) {
+            @entry_2 = group.get(entries, beat)
+            @placed = local_size(entry_2, at)
+            offsets = group.add(offsets, at)
+            pads = group.add(pads, group.get(placed, 1))
+            crcs = group.add(crcs, crc32(entry_2.data, table))
+            at = group.get(placed, 0) + bytes.count(entry_2.data)
+            directory = directory + CENTRAL + str.bytes(entry_2.name)
+        }
+        @central_at = at
+        @buffer = bytes.new(at + directory + END)
+        drum (entries) {
+            @entry = group.get(entries, beat)
+            @pad = group.get(pads, beat)
+            @cursor = entry_header(buffer, group.get(offsets, beat), entry, group.get(crcs, beat), pad, no)
+            cursor = alignment(buffer, put_text(buffer, cursor, entry.name), pad, entry.align)
+            drum (bytes.count(entry.data)) {
+                bytes.set(buffer, cursor + beat, bytes.get(entry.data, beat))
+            }
+        }
+        @cursor = central_at
+        drum (entries) {
+            @entry = group.get(entries, beat)
+            cursor = entry_header(buffer, cursor, entry, group.get(crcs, beat), 0, yes)
+            cursor = put16(buffer, cursor, 0)
+            cursor = put16(buffer, cursor, 0)
+            cursor = put16(buffer, cursor, 0)
+            cursor = put32(buffer, cursor, 0)
+            cursor = put32(buffer, cursor, group.get(offsets, beat))
+            cursor = put_text(buffer, cursor, entry.name)
+        }
+        cursor = put_raw(buffer, cursor, END_MAGIC)
+        cursor = put16(buffer, cursor, 0)
+        cursor = put16(buffer, cursor, 0)
+        cursor = put16(buffer, cursor, group.count(entries))
+        cursor = put16(buffer, cursor, group.count(entries))
+        cursor = put32(buffer, cursor, directory)
+        cursor = put32(buffer, cursor, central_at)
+        put16(buffer, cursor, 0)
+        out buffer
+    }
 }
