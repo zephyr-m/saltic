@@ -7,16 +7,20 @@
 --     loop_in_row(line) -> yes, если после drum (…) или always на той же строке есть тело
 --     literal_in_row(line) -> yes, если в строке Имя { поле = … }
 --     exit_in_row(line) -> yes, если out стоит сразу после «{»
---     column_advice(path, text) -> советы по строкам файла (Diagnostic с местом)
+--     column_advice(path, text) -> советы по строкам файла (Diagnostic с местом); строка
+--         сперва unquoted — внутри кавычек не код
+--     unquoted(line) -> строка, где содержимое кавычек (и \-escape) заменено на «_»
 --     name_byte(ch) -> yes для буквы, цифры, «_» и «.»
 --     body_opened(line, at) -> yes, если после первой «{» от at на строке есть не пробел
---     named_before(line, at) -> перед «{» на месте at имя с заглавной (можно с точками)
+--     named_before(line, at) -> перед «{» на месте at имя, последняя часть которого (после
+--         точки, если есть: shapes.Point) — с заглавной
 --     closing_from(line, from) -> «}» от from или -1
 -- LOOP_MARKS, EXIT_MARK — склеены из кусочков, чтобы правило не ловило само себя;
---     OPEN, CLOSE, SPACE, DOT, UNDER — байты
+--     OPEN, CLOSE, SPACE, DOT, UNDER, QUOTE, SLASH — байты
 
 use core.str
 use core.group
+use core.bytes
 use compiler.report.building
 
 OPEN = 123
@@ -24,6 +28,8 @@ CLOSE = 125
 SPACE = 32
 DOT = 46
 UNDER = 95
+QUOTE = 34
+SLASH = 92
 LOOP_MARKS = [str.concat("drum", " ("), str.concat("always", " \{")]
 EXIT_MARK = str.concat("\{", " out ")
 
@@ -114,7 +120,16 @@ Column = Box {
         (start == end) {
             out no
         }
-        @first = str.byte(line, start)
+        @head = start
+        drum (end - start) {
+            (str.byte(line, start + beat) == DOT) {
+                head = start + beat + 1
+            }
+        }
+        (head >= end) {
+            out no
+        }
+        @first = str.byte(line, head)
         (first < 65) {
             out no
         }
@@ -161,12 +176,44 @@ Column = Box {
         out str.contains(line, EXIT_MARK)
     }
 
+    skill unquoted(line) {
+        @size = str.bytes(line)
+        @plain = bytes.new(size)
+        @inside = no
+        @escaped = no
+        drum (size) {
+            @ch = str.byte(line, beat)
+            @put = ch
+            pick {
+                (escaped == yes) {
+                    escaped = no
+                    put = UNDER
+                }
+                (inside == yes) {
+                    put = UNDER
+                    (ch == SLASH) {
+                        escaped = yes
+                    }
+                    (ch == QUOTE) {
+                        inside = no
+                        put = QUOTE
+                    }
+                }
+                (ch == QUOTE) {
+                    inside = yes
+                }
+            }
+            bytes.set(plain, beat, put)
+        }
+        out str.from_bytes(plain)
+    }
+
     skill column_advice(path, text) {
         @advice = []
         @texts = building.Building {}
         @lines = str.lines(text)
         drum (lines) {
-            @line = group.get(lines, beat)
+            @line = unquoted(group.get(lines, beat))
             (str.starts_with(line, "--") == no) {
                 (loop_in_row(line) == yes) {
                     @loop_said = texts.loop_in_row_said(beat + 1)

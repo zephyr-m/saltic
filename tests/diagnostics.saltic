@@ -7,7 +7,8 @@
 -- program() -> none; TestsFailed
 -- lexer_diagnostics / comment_diagnostics / parser_diagnostics /
 --     comma_diagnostics / module_diagnostics / checker_diagnostics /
---     module_name_diagnostics(suite) -> suite — группы проверок
+--     module_name_diagnostics / column_diagnostics(suite) -> suite — группы проверок;
+--     column — мягкие советы «пиши столбиком» (loop / literal / exit_in_row)
 -- diagnostic_first(items) -> первая диагностика
 
 use core.str
@@ -15,6 +16,7 @@ use core.group
 use craft.testing
 use compiler.parser
 use compiler.architect
+use compiler.architect.column
 use compiler.checker
 
 skill diagnostic_first(items) {
@@ -111,6 +113,50 @@ skill module_diagnostics(suite) {
     out suite
 }
 
+skill column_diagnostics(suite) {
+    @rows = Column {}
+    suite = testing.test_yes(suite, "столбик: drum в строку", rows.loop_in_row("    drum (3) \{ io.show(1) \}"))
+    suite = testing.test_yes(suite, "столбик: always в строку", rows.loop_in_row("    always \{ leave \}"))
+    suite = testing.test_equal(suite, "столбик: drum столбиком — не совет", rows.loop_in_row("    drum (3) \{"), no)
+    suite = testing.test_equal(suite, "столбик: слово drum внутри имени — не цикл", rows.loop_in_row("    @redrum (3) \{ x \}"), no)
+    suite = testing.test_yes(suite, "столбик: литерал в строку", rows.literal_in_row("    @p = Point \{ x = 1 \}"))
+    suite = testing.test_yes(suite, "столбик: литерал с точкой в имени", rows.literal_in_row("    @p = shapes.Point \{ x = 1 \}"))
+    suite = testing.test_equal(suite, "столбик: пустой Box — не совет", rows.literal_in_row("    @p = Point \{\}"), no)
+    suite = testing.test_equal(suite, "столбик: литерал столбиком — не совет", rows.literal_in_row("    @p = Point \{"), no)
+    suite = testing.test_equal(suite, "столбик: условие с присваиванием — не литерал", rows.literal_in_row("    (a > 1) \{ b = 2 \}"), no)
+    suite = testing.test_yes(suite, "столбик: out после «\{»", rows.exit_in_row("    (a > 1) \{ out 2 \}"))
+    suite = testing.test_equal(suite, "столбик: out на своей строке — не совет", rows.exit_in_row("        out 2"), no)
+    @mixed = rows.column_advice("x.saltic", "-- drum (2) \{ шапка \}\nprogram() \{\n    drum (2) \{ x \}\n    @p = Point \{ x = 1 \}\n    (a) \{ out 1 \}\n\}")
+    suite = testing.test_equal(suite, "столбик: три совета, шапка не в счёт", group.count(mixed), 3)
+    @first = diagnostic_first(mixed)
+    suite = testing.test_equal(suite, "столбик: код цикла", first.code, "loop_in_row")
+    suite = testing.test_equal(suite, "столбик: строка цикла", first.line, 3)
+    @second = group.get(mixed, 1)
+    suite = testing.test_equal(suite, "столбик: код литерала", second.code, "literal_in_row")
+    suite = testing.test_equal(suite, "столбик: строка литерала", second.line, 4)
+    @third = group.get(mixed, 2)
+    suite = testing.test_equal(suite, "столбик: код out", third.code, "exit_in_row")
+    suite = testing.test_equal(suite, "столбик: строка out", third.line, 5)
+    suite = testing.test_yes(suite, "столбик: путь в сообщении", str.contains(first.message, "x.saltic"))
+    suite = testing.test_equal(suite, "столбик: чистый код — ни одного совета", group.count(rows.column_advice("y.saltic", "program() \{\n    drum (2) \{\n        x\n    \}\n\}")), 0)
+    suite = testing.test_equal(suite, "столбик: кавычки — содержимое скрыто", rows.unquoted("@a = \"x \\\" y\" + b"), "@a = \"______\" + b")
+    @quoted = rows.column_advice("z.saltic", "    io.show(\"drum (2) \{ x \}\")\n    @s = \"Point \{ x = 1 \}\"\n    @t = \"(a) \{ out 1 \}\"")
+    suite = testing.test_equal(suite, "столбик: внутри строк — не код", group.count(quoted), 0)
+    @after = rows.column_advice("w.saltic", "    @s = \"\\\"\"\n    drum (2) \{ x \}")
+    suite = testing.test_equal(suite, "столбик: кавычка-escape не сбивает", group.count(after), 1)
+    @plan = Architect {}
+    @loaded = plan.gather("tests/fixtures/diagnostics-rows.saltic")
+    suite = testing.test_equal(suite, "столбик: архитектор — не ошибка", group.count(loaded.diagnostics), 0)
+    @found = []
+    drum (loaded.advice) {
+        @said = group.get(loaded.advice, beat)
+        found = group.add(found, "{said.code}:{said.line}")
+    }
+    suite = testing.test_yes(suite, "столбик: архитектор — цикл на 19", group.contains(found, "loop_in_row:19"))
+    suite = testing.test_yes(suite, "столбик: архитектор — литерал на 21", group.contains(found, "literal_in_row:21"))
+    out testing.test_yes(suite, "столбик: архитектор — out на 23", group.contains(found, "exit_in_row:23"))
+}
+
 skill checker_diagnostics(suite) {
     @marking = Parser {
         locations = yes
@@ -151,5 +197,6 @@ program() {
     suite = module_diagnostics(suite)
     suite = checker_diagnostics(suite)
     suite = module_name_diagnostics(suite)
+    suite = column_diagnostics(suite)
     out testing.test_finish(suite)
 }
