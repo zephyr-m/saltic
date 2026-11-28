@@ -16,10 +16,11 @@ bootstrap-refresh source="soul/toolchains/saltic/main.saltic": _dirs
     .cache/build/workbench/refresh "$1"
 
 # Вся проверка: родной хост и чужие под QEMU (тесты rv32i, rv64, arm64, платформы,
-# самосборка RV64 и ARM64); быстрая без виртуалок — just quick.
+# самосборка RV64 и ARM64); быстрая без виртуалок — just quick. В nix develop — один раз на
+# всю проверку: девять входов разом портили .git/index на незакоммиченном дереве.
 global-check: _dirs (tarantul "get")
     bootstrap/saltic workbench/check/global-check.saltic .cache/build/workbench/global-check 536870912 x86_64
-    SALTIC_FOREIGN=1 .cache/build/workbench/global-check
+    nix --extra-experimental-features "nix-command flakes" develop --command env SALTIC_FOREIGN=1 .cache/build/workbench/global-check
 
 # Сервер MCP saltic_* для агента (.mcp.json): собирает lens и mcp с полки, потом
 # говорит по stdio. Вывод сборки — в stderr: stdout принадлежит протоколу. Сборка —

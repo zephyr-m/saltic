@@ -7,11 +7,12 @@
 -- firmware = yes — исполнитель для прошивки (UEFI): wait — hlt, load в STACK
 -- под cli/sti.
 --
--- wide = yes — слово 8 байт (billet.words = abi.shape.of(8)), числа
+-- wide = yes — слово 8 байт (word_bytes() = 8), числа
 --     61-битные; плюс multiply… / divide… / load_wide для рантайма 8-байтного
 --     слова. Linux — без окна: r14 = 0, адреса настоящие. UEFI — в окне: r14 =
 --     база образа, адреса — смещения от неё (прошивка грузит образ куда хочет).
--- Executor { firmware, wide } — все методы договора backend (../../main.saltic)
+-- Executor { firmware, wide, image } — все методы договора backend (../../main.saltic); image —
+--     свой образ, image_of() / word_bytes() (8 при wide, иначе 4)
 -- write(path, machine) — ELF64 для Linux: платформа (вход, syscall) дописана,
 --     патчи разрешены, образ записан; UnresolvedPatch, WriteFailed
 -- write_wide(path, machine) — ELF64 для Linux без окна (platform.append_wide)
@@ -30,7 +31,7 @@ use machines.x86.x86_64.ops
 use machines.x86.x86_64.access
 use machines.x86.x86_64.control
 use machines.x86.x86_64.platform
-use machines.x86.x86_64.image
+use machines.x86.x86_64.elf
 use machines.x86.x86_64.uefi
 use machines.x86.x86_64.pe
 use compiler.contract.abi.shape
@@ -44,8 +45,20 @@ Executor = Box {
     arithmetic = ops.Ops {},
     linux = platform.LinuxRuntime {},
     efi = uefi.UefiRuntime {},
-    elf64 = image.Elf64 {},
-    portable = pe.Pe32 {}
+    elf64 = elf.Elf64 {},
+    portable = pe.Pe32 {},
+    image = layout.Program {}
+
+    skill image_of() {
+        out image
+    }
+
+    skill word_bytes() {
+        (wide == yes) {
+            out 8
+        }
+        out 4
+    }
 
     skill section(value) {
         (value == backend.CODE) {
@@ -60,375 +73,444 @@ Executor = Box {
         out Layout.Section.BSS
     }
 
-    skill new_program(billet, entry) {
-        (wide == yes) {
-            billet.words = shape.of(8)
-        }
-        billet.machine = layout.host(entry)
-        @billet_machine = billet.machine
+    skill new_program(entry) {
+        image = layout.host(entry)
+        image.word_bytes = word_bytes()
+        @billet_machine = image
         billet_machine.append_section_byte(Layout.Section.CODE, 0)
-        billet_machine = billet.machine
+        billet_machine = image
         billet_machine.align_section(Layout.Section.CODE, roles.SLOTS_BYTES)
-        out billet
+        out none
     }
 
-    skill heap_size(billet, bytes) {
-        billet.machine.heap_size = bytes
-        out billet
+    skill heap_size(bytes) {
+        image.heap_size = bytes
+        out none
     }
 
-    skill label(billet, name) {
-        @billet_machine = billet.machine
+    skill label(name) {
+        @billet_machine = image
         billet_machine.define_label(Layout.Section.CODE, name)
-        out billet
+        out none
     }
 
-    skill data_label(billet, where, name) {
-        @billet_machine = billet.machine
+    skill data_label(where, name) {
+        @billet_machine = image
         billet_machine.define_label(section(where), name)
-        out billet
+        out none
     }
 
-    skill align(billet, where, boundary) {
-        @billet_machine = billet.machine
+    skill align(where, boundary) {
+        @billet_machine = image
         billet_machine.align_section(section(where), boundary)
-        out billet
+        out none
     }
 
-    skill data_byte(billet, where, value) {
-        @billet_machine = billet.machine
+    skill data_byte(where, value) {
+        @billet_machine = image
         billet_machine.append_section_byte(section(where), value)
-        out billet
+        out none
     }
 
-    skill data32(billet, where, value) {
-        @billet_machine = billet.machine
+    skill data32(where, value) {
+        @billet_machine = image
         billet_machine.append_section_word(section(where), value)
-        out billet
+        out none
     }
 
-    skill data_word(billet, where, value) {
-        @billet_machine = billet.machine
+    skill data_word(where, value) {
+        @billet_machine = image
         billet_machine.append_section_word(section(where), value)
         (wide == no) {
-            out billet
+            out none
         }
         @fill = 0
         (value.b3 > 127) {
             fill = 255
         }
-        billet_machine = billet.machine
+        billet_machine = image
         drum (4) {
             billet_machine.append_section_byte(section(where), fill)
         }
-        out billet
+        out none
     }
 
-    skill data_text(billet, where, text) {
-        @billet_machine = billet.machine
+    skill data_text(where, text) {
+        @billet_machine = image
         billet_machine.append_section_text(section(where), text, yes)
-        out billet
+        out none
     }
 
-    skill reserve(billet, bytes) {
-        @billet_machine = billet.machine
+    skill reserve(bytes) {
+        @billet_machine = image
         billet_machine.reserve_bss(bytes)
-        out billet
+        out none
     }
 
-    skill load_immediate(billet, to, value) {
-        out arithmetic.load_immediate(billet, to, value)
+    skill load_immediate(to, value) {
+        arithmetic.load_immediate_on(image, to, value)
+        out none
     }
 
-    skill load_word(billet, to, value) {
-        out arithmetic.load_word(billet, to, value)
+    skill load_word(to, value) {
+        arithmetic.load_word_on(image, to, value)
+        out none
     }
 
-    skill load_address(billet, to, name, addend) {
-        out flow.load_address(billet, to, name, addend)
+    skill load_address(to, name, addend) {
+        flow.load_address_on(image, to, name, addend)
+        out none
     }
 
-    skill move(billet, to, from) {
-        out arithmetic.move(billet, to, from)
+    skill move(to, from) {
+        arithmetic.move_on(image, to, from)
+        out none
     }
 
-    skill negate(billet, to, from) {
-        out arithmetic.negate(billet, to, from)
+    skill negate(to, from) {
+        arithmetic.negate_on(image, to, from)
+        out none
     }
 
-    skill add_immediate(billet, to, from, value) {
-        out arithmetic.add_immediate(billet, to, from, value)
+    skill add_immediate(to, from, value) {
+        arithmetic.add_immediate_on(image, to, from, value)
+        out none
     }
 
-    skill add(billet, to, left, right) {
-        out arithmetic.operate_binary(billet, encoder.ADD, to, left, right, yes)
+    skill add(to, left, right) {
+        arithmetic.operate_binary(image, encoder.ADD, to, left, right, yes)
+        out none
     }
 
-    skill sub(billet, to, left, right) {
-        out arithmetic.operate_binary(billet, encoder.SUB, to, left, right, no)
+    skill sub(to, left, right) {
+        arithmetic.operate_binary(image, encoder.SUB, to, left, right, no)
+        out none
     }
 
-    skill and(billet, to, left, right) {
-        out arithmetic.operate_binary(billet, encoder.AND, to, left, right, yes)
+    skill and(to, left, right) {
+        arithmetic.operate_binary(image, encoder.AND, to, left, right, yes)
+        out none
     }
 
-    skill or(billet, to, left, right) {
-        out arithmetic.operate_binary(billet, encoder.OR, to, left, right, yes)
+    skill or(to, left, right) {
+        arithmetic.operate_binary(image, encoder.OR, to, left, right, yes)
+        out none
     }
 
-    skill xor(billet, to, left, right) {
-        out arithmetic.operate_binary(billet, encoder.XOR, to, left, right, yes)
+    skill xor(to, left, right) {
+        arithmetic.operate_binary(image, encoder.XOR, to, left, right, yes)
+        out none
     }
 
-    skill and_immediate(billet, to, from, value) {
-        out arithmetic.immediate_op(billet, encoder.AND, to, from, value)
+    skill and_immediate(to, from, value) {
+        arithmetic.immediate_op(image, encoder.AND, to, from, value)
+        out none
     }
 
-    skill or_immediate(billet, to, from, value) {
-        out arithmetic.immediate_op(billet, encoder.OR, to, from, value)
+    skill or_immediate(to, from, value) {
+        arithmetic.immediate_op(image, encoder.OR, to, from, value)
+        out none
     }
 
-    skill xor_immediate(billet, to, from, value) {
-        out arithmetic.immediate_op(billet, encoder.XOR, to, from, value)
+    skill xor_immediate(to, from, value) {
+        arithmetic.immediate_op(image, encoder.XOR, to, from, value)
+        out none
     }
 
-    skill shift_left(billet, to, from, count) {
-        out arithmetic.shift(billet, encoder.SHIFT_LEFT, to, from, count)
+    skill shift_left(to, from, count) {
+        arithmetic.shift(image, encoder.SHIFT_LEFT, to, from, count)
+        out none
     }
 
-    skill shift_right_signed(billet, to, from, count) {
-        out arithmetic.shift(billet, encoder.SHIFT_ARITHMETIC, to, from, count)
+    skill shift_right_signed(to, from, count) {
+        arithmetic.shift(image, encoder.SHIFT_ARITHMETIC, to, from, count)
+        out none
     }
 
-    skill shift_right_unsigned(billet, to, from, count) {
-        out arithmetic.shift(billet, encoder.SHIFT_RIGHT, to, from, count)
+    skill shift_right_unsigned(to, from, count) {
+        arithmetic.shift(image, encoder.SHIFT_RIGHT, to, from, count)
+        out none
     }
 
-    skill shift_left_by(billet, to, from, count) {
-        out arithmetic.shift_by(billet, encoder.SHIFT_LEFT, to, from, count)
+    skill shift_left_by(to, from, count) {
+        arithmetic.shift_by(image, encoder.SHIFT_LEFT, to, from, count)
+        out none
     }
 
-    skill shift_right_unsigned_by(billet, to, from, count) {
-        out arithmetic.shift_by(billet, encoder.SHIFT_RIGHT, to, from, count)
+    skill shift_right_unsigned_by(to, from, count) {
+        arithmetic.shift_by(image, encoder.SHIFT_RIGHT, to, from, count)
+        out none
     }
 
-    skill set_less(billet, to, left, right) {
-        billet = places.emit(billet, arithmetic.compare(billet.machine.code, billet.words.bytes, left, right))
-        out arithmetic.set(billet, encoder.LESS, to)
+    skill set_less(to, left, right) {
+        places.emit_on(image, arithmetic.compare(image.code, word_bytes(), left, right))
+        arithmetic.set(image, encoder.LESS, to)
+        out none
     }
 
-    skill set_less_unsigned(billet, to, left, right) {
-        billet = places.emit(billet, arithmetic.compare(billet.machine.code, billet.words.bytes, left, right))
-        out arithmetic.set(billet, encoder.BELOW, to)
+    skill set_less_unsigned(to, left, right) {
+        places.emit_on(image, arithmetic.compare(image.code, word_bytes(), left, right))
+        arithmetic.set(image, encoder.BELOW, to)
+        out none
     }
 
-    skill set_less_unsigned_immediate(billet, to, from, value) {
-        billet = places.emit(billet, arithmetic.compare_immediate(billet.machine.code, billet.words.bytes, from, value))
-        out arithmetic.set(billet, encoder.BELOW, to)
+    skill set_less_unsigned_immediate(to, from, value) {
+        places.emit_on(image, arithmetic.compare_immediate(image.code, word_bytes(), from, value))
+        arithmetic.set(image, encoder.BELOW, to)
+        out none
     }
 
-    skill set_zero(billet, to, from) {
-        billet = places.emit(billet, arithmetic.test(billet.machine.code, billet.words.bytes, from))
-        out arithmetic.set(billet, encoder.EQUAL, to)
+    skill set_zero(to, from) {
+        places.emit_on(image, arithmetic.test(image.code, word_bytes(), from))
+        arithmetic.set(image, encoder.EQUAL, to)
+        out none
     }
 
-    skill set_nonzero(billet, to, from) {
-        billet = places.emit(billet, arithmetic.test(billet.machine.code, billet.words.bytes, from))
-        out arithmetic.set(billet, encoder.NOT_EQUAL, to)
+    skill set_nonzero(to, from) {
+        places.emit_on(image, arithmetic.test(image.code, word_bytes(), from))
+        arithmetic.set(image, encoder.NOT_EQUAL, to)
+        out none
     }
 
-    skill add_checked(billet) {
-        out flow.checked(billet, encoder.ADD)
+    skill add_checked() {
+        flow.checked_on(image, encoder.ADD)
+        out none
     }
 
-    skill sub_checked(billet) {
-        out flow.checked(billet, encoder.SUB)
+    skill sub_checked() {
+        flow.checked_on(image, encoder.SUB)
+        out none
     }
 
-    skill load(billet, to, base, offset) {
+    skill load(to, base, offset) {
         (to == backend.RETURN) {
-            out billet
+            out none
         }
-        out access_ops.read_memory(billet, places.load_form(billet.words.bytes), to, base, offset, firmware)
+        access_ops.read_memory(image, places.load_form(word_bytes()), to, base, offset, firmware)
+        out none
     }
 
-    skill load32(billet, to, base, offset) {
-        out access_ops.read_memory(billet, encoder.LOAD, to, base, offset, firmware)
+    skill load32(to, base, offset) {
+        access_ops.read_memory(image, encoder.LOAD, to, base, offset, firmware)
+        out none
     }
 
-    skill store32(billet, from, base, offset) {
-        out access_ops.write_memory(billet, encoder.STORE, from, base, offset)
+    skill store32(from, base, offset) {
+        access_ops.write_memory(image, encoder.STORE, from, base, offset)
+        out none
     }
 
-    skill load_byte(billet, to, base, offset) {
-        out access_ops.read_memory(billet, encoder.LOAD_ZERO_BYTE, to, base, offset, firmware)
+    skill load_byte(to, base, offset) {
+        access_ops.read_memory(image, encoder.LOAD_ZERO_BYTE, to, base, offset, firmware)
+        out none
     }
 
-    skill load_half(billet, to, base, offset) {
-        out access_ops.read_memory(billet, encoder.LOAD_ZERO_HALF, to, base, offset, firmware)
+    skill load_half(to, base, offset) {
+        access_ops.read_memory(image, encoder.LOAD_ZERO_HALF, to, base, offset, firmware)
+        out none
     }
 
-    skill store(billet, from, base, offset) {
+    skill store(from, base, offset) {
         (from == backend.RETURN) {
-            out billet
+            out none
         }
-        out access_ops.write_memory(billet, places.store_form(billet.words.bytes), from, base, offset)
+        access_ops.write_memory(image, places.store_form(word_bytes()), from, base, offset)
+        out none
     }
 
-    skill store_byte(billet, from, base, offset) {
-        out access_ops.write_memory(billet, encoder.STORE_BYTE, from, base, offset)
+    skill store_byte(from, base, offset) {
+        access_ops.write_memory(image, encoder.STORE_BYTE, from, base, offset)
+        out none
     }
 
-    skill store_half(billet, from, base, offset) {
-        out access_ops.write_memory(billet, encoder.STORE_HALF, from, base, offset)
+    skill store_half(from, base, offset) {
+        access_ops.write_memory(image, encoder.STORE_HALF, from, base, offset)
+        out none
     }
 
-    skill store_zero(billet, base, offset) {
-        out access_ops.clear_memory(billet, billet.words.bytes, base, offset)
+    skill store_zero(base, offset) {
+        access_ops.clear_memory(image, word_bytes(), base, offset)
+        out none
     }
 
-    skill store_byte_zero(billet, base, offset) {
-        out access_ops.clear_memory(billet, 1, base, offset)
+    skill store_byte_zero(base, offset) {
+        access_ops.clear_memory(image, 1, base, offset)
+        out none
     }
 
-    skill push(billet, from) {
-        out access_ops.push(billet, from)
+    skill push(from) {
+        access_ops.push_on(image, from)
+        out none
     }
 
-    skill pop(billet, to) {
-        out access_ops.pop(billet, to)
+    skill pop(to) {
+        access_ops.pop_on(image, to)
+        out none
     }
 
-    skill branch_equal(billet, left, right, name) {
-        out flow.branch(billet, encoder.EQUAL, left, right, name)
+    skill branch_equal(left, right, name) {
+        flow.branch_on(image, encoder.EQUAL, left, right, name)
+        out none
     }
 
-    skill branch_not_equal(billet, left, right, name) {
-        out flow.branch(billet, encoder.NOT_EQUAL, left, right, name)
+    skill branch_not_equal(left, right, name) {
+        flow.branch_on(image, encoder.NOT_EQUAL, left, right, name)
+        out none
     }
 
-    skill branch_less(billet, left, right, name) {
-        out flow.branch(billet, encoder.LESS, left, right, name)
+    skill branch_less(left, right, name) {
+        flow.branch_on(image, encoder.LESS, left, right, name)
+        out none
     }
 
-    skill branch_greater_equal(billet, left, right, name) {
-        out flow.branch(billet, encoder.GREATER_OR_EQUAL, left, right, name)
+    skill branch_greater_equal(left, right, name) {
+        flow.branch_on(image, encoder.GREATER_OR_EQUAL, left, right, name)
+        out none
     }
 
-    skill branch_less_unsigned(billet, left, right, name) {
-        out flow.branch(billet, encoder.BELOW, left, right, name)
+    skill branch_less_unsigned(left, right, name) {
+        flow.branch_on(image, encoder.BELOW, left, right, name)
+        out none
     }
 
-    skill branch_greater_equal_unsigned(billet, left, right, name) {
-        out flow.branch(billet, encoder.ABOVE_OR_EQUAL, left, right, name)
+    skill branch_greater_equal_unsigned(left, right, name) {
+        flow.branch_on(image, encoder.ABOVE_OR_EQUAL, left, right, name)
+        out none
     }
 
-    skill branch_zero(billet, from, name) {
-        out flow.branch_test(billet, encoder.EQUAL, from, name)
+    skill branch_zero(from, name) {
+        flow.branch_test(image, encoder.EQUAL, from, name)
+        out none
     }
 
-    skill branch_nonzero(billet, from, name) {
-        out flow.branch_test(billet, encoder.NOT_EQUAL, from, name)
+    skill branch_nonzero(from, name) {
+        flow.branch_test(image, encoder.NOT_EQUAL, from, name)
+        out none
     }
 
-    skill branch_negative(billet, from, name) {
-        out flow.branch_test(billet, encoder.SIGN, from, name)
+    skill branch_negative(from, name) {
+        flow.branch_test(image, encoder.SIGN, from, name)
+        out none
     }
 
-    skill branch_not_negative(billet, from, name) {
-        out flow.branch_test(billet, encoder.NO_SIGN, from, name)
+    skill branch_not_negative(from, name) {
+        flow.branch_test(image, encoder.NO_SIGN, from, name)
+        out none
     }
 
-    skill branch_not_positive(billet, from, name) {
-        out flow.branch_test(billet, encoder.LESS_OR_EQUAL, from, name)
+    skill branch_not_positive(from, name) {
+        flow.branch_test(image, encoder.LESS_OR_EQUAL, from, name)
+        out none
     }
 
-    skill jump(billet, name) {
-        out flow.jump(billet, name)
+    skill jump(name) {
+        flow.jump_on(image, name)
+        out none
     }
 
-    skill jump_if_equal(billet, left, right, name) {
-        out flow.branch(billet, encoder.EQUAL, left, right, name)
+    skill jump_if_equal(left, right, name) {
+        flow.branch_on(image, encoder.EQUAL, left, right, name)
+        out none
     }
 
-    skill jump_if_not_equal(billet, left, right, name) {
-        out flow.branch(billet, encoder.NOT_EQUAL, left, right, name)
+    skill jump_if_not_equal(left, right, name) {
+        flow.branch_on(image, encoder.NOT_EQUAL, left, right, name)
+        out none
     }
 
-    skill jump_if_zero(billet, from, name) {
-        out flow.branch_test(billet, encoder.EQUAL, from, name)
+    skill jump_if_zero(from, name) {
+        flow.branch_test(image, encoder.EQUAL, from, name)
+        out none
     }
 
-    skill jump_if_nonzero(billet, from, name) {
-        out flow.branch_test(billet, encoder.NOT_EQUAL, from, name)
+    skill jump_if_nonzero(from, name) {
+        flow.branch_test(image, encoder.NOT_EQUAL, from, name)
+        out none
     }
 
-    skill jump_far(billet, name) {
-        out flow.jump(billet, name)
+    skill jump_far(name) {
+        flow.jump_on(image, name)
+        out none
     }
 
-    skill call(billet, name) {
-        out flow.call(billet, name)
+    skill call(name) {
+        flow.call_on(image, name)
+        out none
     }
 
-    skill ret(billet) {
-        out flow.ret(billet)
+    skill ret() {
+        flow.ret_on(image)
+        out none
     }
 
-    skill syscall(billet, number) {
-        out flow.syscall(billet, number)
+    skill syscall(number) {
+        flow.syscall_on(image, number)
+        out none
     }
 
-    skill wait(billet) {
-        out flow.wait_for(billet, firmware)
+    skill wait() {
+        flow.wait_for(image, firmware)
+        out none
     }
 
-    skill fence(billet) {
-        out flow.fence(billet)
+    skill fence() {
+        flow.fence_on(image)
+        out none
     }
 
-    skill multiply(billet, to, left, right) {
-        out arithmetic.wide_arith(billet, ops.WIDE_MULTIPLY, to, left, right)
+    skill multiply(to, left, right) {
+        arithmetic.wide_arith(image, ops.WIDE_MULTIPLY, to, left, right)
+        out none
     }
 
-    skill multiply_high(billet, to, left, right) {
-        out arithmetic.wide_arith(billet, ops.WIDE_MULTIPLY_HIGH, to, left, right)
+    skill multiply_high(to, left, right) {
+        arithmetic.wide_arith(image, ops.WIDE_MULTIPLY_HIGH, to, left, right)
+        out none
     }
 
-    skill multiply_high_unsigned(billet, to, left, right) {
-        out arithmetic.wide_arith(billet, ops.WIDE_MULTIPLY_HIGH_UNSIGNED, to, left, right)
+    skill multiply_high_unsigned(to, left, right) {
+        arithmetic.wide_arith(image, ops.WIDE_MULTIPLY_HIGH_UNSIGNED, to, left, right)
+        out none
     }
 
-    skill divide(billet, to, left, right) {
-        out arithmetic.wide_arith(billet, ops.WIDE_DIVIDE, to, left, right)
+    skill divide(to, left, right) {
+        arithmetic.wide_arith(image, ops.WIDE_DIVIDE, to, left, right)
+        out none
     }
 
-    skill remainder(billet, to, left, right) {
-        out arithmetic.wide_arith(billet, ops.WIDE_REMAINDER, to, left, right)
+    skill remainder(to, left, right) {
+        arithmetic.wide_arith(image, ops.WIDE_REMAINDER, to, left, right)
+        out none
     }
 
-    skill divide_unsigned(billet, to, left, right) {
-        out arithmetic.wide_arith(billet, ops.WIDE_DIVIDE_UNSIGNED, to, left, right)
+    skill divide_unsigned(to, left, right) {
+        arithmetic.wide_arith(image, ops.WIDE_DIVIDE_UNSIGNED, to, left, right)
+        out none
     }
 
-    skill remainder_unsigned(billet, to, left, right) {
-        out arithmetic.wide_arith(billet, ops.WIDE_REMAINDER_UNSIGNED, to, left, right)
+    skill remainder_unsigned(to, left, right) {
+        arithmetic.wide_arith(image, ops.WIDE_REMAINDER_UNSIGNED, to, left, right)
+        out none
     }
 
-    skill load_wide(billet, to, value) {
-        out arithmetic.load_wide(billet, to, value)
+    skill load_wide(to, value) {
+        arithmetic.load_wide_on(image, to, value)
+        out none
     }
 
-    skill fraction(billet, op, to, left, right) {
-        out arithmetic.fraction(billet, op, to, left, right)
+    skill fraction(op, to, left, right) {
+        arithmetic.fraction_on(image, op, to, left, right)
+        out none
     }
 
-    skill fraction_from(billet, to, from) {
-        out arithmetic.fraction(billet, ops.FRACTION_FROM, to, from, from)
+    skill fraction_from(to, from) {
+        arithmetic.fraction_on(image, ops.FRACTION_FROM, to, from, from)
+        out none
     }
 
-    skill fraction_to(billet, to, from, mode) {
-        out arithmetic.fraction(billet, ops.FRACTION_TO + mode, to, from, from)
+    skill fraction_to(to, from, mode) {
+        arithmetic.fraction_on(image, ops.FRACTION_TO + mode, to, from, from)
+        out none
     }
 
     skill write_wide(path, machine) {

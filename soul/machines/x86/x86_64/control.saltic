@@ -5,13 +5,13 @@
 -- переходы считаются по длине выпущенного кода, без меток. syscall(n) — call
 -- подпрограммы x86_syscall_<n>, которую даёт платформа при записи образа.
 --
--- relative_to(billet, kind, name) — jcc / jmp / call на метку
--- branch(billet, condition, left, right, name) — cmp + jcc
--- branch_test(billet, condition, from, name) — test + jcc
--- jump / call(billet, name); ret(billet)
--- checked(billet, op) — VALUE = VALUE op ERROR, ERROR = NO_ERROR / NUMBER_OVERFLOW
--- load_address(billet, to, name, addend)
--- syscall(billet, number); wait_for(billet, firmware) — hlt / pause; fence(billet)
+-- relative_to(image, kind, name) — jcc / jmp / call на метку
+-- branch_on(image, condition, left, right, name) — cmp + jcc
+-- branch_test(image, condition, from, name) — test + jcc
+-- jump / call_on(image, name); ret_on(image)
+-- checked_on(image, op) — VALUE = VALUE op ERROR, ERROR = NO_ERROR / NUMBER_OVERFLOW
+-- load_address_on(image, to, name, addend)
+-- syscall_on(image, number); wait_for(image, firmware) — hlt / pause; fence_on(image)
 -- Хозяин — Control { coder, places, arithmetic } (СОП, 22.11.2026): навыки ниже — его методы.
 
 use compiler.contract.abi
@@ -31,48 +31,54 @@ Control = Box {
     places = roles.Roles {},
     arithmetic = ops.Ops {}
 
-    skill note(billet, kind, name, addend) {
-        @offset = billet.machine.code.length - REL32_BYTES
-        @billet_machine = billet.machine
+    skill note(image, kind, name, addend) {
+        @offset = image.code.length - REL32_BYTES
+        @billet_machine = image
         billet_machine.note_patch(Patch {
             kind = kind,
             label = name,
             offset = offset,
             addend = addend
         })
-        out billet
+        out none
     }
 
-    skill relative_to(billet, kind, name) {
-        billet = places.emit(billet, coder.relative(billet.machine.code, kind, 0))
-        out note(billet, Patch.Kind.REL32, name, 0)
+    skill relative_to(image, kind, name) {
+        places.emit_on(image, coder.relative(image.code, kind, 0))
+        note(image, Patch.Kind.REL32, name, 0)
+        out none
     }
 
-    skill branch(billet, condition, left, right, name) {
-        billet = places.emit(billet, arithmetic.compare(billet.machine.code, billet.words.bytes, left, right))
-        out relative_to(billet, condition, name)
+    skill branch_on(image, condition, left, right, name) {
+        places.emit_on(image, arithmetic.compare(image.code, image.word_bytes, left, right))
+        relative_to(image, condition, name)
+        out none
     }
 
-    skill branch_test(billet, condition, from, name) {
-        billet = places.emit(billet, arithmetic.test(billet.machine.code, billet.words.bytes, from))
-        out relative_to(billet, condition, name)
+    skill branch_test(image, condition, from, name) {
+        places.emit_on(image, arithmetic.test(image.code, image.word_bytes, from))
+        relative_to(image, condition, name)
+        out none
     }
 
-    skill jump(billet, name) {
-        out relative_to(billet, encoder.JUMP, name)
+    skill jump_on(image, name) {
+        relative_to(image, encoder.JUMP, name)
+        out none
     }
 
-    skill call(billet, name) {
-        out relative_to(billet, encoder.CALL, name)
+    skill call_on(image, name) {
+        relative_to(image, encoder.CALL, name)
+        out none
     }
 
-    skill ret(billet) {
-        out places.emit(billet, coder.single(billet.machine.code, encoder.RET))
+    skill ret_on(image) {
+        places.emit_on(image, coder.single(image.code, encoder.RET))
+        out none
     }
 
-    skill checked(billet, op) {
-        @size = billet.words.bytes
-        @code = billet.machine.code
+    skill checked_on(image, op) {
+        @size = image.word_bytes
+        @code = image.code
         code = coder.operate(code, size, op, encoder.EAX, encoder.EDX)
         code = coder.relative(code, encoder.OVERFLOW, 0)
         @overflow_from = code.length
@@ -82,38 +88,47 @@ Control = Box {
         code = coder.operate_immediate(code, size, encoder.MOVE, encoder.EDX, abi.ERROR_NUMBER_OVERFLOW)
         code.set_word(overflow_from - REL32_BYTES, word.from_signed(done_from - overflow_from))
         code.set_word(done_from - REL32_BYTES, word.from_signed(code.length - done_from))
-        out places.emit(billet, code)
+        places.emit_on(image, code)
+        out none
     }
 
-    skill load_address(billet, to, name, addend) {
-        @size = billet.words.bytes
-        @code = billet.machine.code
+    skill load_address_on(image, to, name, addend) {
+        @size = image.word_bytes
+        @code = image.code
         @target = places.register(to)
         (target == roles.MEMORY) {
             @x = places.temp(encoder.NONE, encoder.NONE, encoder.NONE)
             code = coder.register64(code, encoder.PUSH, x)
             code = coder.move_word(code, x, word.from_number(0))
-            billet = note(places.emit(billet, code), Patch.Kind.ABS32, name, addend)
-            code = places.store_into(billet.machine.code, size, to, x)
-            out places.emit(billet, coder.register64(code, encoder.POP, x))
+            places.emit_on(image, code)
+            note(image, Patch.Kind.ABS32, name, addend)
+            code = places.store_into(image.code, size, to, x)
+            places.emit_on(image, coder.register64(code, encoder.POP, x))
+            out none
         }
         code = coder.move_word(code, target, word.from_number(0))
-        out note(places.emit(billet, code), Patch.Kind.ABS32, name, addend)
+        places.emit_on(image, code)
+        note(image, Patch.Kind.ABS32, name, addend)
+        out none
     }
 
-    skill syscall(billet, number) {
+    skill syscall_on(image, number) {
         @n = number
-        out call(billet, "x86_syscall_{n}")
+        call_on(image, "x86_syscall_{n}")
+        out none
     }
 
-    skill wait_for(billet, firmware) {
+    skill wait_for(image, firmware) {
         (firmware == yes) {
-            out places.emit(billet, coder.single(billet.machine.code, encoder.HLT))
+            places.emit_on(image, coder.single(image.code, encoder.HLT))
+            out none
         }
-        out places.emit(billet, coder.single(billet.machine.code, encoder.PAUSE))
+        places.emit_on(image, coder.single(image.code, encoder.PAUSE))
+        out none
     }
 
-    skill fence(billet) {
-        out places.emit(billet, coder.single(billet.machine.code, encoder.MFENCE))
+    skill fence_on(image) {
+        places.emit_on(image, coder.single(image.code, encoder.MFENCE))
+        out none
     }
 }

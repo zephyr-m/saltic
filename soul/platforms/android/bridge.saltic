@@ -1,0 +1,79 @@
+-- bridge — мост платформы Android к C (вынесен из android/main 28.11.2026: файл делится
+-- по смыслу): функция C зовётся через свой слот GOT библиотеки libmain.so; c_call кладёт
+-- x2…x17 и x30 (CALLER_SAVED) на стек договора, аргументы — в x0…x7 (это роли VALUE,
+-- ERROR, ARG2…ARG7); direct — со стека C без сохранения; int_result — ответ C int
+-- (32 бита) со знаком; c_frame — вход и выход своей функции, которую зовёт Android
+-- (QUEUE_KEEP и x30 в кадре FRAME_BYTES).
+--
+-- Bridge { coder, arithmetic, slots } — image_from(billet) -> образ переводчика;
+--     c_call(billet, symbol) / direct(billet, symbol) / int_result(billet) /
+--     c_frame(billet, enter) -> billet
+-- SP, IP0, CALLER_SAVED, QUEUE_KEEP, FRAME_BYTES — регистры и размеры моста
+
+use compiler.gorn.backend
+use machines.arm.arm64.ops
+use machines.arm.arm64.encoder
+use formats.elf.shared
+use core.group
+
+SP = 31
+IP0 = 16
+CALLER_SAVED = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 30]
+QUEUE_KEEP = 19
+FRAME_BYTES = 32
+
+Bridge = Box {
+    coder = encoder.Encoder {},
+    arithmetic = ops.Ops {},
+    slots = shared.Shared {}
+
+    skill image_from(billet) {
+        @translator = billet.executor
+        out translator.image_of()
+    }
+
+    skill c_call(billet, symbol) {
+        @executor = billet.executor
+        drum (CALLER_SAVED) {
+            arithmetic.emit_on(image_from(billet), coder.push_word(beat, 28, 8))
+        }
+        executor.load_address(backend.SCRATCH0, slots.got_slot(symbol), 0)
+        arithmetic.emit_on(image_from(billet), coder.memory_word(encoder.X, yes, IP0, 9, 0))
+        arithmetic.emit_on(image_from(billet), coder.blr(IP0))
+        @count = group.count(CALLER_SAVED)
+        drum (count) {
+            arithmetic.emit_on(image_from(billet), coder.pop_word(group.get(CALLER_SAVED, count - 1 - beat), 28, 8))
+        }
+        out billet
+    }
+
+    skill direct(billet, symbol) {
+        @executor = billet.executor
+        executor.load_address(backend.SCRATCH0, slots.got_slot(symbol), 0)
+        arithmetic.emit_on(image_from(billet), coder.memory_word(encoder.X, yes, IP0, 9, 0))
+        arithmetic.emit_on(image_from(billet), coder.blr(IP0))
+        out billet
+    }
+
+    skill int_result(billet) {
+        @executor = billet.executor
+        executor.shift_left(backend.VALUE, backend.VALUE, 32)
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, 32)
+        out billet
+    }
+
+    skill c_frame(billet, enter) {
+        (enter == yes) {
+            arithmetic.emit_on(image_from(billet), coder.sub_immediate(SP, SP, FRAME_BYTES))
+            arithmetic.emit_on(image_from(billet), coder.memory_word(encoder.X, no, QUEUE_KEEP, SP, 0))
+            arithmetic.emit_on(image_from(billet), coder.memory_word(encoder.X, no, 30, SP, 8))
+            out billet
+        }
+        arithmetic.emit_on(image_from(billet), coder.memory_word(encoder.X, yes, QUEUE_KEEP, SP, 0))
+        arithmetic.emit_on(image_from(billet), coder.memory_word(encoder.X, yes, 30, SP, 8))
+        arithmetic.emit_on(image_from(billet), coder.add_immediate_word(SP, SP, FRAME_BYTES))
+        @executor = billet.executor
+        executor.ret()
+        out billet
+    }
+}
