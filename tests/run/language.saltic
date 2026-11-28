@@ -9,6 +9,7 @@
 -- Внутри: checker, no_remarks(path, why) — пустой отчёт чекера, иначе печатает
 --     замечания и TestFailed; plain(t, name, source, expected, heap), pair(…) — rv32i и
 --     x86-64 с одним эталоном (rv32i — только при SALTIC_FOREIGN), trimmed(text), normalized(text), clock_seconds
+-- Language — хозяин навыков файла (СОП, 29.11.2026); зовут через его экземпляр
 
 use io
 use io.file
@@ -19,6 +20,7 @@ use core.bytes
 use core.process
 use workbench.kit
 use tests.run.core
+use tests.run.texts
 use bootstrap.names
 
 HUGE_HEAP = "4831838208"
@@ -30,519 +32,478 @@ CAPPED_HEAP = "16777216"
 CANON_HEAP = "67108864"
 TARGETS = ["rv32i", "x86_64", "rv64", "arm64"]
 
-skill trimmed(value) {
-    @end = str.bytes(value)
-    always {
-        (end == 0) {
-            leave
-        }
-        ((str.byte(value, end - 1) == 10) == no) {
-            leave
-        }
-        end = end - 1
-    }
-    out str.slice(value, 0, end)
-}
+Language = Box {
+    texts_ops = texts.Texts {}
 
-skill without_path(value) {
-    @result = []
-    @line_2s = group.without(str.lines(value), "")
-    drum (line_2s) {
-        @line_2 = group.get(line_2s, beat)
-        (str.starts_with(line_2, "  путь: ") == no) {
-            result = group.add(result, line_2)
-        }
-    }
-    out str.join(result, "\n")
-}
-
-skill path_line(value) {
-    @line_2s = group.without(str.lines(value), "")
-    drum (line_2s) {
-        @line_2 = group.get(line_2s, beat)
-        (str.starts_with(line_2, "  путь: ") == yes) {
-            out line_2
-        }
-    }
-    out ""
-}
-
-skill folder(t, name) {
-    @path = "{t.work}/{name}"
-    process.run(["mkdir", "-p", path], "", [])
-    out path
-}
-
-skill checker_program(t) {
-    @kit_ops = kit.Kit {}
-    @path = "{t.work}/checker/checker.elf"
-    (kit_ops.exists(path) == yes) {
+    skill folder(t, name) {
+        @path = "{t.work}/{name}"
+        process.run(["mkdir", "-p", path], "", [])
         out path
     }
-    folder(t, "checker")
-    core.build(t, "checker", "tests/checker.saltic", path, core.HEAP, t.host)
-    out path
-}
 
-skill sorted_cases(path) {
-    @kit_ops = kit.Kit {}
-    @found = []
-    @entrys = file.list(path)
-    drum (entrys) {
-        @entry = group.get(entrys, beat)
-        (str.ends_with(entry, ".saltic") == yes) {
-            found = group.add(found, entry)
+    skill checker_program(t) {
+        @core_ops = core.Core {}
+        @kit_ops = kit.Kit {}
+        @path = "{t.work}/checker/checker.elf"
+        (kit_ops.exists(path) == yes) {
+            out path
         }
+        folder(t, "checker")
+        core_ops.build_program(t, "checker", "tests/checker.saltic", path, core.HEAP, t.host)
+        out path
     }
-    out kit_ops.sorted(found)
-}
 
-skill no_remarks(path, why) {
-    @report = core.contents(path)
-    (str.bytes(report) == 0) {
+    skill sorted_cases(path) {
+        @kit_ops = kit.Kit {}
+        @found = []
+        @entrys = file.list(path)
+        drum (entrys) {
+            @entry = group.get(entrys, beat)
+            (str.ends_with(entry, ".saltic") == yes) {
+                found = group.add(found, entry)
+            }
+        }
+        out kit_ops.sorted(found)
+    }
+
+    skill no_remarks(path, why) {
+        @core_ops = core.Core {}
+        @report = core_ops.contents(path)
+        (str.bytes(report) == 0) {
+            out none
+        }
+        io.show(why)
+        io.show(report)
+        out error.TestFailed
+    }
+
+    skill test_checker(t) {
+        @core_ops = core.Core {}
+        @kit_ops = kit.Kit {}
+        @checker = checker_program(t)
+        @work = folder(t, "checker")
+        core_ops.run(t, t.host, [checker, "soul/canonical/main.saltic"], "{work}/canonical.txt")
+        no_remarks("{work}/canonical.txt", "чекер: у канона есть замечания")
+        core_ops.run(t, t.host, [checker, "soul/canonical/wide/main.saltic"], "{work}/wide.txt")
+        no_remarks("{work}/wide.txt", "чекер: у канона 64 бит есть замечания")
+        @sorted_case_2s = sorted_cases("soul/canonical/checks/errors")
+        drum (sorted_case_2s) {
+            @sorted_case_2 = group.get(sorted_case_2s, beat)
+            @name = kit_ops.base_name(sorted_case_2)
+            core_ops.run(t, t.host, [checker, "soul/canonical/checks/errors/{sorted_case_2}"], "{work}/errors-{name}.txt")
+            core_ops.same("soul/canonical/checks/expected/errors/{name}.txt", "{work}/errors-{name}.txt")
+        }
+        @sorted_cases_2 = sorted_cases("soul/canonical/checks/errors/parser")
+        drum (sorted_cases_2) {
+            @sorted_case = group.get(sorted_cases_2, beat)
+            @name = kit_ops.base_name(sorted_case)
+            @code = core_ops.run(t, t.host, [checker, "soul/canonical/checks/errors/parser/{sorted_case}"], "{work}/parser-{name}.txt")
+            core_ops.expect(((code == 0) == no), "чекер: soul/canonical/checks/errors/parser/{sorted_case} разобрался, а должен упасть с ParseFailed")
+            core_ops.same("soul/canonical/checks/expected/errors/parser/{name}.txt", "{work}/parser-{name}.txt")
+        }
+        out io.show("чекер: нативная проверка пройдена")
+    }
+
+    skill passed(path) {
+        @core_ops = core.Core {}
+        @contents_2 = group.without(str.lines(core_ops.contents(path)), "")
+        drum (contents_2) {
+            @content = group.get(contents_2, beat)
+            (str.starts_with(content, "итог: пройдено ") == yes) {
+                out str.ends_with(content, ", провалено 0")
+            }
+        }
+        out no
+    }
+
+    skill test_fixed_types(t) {
+        @core_ops = core.Core {}
+        @checker = checker_program(t)
+        @work = folder(t, "fixed-types")
+        core_ops.run(t, t.host, [checker, "soul/seed/proof/fixed.saltic"], "{work}/valid-diagnostics.txt")
+        core_ops.run(t, t.host, [checker, "soul/seed/proof/fixed-errors.saltic"], "{work}/errors.txt")
+        core_ops.expect((str.bytes(core_ops.contents("{work}/valid-diagnostics.txt")) == 0), "фиксированные типы: у верного файла есть замечания")
+        file.write("{work}/errors-normalized.txt", texts_ops.normalized(core_ops.contents("{work}/errors.txt")))
+        core_ops.same("soul/seed/proof/expected/fixed-errors.txt", "{work}/errors-normalized.txt")
+        core_ops.build_program(t, "fixed-types", "soul/seed/proof/fixed.saltic", "{work}/program.elf", core.HEAP, t.host)
+        core_ops.run(t, t.host, ["{work}/program.elf"], "{work}/stdout.txt")
+        core_ops.expect(passed("{work}/stdout.txt"), "фиксированные типы: не все проверки прошли")
+        out io.show("фиксированные типы: нативная проверка пройдена")
+    }
+
+    skill test_fraction(t) {
+        @core_ops = core.Core {}
+        @work = folder(t, "fraction")
+        @chosen = core_ops.targets(t, ["x86_64", "rv64", "arm64"])
+        drum (chosen) {
+            @entry = group.get(chosen, beat)
+            core_ops.build_program(t, "fraction-{entry}", "soul/seed/proof/fraction.saltic", "{work}/{entry}", core.HEAP, entry)
+            core_ops.run(t, entry, ["{work}/{entry}"], "{work}/{entry}.txt")
+            core_ops.expect(passed("{work}/{entry}.txt"), "дробные: на {entry} не все проверки прошли")
+        }
+        @shown = str.join(chosen, ", ")
+        out io.show("дробные: {shown} пройдены")
+    }
+
+    skill test_links(t) {
+        @core_ops = core.Core {}
+        @work = folder(t, "links")
+        drum (TARGETS) {
+            @target = group.get(TARGETS, beat)
+            core_ops.build_program(t, "links-{target}", "soul/seed/proof/links.saltic", "{work}/{target}", core.HEAP, target)
+            core_ops.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
+            core_ops.expect(passed("{work}/{target}.txt"), "звенья ○ ○○: на {target} не все проверки прошли")
+        }
+        out io.show("звенья ○ ○○: rv32i, x86-64, rv64 и arm64 пройдены")
+    }
+
+    skill test_wide(t) {
+        @core_ops = core.Core {}
+        @work = folder(t, "wide")
+        @targets_2 = core_ops.targets(t, ["x86_64", "rv64", "arm64"])
+        drum (targets_2) {
+            @target = group.get(targets_2, beat)
+            core_ops.build_program(t, "wide-{target}", "soul/canonical/wide/main.saltic", "{work}/{target}", CANON_HEAP, target)
+            core_ops.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
+            core_ops.same("soul/canonical/checks/expected/wide.txt", "{work}/{target}.txt")
+        }
         out none
     }
-    io.show(why)
-    io.show(report)
-    out error.TestFailed
-}
 
-skill test_checker(t) {
-    @kit_ops = kit.Kit {}
-    @checker = checker_program(t)
-    @work = folder(t, "checker")
-    core.run(t, t.host, [checker, "soul/canonical/main.saltic"], "{work}/canonical.txt")
-    no_remarks("{work}/canonical.txt", "чекер: у канона есть замечания")
-    core.run(t, t.host, [checker, "soul/canonical/wide/main.saltic"], "{work}/wide.txt")
-    no_remarks("{work}/wide.txt", "чекер: у канона 64 бит есть замечания")
-    @sorted_case_2s = sorted_cases("soul/canonical/checks/errors")
-    drum (sorted_case_2s) {
-        @sorted_case_2 = group.get(sorted_case_2s, beat)
-        @name = kit_ops.base_name(sorted_case_2)
-        core.run(t, t.host, [checker, "soul/canonical/checks/errors/{sorted_case_2}"], "{work}/errors-{name}.txt")
-        core.same("soul/canonical/checks/expected/errors/{name}.txt", "{work}/errors-{name}.txt")
+    skill test_modules(t) {
+        @core_ops = core.Core {}
+        @checker = checker_program(t)
+        @work = folder(t, "modules")
+        core_ops.run(t, t.host, [checker, "tests/fixtures/modules/main.saltic"], "{work}/main-diagnostics.txt")
+        core_ops.run(t, t.host, [checker, "tests/fixtures/modules/errors.saltic"], "{work}/errors.txt")
+        core_ops.expect((str.bytes(core_ops.contents("{work}/main-diagnostics.txt")) == 0), "модули: у main.saltic есть замечания")
+        core_ops.same("tests/expected/module-errors.txt", "{work}/errors.txt")
+        core_ops.build_program(t, "modules", "tests/fixtures/modules/main.saltic", "{work}/program.elf", core.HEAP, t.host)
+        core_ops.run(t, t.host, ["{work}/program.elf"], "{work}/stdout.txt")
+        core_ops.same("tests/expected/modules.txt", "{work}/stdout.txt")
+        out io.show("модули: нативная проверка пройдена")
     }
-    @sorted_cases_2 = sorted_cases("soul/canonical/checks/errors/parser")
-    drum (sorted_cases_2) {
-        @sorted_case = group.get(sorted_cases_2, beat)
-        @name = kit_ops.base_name(sorted_case)
-        @code = core.run(t, t.host, [checker, "soul/canonical/checks/errors/parser/{sorted_case}"], "{work}/parser-{name}.txt")
-        core.expect(((code == 0) == no), "чекер: soul/canonical/checks/errors/parser/{sorted_case} разобрался, а должен упасть с ParseFailed")
-        core.same("soul/canonical/checks/expected/errors/parser/{name}.txt", "{work}/parser-{name}.txt")
-    }
-    out io.show("чекер: нативная проверка пройдена")
-}
 
-skill normalized(value) {
-    @result = ""
-    @line_2s = group.without(str.lines(value), "")
-    drum (line_2s) {
-        @line_2 = group.get(line_2s, beat)
-        @parts = group.without(str.split(line_2, "|"), "")
-        @line = line_2
-        (group.count(parts) >= 4) {
-            @first = group.get(parts, 0)
-            @rest = str.slice(line_2, str.bytes(first) + str.bytes(group.get(parts, 1)) + str.bytes(group.get(parts, 2)) + 3, str.bytes(line_2))
-            line = "{first}|{rest}"
+    skill plain(t, name, source, expected, heap) {
+        @core_ops = core.Core {}
+        @work = folder(t, name)
+        core_ops.build_program(t, name, source, "{work}/program.elf", heap, t.host)
+        (str.bytes(expected) == 0) {
+            out core_ops.must(core_ops.run(t, t.host, ["{work}/program.elf"], ""), "{name}: программа упала")
         }
-        result = str.concat(result, "{line}\n")
+        core_ops.run(t, t.host, ["{work}/program.elf"], "{work}/stdout.txt")
+        out core_ops.same(expected, "{work}/stdout.txt")
     }
-    out result
-}
 
-skill passed(path) {
-    @contents_2 = group.without(str.lines(core.contents(path)), "")
-    drum (contents_2) {
-        @content = group.get(contents_2, beat)
-        (str.starts_with(content, "итог: пройдено ") == yes) {
-            out str.ends_with(content, ", провалено 0")
+    skill pair(t, name, source, expected, heap) {
+        @core_ops = core.Core {}
+        @work = folder(t, name)
+        @targets_2 = core_ops.targets(t, ["rv32i", "x86_64"])
+        drum (targets_2) {
+            @target = group.get(targets_2, beat)
+            core_ops.build_program(t, "{name}-{target}", source, "{work}/{target}", heap, target)
+            core_ops.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
+            core_ops.same(expected, "{work}/{target}.txt")
         }
+        out none
     }
-    out no
-}
 
-skill test_fixed_types(t) {
-    @checker = checker_program(t)
-    @work = folder(t, "fixed-types")
-    core.run(t, t.host, [checker, "soul/seed/proof/fixed.saltic"], "{work}/valid-diagnostics.txt")
-    core.run(t, t.host, [checker, "soul/seed/proof/fixed-errors.saltic"], "{work}/errors.txt")
-    core.expect((str.bytes(core.contents("{work}/valid-diagnostics.txt")) == 0), "фиксированные типы: у верного файла есть замечания")
-    file.write("{work}/errors-normalized.txt", normalized(core.contents("{work}/errors.txt")))
-    core.same("soul/seed/proof/expected/fixed-errors.txt", "{work}/errors-normalized.txt")
-    core.build(t, "fixed-types", "soul/seed/proof/fixed.saltic", "{work}/program.elf", core.HEAP, t.host)
-    core.run(t, t.host, ["{work}/program.elf"], "{work}/stdout.txt")
-    core.expect(passed("{work}/stdout.txt"), "фиксированные типы: не все проверки прошли")
-    out io.show("фиксированные типы: нативная проверка пройдена")
-}
+    skill test_rva23(t) {
+        @core_ops = core.Core {}
+        @work = folder(t, "rva23")
+        core_ops.build_program(t, "rva23", "tests/rva23.saltic", "{work}/program", core.HEAP, "x86_64")
+        core_ops.run(t, "x86_64", ["{work}/program"], "{work}/lines.txt")
+        core_ops.must(process.run(["python3", "workbench/check/rva23/verify.py", "{work}/lines.txt"], "", []), "rva23: сверка с GNU-ассемблером не сошлась")
+        out io.show("rva23: кодировщик RV64 сошёлся с GNU-ассемблером на всех командах таблицы")
+    }
 
-skill test_fraction(t) {
-    @work = folder(t, "fraction")
-    @chosen = core.targets(t, ["x86_64", "rv64", "arm64"])
-    drum (chosen) {
-        @entry = group.get(chosen, beat)
-        core.build(t, "fraction-{entry}", "soul/seed/proof/fraction.saltic", "{work}/{entry}", core.HEAP, entry)
-        core.run(t, entry, ["{work}/{entry}"], "{work}/{entry}.txt")
-        core.expect(passed("{work}/{entry}.txt"), "дробные: на {entry} не все проверки прошли")
+    skill canon_run(t, target, binary, work, prefix) {
+        @core_ops = core.Core {}
+        process.run(["cp", "tests/fixtures/input.txt", "{work}/input.txt"], "", [])
+        core_ops.run(t, target, [binary, "{work}/input.txt", "{work}/{prefix}output.txt"], "{work}/{prefix}stdout.txt")
+        core_ops.same("soul/canonical/checks/expected/output.txt", "{work}/{prefix}stdout.txt")
+        out core_ops.expect((texts_ops.trimmed(core_ops.contents("{work}/{prefix}output.txt")) == "pip:0"), "канон: в файле вывода не pip:0")
     }
-    @shown = str.join(chosen, ", ")
-    out io.show("дробные: {shown} пройдены")
-}
 
-skill test_links(t) {
-    @work = folder(t, "links")
-    drum (TARGETS) {
-        @target = group.get(TARGETS, beat)
-        core.build(t, "links-{target}", "soul/seed/proof/links.saltic", "{work}/{target}", core.HEAP, target)
-        core.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
-        core.expect(passed("{work}/{target}.txt"), "звенья ○ ○○: на {target} не все проверки прошли")
+    skill numbers_line(t, target, binary, work) {
+        @core_ops = core.Core {}
+        core_ops.run(t, target, [binary], "{work}/big-numbers.txt")
+        @joined = str.concat(str.join(group.without(str.lines(core_ops.contents("{work}/big-numbers.txt")), ""), " "), " ")
+        out core_ops.expect((joined == BIG_NUMBERS), "большие числа: {joined}")
     }
-    out io.show("звенья ○ ○○: rv32i, x86-64, rv64 и arm64 пройдены")
-}
 
-skill test_wide(t) {
-    @work = folder(t, "wide")
-    @targets_2 = core.targets(t, ["x86_64", "rv64", "arm64"])
-    drum (targets_2) {
-        @target = group.get(targets_2, beat)
-        core.build(t, "wide-{target}", "soul/canonical/wide/main.saltic", "{work}/{target}", CANON_HEAP, target)
-        core.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
-        core.same("soul/canonical/checks/expected/wide.txt", "{work}/{target}.txt")
+    skill wide_target(t, target) {
+        @core_ops = core.Core {}
+        @work = folder(t, target)
+        core_ops.build_program(t, "edges-{target}", "soul/canonical/edges/main.saltic", "{work}/edges", core.HEAP, target)
+        core_ops.build_program(t, "always-{target}", "soul/canonical/turns/main.saltic", "{work}/always", SMALL_HEAP, target)
+        core_ops.run(t, target, ["{work}/edges"], "{work}/edges.txt")
+        core_ops.run(t, target, ["{work}/always"], "{work}/always.txt")
+        core_ops.same("soul/canonical/checks/expected/edges.txt", "{work}/edges.txt")
+        core_ops.same("soul/canonical/checks/expected/turns.txt", "{work}/always.txt")
+        core_ops.build_program(t, "canonical-{target}", "soul/canonical/main.saltic", "{work}/canonical", CANON_HEAP, target)
+        canon_run(t, target, "{work}/canonical", work, "")
+        core_ops.build_program(t, "big-numbers-{target}", "tests/fixtures/big-numbers.saltic", "{work}/big-numbers", SMALL_HEAP, target)
+        numbers_line(t, target, "{work}/big-numbers", work)
+        core_ops.build_program(t, "huge-heap-{target}", "soul/canonical/main.saltic", "{work}/huge-heap", HUGE_HEAP, target)
+        canon_run(t, target, "{work}/huge-heap", work, "huge-")
+        core_ops.build_program(t, "grow-{target}", "tests/fixtures/grow.saltic", "{work}/grow", GROWING_HEAP, target)
+        core_ops.run(t, target, ["{work}/grow"], "{work}/grow.txt")
+        core_ops.same("tests/expected/grow.txt", "{work}/grow.txt")
+        core_ops.build_program(t, "grow-cap-{target}", "tests/fixtures/grow.saltic", "{work}/grow-cap", CAPPED_HEAP, target)
+        core_ops.run(t, target, ["{work}/grow-cap"], "{work}/grow-cap.txt")
+        core_ops.same("tests/expected/grow-cap.txt", "{work}/grow-cap.txt")
+        out io.show("{target}: канон (и с кучей 4,5 ГБ), edges, always и большие числа под qemu — те же выводы, что у rv32i и x86_64")
     }
-    out none
-}
 
-skill test_modules(t) {
-    @checker = checker_program(t)
-    @work = folder(t, "modules")
-    core.run(t, t.host, [checker, "tests/fixtures/modules/main.saltic"], "{work}/main-diagnostics.txt")
-    core.run(t, t.host, [checker, "tests/fixtures/modules/errors.saltic"], "{work}/errors.txt")
-    core.expect((str.bytes(core.contents("{work}/main-diagnostics.txt")) == 0), "модули: у main.saltic есть замечания")
-    core.same("tests/expected/module-errors.txt", "{work}/errors.txt")
-    core.build(t, "modules", "tests/fixtures/modules/main.saltic", "{work}/program.elf", core.HEAP, t.host)
-    core.run(t, t.host, ["{work}/program.elf"], "{work}/stdout.txt")
-    core.same("tests/expected/modules.txt", "{work}/stdout.txt")
-    out io.show("модули: нативная проверка пройдена")
-}
+    skill per_target(t, name, source, expected) {
+        @core_ops = core.Core {}
+        @work = folder(t, name)
+        @targets_2 = core_ops.targets(t, ["rv32i", "x86_64", "rv64"])
+        drum (targets_2) {
+            @target = group.get(targets_2, beat)
+            core_ops.build_program(t, "{name}-{target}", source, "{work}/{target}", core.HEAP, target)
+            core_ops.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
+            core_ops.same(expected, "{work}/{target}.txt")
+        }
+        out none
+    }
 
-skill plain(t, name, source, expected, heap) {
-    @work = folder(t, name)
-    core.build(t, name, source, "{work}/program.elf", heap, t.host)
-    (str.bytes(expected) == 0) {
-        out core.must(core.run(t, t.host, ["{work}/program.elf"], ""), "{name}: программа упала")
+    skill platform_target(t, target, work) {
+        @core_ops = core.Core {}
+        core_ops.build_program(t, "platform-{target}", "tests/platform.saltic", "{work}/{target}", core.HEAP, target)
+        core_ops.build_program(t, "uncaught-{target}", "tests/fixtures/uncaught.saltic", "{work}/uncaught-{target}", core.HEAP, target)
+        core_ops.build_program(t, "needs-args-{target}", "tests/fixtures/needs-args.saltic", "{work}/needs-args-{target}", core.HEAP, target)
+        core_ops.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
+        core_ops.same("tests/expected/platform.txt", "{work}/{target}.txt")
+        @uncaught = core_ops.run(t, target, ["{work}/uncaught-{target}"], "{work}/uncaught-{target}.txt")
+        core_ops.expect(((uncaught == 0) == no), "платформа: непойманная ошибка не стала кодом выхода ({target})")
+        @uncaught_text = core_ops.contents("{work}/uncaught-{target}.txt")
+        core_ops.expect((texts_ops.without_path(uncaught_text) == "до ошибки\nошибка: Boom"), "платформа: вывод непойманной ошибки ({target})")
+        @trail = texts_ops.path_line(uncaught_text)
+        (str.bytes(trail) > 0) {
+            core_ops.expect((trail == "  путь: explode · tests/fixtures/uncaught.saltic:10 ← program · tests/fixtures/uncaught.saltic:15"), "платформа: путь ошибки — {trail} ({target})")
+        }
+        @short = core_ops.run(t, target, ["{work}/needs-args-{target}"], "{work}/needs-args-{target}.txt")
+        core_ops.expect(((short == 0) == no), "платформа: нехватка аргументов не стала кодом выхода ({target})")
+        core_ops.expect((texts_ops.trimmed(core_ops.contents("{work}/needs-args-{target}.txt")) == "нужно 2 аргументов"), "платформа: вывод нехватки аргументов ({target})")
+        core_ops.run(t, target, ["{work}/needs-args-{target}", "раз", "два"], "{work}/args-{target}.txt")
+        core_ops.expect((texts_ops.trimmed(core_ops.contents("{work}/args-{target}.txt")) == "раз два"), "платформа: аргументы не дошли ({target})")
+        core_ops.build_program(t, "stamp-{target}", "workbench/stamp.saltic", "{work}/stamp-{target}", core.HEAP, target)
+        @before = texts_ops.clock_seconds(time.text(time.now() + t.zone))
+        @stamped = core_ops.run(t, target, ["{work}/stamp-{target}", "echo \"раз два\"; exit 3"], "{work}/stamp-{target}.txt")
+        @after = texts_ops.clock_seconds(time.text(time.now() + t.zone))
+        core_ops.expect(((stamped == 0) == no), "платформа: stamp не передал провал команды ({target})")
+        @lines = group.without(str.lines(texts_ops.without_path(core_ops.contents("{work}/stamp-{target}.txt"))), "")
+        core_ops.expect((group.count(lines) == 2), "платформа: stamp — не две строки ({target})")
+        @first = group.get(lines, 0)
+        core_ops.expect((str.slice(first, 11, str.bytes(first)) == "раз два"), "платформа: stamp — строка без времени ({target})")
+        core_ops.expect((group.get(lines, 1) == "ошибка: StampedFailed"), "платформа: stamp — нет StampedFailed ({target})")
+        @moment = texts_ops.clock_seconds(str.slice(first, 1, 9))
+        core_ops.expect((moment >= before), "платформа: время stamp раньше запуска ({target})")
+        out core_ops.expect((moment <= after), "платформа: время stamp позже конца ({target})")
     }
-    core.run(t, t.host, ["{work}/program.elf"], "{work}/stdout.txt")
-    out core.same(expected, "{work}/stdout.txt")
-}
 
-skill pair(t, name, source, expected, heap) {
-    @work = folder(t, name)
-    @targets_2 = core.targets(t, ["rv32i", "x86_64"])
-    drum (targets_2) {
-        @target = group.get(targets_2, beat)
-        core.build(t, "{name}-{target}", source, "{work}/{target}", heap, target)
-        core.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
-        core.same(expected, "{work}/{target}.txt")
+    skill test_platform(t) {
+        @core_ops = core.Core {}
+        @work = folder(t, "platform")
+        @targets_2 = core_ops.targets(t, ["rv32i", "x86_64", "rv64", "arm64"])
+        drum (targets_2) {
+            @target = group.get(targets_2, beat)
+            platform_target(t, target, work)
+        }
+        out io.show("платформа: NotSupported ловится, непойманная ошибка и нехватка аргументов печатаются, часы и stamp идут — одинаково под rv32i, x86_64, rv64 и arm64")
     }
-    out none
-}
 
-skill test_rva23(t) {
-    @work = folder(t, "rva23")
-    core.build(t, "rva23", "tests/rva23.saltic", "{work}/program", core.HEAP, "x86_64")
-    core.run(t, "x86_64", ["{work}/program"], "{work}/lines.txt")
-    core.must(process.run(["python3", "workbench/check/rva23/verify.py", "{work}/lines.txt"], "", []), "rva23: сверка с GNU-ассемблером не сошлась")
-    out io.show("rva23: кодировщик RV64 сошёлся с GNU-ассемблером на всех командах таблицы")
-}
+    skill shell_output(t, script, args) {
+        @done = process.capture(group.concat(["bash", "-c", script], args), "", t.env)
+        out done
+    }
 
-skill canon_run(t, target, binary, work, prefix) {
-    process.run(["cp", "tests/fixtures/input.txt", "{work}/input.txt"], "", [])
-    core.run(t, target, [binary, "{work}/input.txt", "{work}/{prefix}output.txt"], "{work}/{prefix}stdout.txt")
-    core.same("soul/canonical/checks/expected/output.txt", "{work}/{prefix}stdout.txt")
-    out core.expect((trimmed(core.contents("{work}/{prefix}output.txt")) == "pip:0"), "канон: в файле вывода не pip:0")
-}
+    skill test_native(t) {
+        @core_ops = core.Core {}
+        @names_ops = names.Names {}
+        @work = folder(t, "native")
+        core_ops.build_program(t, "native-canonical", "soul/canonical/main.saltic", "{work}/canonical", CANON_HEAP, "x86_64")
+        canon_run(t, "x86_64", "{work}/canonical", work, "")
+        core_ops.build_program(t, "native-memory", "soul/seed/proof/memory.saltic", "{work}/memory", MIDDLE_HEAP, "x86_64")
+        core_ops.must(core_ops.run(t, "x86_64", ["{work}/memory"], ""), "x86-64: память упала")
+        core_ops.build_program(t, "native-deep", "tests/fixtures/deep-recursion.saltic", "{work}/deep", SMALL_HEAP, "x86_64")
+        @deep = shell_output(t, "(ulimit -c 0; \"$0\") > \"$1\" 2>&1", ["{work}/deep", "{work}/deep.txt"])
+        core_ops.expect((deep.code == 0), "x86-64: рекурсия на 280000 уровней упала, хотя стека хватает")
+        core_ops.expect(str.contains(core_ops.contents("{work}/deep.txt"), "вынырнул с глубины 280000"), "x86-64: рекурсия на 280000 уровней не вернула глубину")
+        core_ops.build_program(t, "native-keys", "tests/fixtures/keys.saltic", "{work}/keys", SMALL_HEAP, "x86_64")
+        @keys = shell_output(t, "printf 'a\\t\\177 z\\nq' | \"$0\"", ["{work}/keys"])
+        core_ops.expect((texts_ops.trimmed(keys.output) == "[a][tab][backspace][ ][z][enter]"), "x86-64: нажатия — {keys.output}")
+        core_ops.build_program(t, "native-imports", "tests/fixtures/imports.saltic", "{work}/imports", CANON_HEAP, "x86_64")
+        core_ops.run(t, "x86_64", ["{work}/imports"], "{work}/imports.txt")
+        core_ops.expect((texts_ops.trimmed(core_ops.contents("{work}/imports.txt")) == "длина: 6\nпусто: yes\nстрок: 3\nфайл прочитан: yes\nбайт 259: ByteOutsideRange"), "x86-64: импорт")
+        core_ops.build_program(t, "native-big-numbers", "tests/fixtures/big-numbers.saltic", "{work}/big-numbers", SMALL_HEAP, "x86_64")
+        numbers_line(t, "x86_64", "{work}/big-numbers", work)
+        core_ops.build_program(t, "native-huge-heap", "soul/canonical/main.saltic", "{work}/huge-heap", HUGE_HEAP, "x86_64")
+        canon_run(t, "x86_64", "{work}/huge-heap", work, "huge-")
+        @huge = HUGE_HEAP
+        @narrow = process.capture(["bash", "-c", "\"$0\" \"$1\" \"$2\" \"$3\" rv32i > \"$4\" 2>&1", names_ops.native_compiler(), "soul/canonical/main.saltic", "{work}/narrow-huge", huge, "{work}/narrow-huge.txt"], "", t.env)
+        core_ops.expect(((narrow.code == 0) == no), "x86-64: куча {huge} на 4-байтном слове должна быть отвергнута")
+        core_ops.expect(str.contains(core_ops.contents("{work}/narrow-huge.txt"), "ValueOutsideRange"), "x86-64: нет ValueOutsideRange")
+        out io.show("x86-64 (x86_64): канон и память работают на родном процессоре, рекурсия на 280000 уровней возвращается, нажатия читаются, импорт работает, большие числа точны, куча 4,5 ГБ работает, на rv32i отвергается")
+    }
 
-skill numbers_line(t, target, binary, work) {
-    core.run(t, target, [binary], "{work}/big-numbers.txt")
-    @joined = str.concat(str.join(group.without(str.lines(core.contents("{work}/big-numbers.txt")), ""), " "), " ")
-    out core.expect((joined == BIG_NUMBERS), "большие числа: {joined}")
-}
+    skill test_machine(t) {
+        @core_ops = core.Core {}
+        @kit_ops = kit.Kit {}
+        @work = folder(t, "machine")
+        core_ops.build_program(t, "machine", "soul/machines/proof/main.saltic", "{work}/program.elf", core.HEAP, t.host)
+        core_ops.must(core_ops.run(t, t.host, ["{work}/program.elf", "{work}/ordinary.elf"], ""), "машина: проверки упали")
+        core_ops.expect((kit_ops.size("{work}/ordinary.elf") > 0), "машина: образ ordinary.elf пуст")
+        core_ops.must(process.run(["qemu-riscv32", "-B", core.QEMU_BASE, "{work}/ordinary.elf"], "", []), "машина: ordinary.elf упал")
+        core_ops.build_program(t, "testing-failure", "tests/fixtures/testing-failure.saltic", "{work}/testing-failure.elf", core.HEAP, t.host)
+        @code = core_ops.run(t, t.host, ["{work}/testing-failure.elf"], "{work}/testing-failure.txt")
+        core_ops.expect(((code == 0) == no), "проверка: намеренно проваленный тест завершился успешно")
+        @shown = texts_ops.without_path(core_ops.contents("{work}/testing-failure.txt"))
+        core_ops.expect(str.contains(shown, "контроль провала -> 1  [FAIL]"), "проверка: нет строки провала")
+        core_ops.expect(str.contains(shown, "итог: пройдено 0, провалено 1"), "проверка: нет итога")
+        core_ops.expect(str.contains(shown, "проваленные проверки:"), "проверка: нет списка провалов")
+        @lines = group.without(str.lines(shown), "")
+        @count = group.count(lines)
+        core_ops.expect((count >= 2), "проверка: вывод короче двух строк")
+        core_ops.expect(str.contains(group.get(lines, count - 2), "- контроль провала -> 1  [FAIL] (ожидалось 2)"), "проверка: нет строки «ожидалось 2»")
+        core_ops.expect((group.get(lines, count - 1) == "ошибка: TestsFailed"), "проверка: последняя строка не TestsFailed")
+        out io.show("машина: кодирование и образ подтверждены")
+    }
 
-skill wide_target(t, target) {
-    @work = folder(t, target)
-    core.build(t, "edges-{target}", "soul/canonical/edges/main.saltic", "{work}/edges", core.HEAP, target)
-    core.build(t, "always-{target}", "soul/canonical/turns/main.saltic", "{work}/always", SMALL_HEAP, target)
-    core.run(t, target, ["{work}/edges"], "{work}/edges.txt")
-    core.run(t, target, ["{work}/always"], "{work}/always.txt")
-    core.same("soul/canonical/checks/expected/edges.txt", "{work}/edges.txt")
-    core.same("soul/canonical/checks/expected/turns.txt", "{work}/always.txt")
-    core.build(t, "canonical-{target}", "soul/canonical/main.saltic", "{work}/canonical", CANON_HEAP, target)
-    canon_run(t, target, "{work}/canonical", work, "")
-    core.build(t, "big-numbers-{target}", "tests/fixtures/big-numbers.saltic", "{work}/big-numbers", SMALL_HEAP, target)
-    numbers_line(t, target, "{work}/big-numbers", work)
-    core.build(t, "huge-heap-{target}", "soul/canonical/main.saltic", "{work}/huge-heap", HUGE_HEAP, target)
-    canon_run(t, target, "{work}/huge-heap", work, "huge-")
-    core.build(t, "grow-{target}", "tests/fixtures/grow.saltic", "{work}/grow", GROWING_HEAP, target)
-    core.run(t, target, ["{work}/grow"], "{work}/grow.txt")
-    core.same("tests/expected/grow.txt", "{work}/grow.txt")
-    core.build(t, "grow-cap-{target}", "tests/fixtures/grow.saltic", "{work}/grow-cap", CAPPED_HEAP, target)
-    core.run(t, target, ["{work}/grow-cap"], "{work}/grow-cap.txt")
-    core.same("tests/expected/grow-cap.txt", "{work}/grow-cap.txt")
-    out io.show("{target}: канон (и с кучей 4,5 ГБ), edges, always и большие числа под qemu — те же выводы, что у rv32i и x86_64")
-}
-
-skill per_target(t, name, source, expected) {
-    @work = folder(t, name)
-    @targets_2 = core.targets(t, ["rv32i", "x86_64", "rv64"])
-    drum (targets_2) {
-        @target = group.get(targets_2, beat)
-        core.build(t, "{name}-{target}", source, "{work}/{target}", core.HEAP, target)
-        core.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
-        core.same(expected, "{work}/{target}.txt")
+    skill run_case(t, name) {
+        pick {
+            (name == "checker") {
+                test_checker(t)
+                out yes
+            }
+            (name == "fixed-types") {
+                test_fixed_types(t)
+                out yes
+            }
+            (name == "fraction") {
+                test_fraction(t)
+                out yes
+            }
+            (name == "links") {
+                test_links(t)
+                out yes
+            }
+            (name == "wide") {
+                test_wide(t)
+                io.show("канон 64 бит: x86-64 и rv64 — один вывод")
+                out yes
+            }
+            (name == "modules") {
+                test_modules(t)
+                out yes
+            }
+            (name == "json-rpc") {
+                plain(t, name, "tests/json-rpc.saltic", "tests/expected/json-rpc.txt", core.HEAP)
+                io.show("json-rpc: ok")
+                out yes
+            }
+            (name == "diagnostics") {
+                plain(t, name, "tests/diagnostics.saltic", "tests/expected/diagnostics.txt", core.HEAP)
+                io.show("диагностика: всё согласовано")
+                out yes
+            }
+            (name == "groups") {
+                plain(t, name, "soul/canonical/trees/main.saltic", "soul/canonical/checks/expected/trees.txt", core.HEAP)
+                io.show("группы: деревья от 33 элементов подтверждены")
+                out yes
+            }
+            (name == "bytes") {
+                plain(t, name, "soul/canonical/buffers/main.saltic", "soul/canonical/checks/expected/buffers.txt", core.HEAP)
+                io.show("буфер байтов: нули, запись на месте, ошибки по имени подтверждены")
+                out yes
+            }
+            (name == "edges") {
+                pair(t, name, "soul/canonical/edges/main.saltic", "soul/canonical/checks/expected/edges.txt", core.HEAP)
+                io.show("граничные случаи: ошибки по имени, дерево Box, строки — одинаково под rv32i и x86_64")
+                out yes
+            }
+            (name == "always") {
+                pair(t, name, "soul/canonical/turns/main.saltic", "soul/canonical/checks/expected/turns.txt", SMALL_HEAP)
+                io.show("always: регион на оборот — 200 000 оборотов в 1 МБ, внешнее переживает уборку, под rv32i и x86_64")
+                out yes
+            }
+            (name == "rva23") {
+                test_rva23(t)
+                out yes
+            }
+            (name == "rv64") {
+                wide_target(t, "rv64")
+                out yes
+            }
+            (name == "arm64") {
+                wide_target(t, "arm64")
+                out yes
+            }
+            (name == "arm64-encoder") {
+                pair(t, name, "tests/arm64-encoder.saltic", "tests/expected/arm64-encoder.txt", core.HEAP)
+                io.show("кодировщик arm64: слова команд совпадают с эталоном — одинаково под rv32i и x86_64")
+                out yes
+            }
+            (name == "xtensa-encoder") {
+                pair(t, name, "tests/xtensa-encoder.saltic", "tests/expected/xtensa-encoder.txt", core.HEAP)
+                io.show("кодировщик xtensa: байты команд совпадают с GNU as Espressif — одинаково под rv32i и x86_64")
+                out yes
+            }
+            (name == "x86-encoder") {
+                pair(t, name, "tests/x86-encoder.saltic", "tests/expected/x86-encoder.txt", core.HEAP)
+                io.show("кодировщик x86-64: байты команд совпадают с GNU as — одинаково под rv32i и x86_64")
+                out yes
+            }
+            (name == "apk") {
+                plain(t, name, "tests/apk.saltic", "", core.HEAP)
+                io.show("apk: zip с выравниванием Android и CRC32")
+                out yes
+            }
+            (name == "crypto") {
+                plain(t, name, "tests/crypto.saltic", "", core.HEAP)
+                io.show("crypto: сравнение секретов за постоянное время")
+                out yes
+            }
+            (name == "dict") {
+                pair(t, name, "soul/canonical/tables/main.saltic", "soul/canonical/checks/expected/tables.txt", core.HEAP)
+                io.show("словарь: запись на месте, UnknownKey, вложенный навык, рост таблицы — одинаково под rv32i и x86_64")
+                out yes
+            }
+            (name == "seed-contract") {
+                plain(t, name, "soul/seed/proof/contract/main.saltic", "", core.HEAP)
+                io.show("seed: единый контракт подтверждён")
+                out yes
+            }
+            (name == "machine") {
+                test_machine(t)
+                out yes
+            }
+            (name == "abi") {
+                plain(t, name, "soul/seed/proof/abi.saltic", "", core.HEAP)
+                io.show("ABI: единый контракт подтверждён")
+                out yes
+            }
+            (name == "memory") {
+                plain(t, name, "soul/seed/proof/memory.saltic", "", MIDDLE_HEAP)
+                io.show("память: регионы освобождают мусор на куче 1 МБ")
+                out yes
+            }
+            (name == "platform") {
+                test_platform(t)
+                out yes
+            }
+            (name == "process") {
+                per_target(t, name, "tests/process.saltic", "tests/expected/process.txt")
+                io.show("process: run, capture, lines, папка, PATH, окружение, список файлов — одинаково под rv32i, x86_64 и rv64")
+                out yes
+            }
+            (name == "native") {
+                test_native(t)
+                out yes
+            }
+        }
+        out no
     }
-    out none
-}
-
-skill clock_seconds(text) {
-    @parts = group.without(str.split(text, ":"), "")
-    ((group.count(parts) == 3) == no) {
-        out 0
-    }
-    @result = 0
-    drum (parts) {
-        @part = group.get(parts, beat)
-        result = result * 60 + core.hundredths(part) / 100
-    }
-    out result
-}
-
-skill platform_target(t, target, work) {
-    core.build(t, "platform-{target}", "tests/platform.saltic", "{work}/{target}", core.HEAP, target)
-    core.build(t, "uncaught-{target}", "tests/fixtures/uncaught.saltic", "{work}/uncaught-{target}", core.HEAP, target)
-    core.build(t, "needs-args-{target}", "tests/fixtures/needs-args.saltic", "{work}/needs-args-{target}", core.HEAP, target)
-    core.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
-    core.same("tests/expected/platform.txt", "{work}/{target}.txt")
-    @uncaught = core.run(t, target, ["{work}/uncaught-{target}"], "{work}/uncaught-{target}.txt")
-    core.expect(((uncaught == 0) == no), "платформа: непойманная ошибка не стала кодом выхода ({target})")
-    @uncaught_text = core.contents("{work}/uncaught-{target}.txt")
-    core.expect((without_path(uncaught_text) == "до ошибки\nошибка: Boom"), "платформа: вывод непойманной ошибки ({target})")
-    @trail = path_line(uncaught_text)
-    (str.bytes(trail) > 0) {
-        core.expect((trail == "  путь: explode · tests/fixtures/uncaught.saltic:10 ← program · tests/fixtures/uncaught.saltic:15"), "платформа: путь ошибки — {trail} ({target})")
-    }
-    @short = core.run(t, target, ["{work}/needs-args-{target}"], "{work}/needs-args-{target}.txt")
-    core.expect(((short == 0) == no), "платформа: нехватка аргументов не стала кодом выхода ({target})")
-    core.expect((trimmed(core.contents("{work}/needs-args-{target}.txt")) == "нужно 2 аргументов"), "платформа: вывод нехватки аргументов ({target})")
-    core.run(t, target, ["{work}/needs-args-{target}", "раз", "два"], "{work}/args-{target}.txt")
-    core.expect((trimmed(core.contents("{work}/args-{target}.txt")) == "раз два"), "платформа: аргументы не дошли ({target})")
-    core.build(t, "stamp-{target}", "workbench/stamp.saltic", "{work}/stamp-{target}", core.HEAP, target)
-    @before = clock_seconds(time.text(time.now() + t.zone))
-    @stamped = core.run(t, target, ["{work}/stamp-{target}", "echo \"раз два\"; exit 3"], "{work}/stamp-{target}.txt")
-    @after = clock_seconds(time.text(time.now() + t.zone))
-    core.expect(((stamped == 0) == no), "платформа: stamp не передал провал команды ({target})")
-    @lines = group.without(str.lines(without_path(core.contents("{work}/stamp-{target}.txt"))), "")
-    core.expect((group.count(lines) == 2), "платформа: stamp — не две строки ({target})")
-    @first = group.get(lines, 0)
-    core.expect((str.slice(first, 11, str.bytes(first)) == "раз два"), "платформа: stamp — строка без времени ({target})")
-    core.expect((group.get(lines, 1) == "ошибка: StampedFailed"), "платформа: stamp — нет StampedFailed ({target})")
-    @moment = clock_seconds(str.slice(first, 1, 9))
-    core.expect((moment >= before), "платформа: время stamp раньше запуска ({target})")
-    out core.expect((moment <= after), "платформа: время stamp позже конца ({target})")
-}
-
-skill test_platform(t) {
-    @work = folder(t, "platform")
-    @targets_2 = core.targets(t, ["rv32i", "x86_64", "rv64", "arm64"])
-    drum (targets_2) {
-        @target = group.get(targets_2, beat)
-        platform_target(t, target, work)
-    }
-    out io.show("платформа: NotSupported ловится, непойманная ошибка и нехватка аргументов печатаются, часы и stamp идут — одинаково под rv32i, x86_64, rv64 и arm64")
-}
-
-skill shell_output(t, script, args) {
-    @done = process.capture(group.concat(["bash", "-c", script], args), "", t.env)
-    out done
-}
-
-skill test_native(t) {
-    @names_ops = names.Names {}
-    @work = folder(t, "native")
-    core.build(t, "native-canonical", "soul/canonical/main.saltic", "{work}/canonical", CANON_HEAP, "x86_64")
-    canon_run(t, "x86_64", "{work}/canonical", work, "")
-    core.build(t, "native-memory", "soul/seed/proof/memory.saltic", "{work}/memory", MIDDLE_HEAP, "x86_64")
-    core.must(core.run(t, "x86_64", ["{work}/memory"], ""), "x86-64: память упала")
-    core.build(t, "native-deep", "tests/fixtures/deep-recursion.saltic", "{work}/deep", SMALL_HEAP, "x86_64")
-    @deep = shell_output(t, "(ulimit -c 0; \"$0\") > \"$1\" 2>&1", ["{work}/deep", "{work}/deep.txt"])
-    core.expect((deep.code == 0), "x86-64: рекурсия на 280000 уровней упала, хотя стека хватает")
-    core.expect(str.contains(core.contents("{work}/deep.txt"), "вынырнул с глубины 280000"), "x86-64: рекурсия на 280000 уровней не вернула глубину")
-    core.build(t, "native-keys", "tests/fixtures/keys.saltic", "{work}/keys", SMALL_HEAP, "x86_64")
-    @keys = shell_output(t, "printf 'a\\t\\177 z\\nq' | \"$0\"", ["{work}/keys"])
-    core.expect((trimmed(keys.output) == "[a][tab][backspace][ ][z][enter]"), "x86-64: нажатия — {keys.output}")
-    core.build(t, "native-imports", "tests/fixtures/imports.saltic", "{work}/imports", CANON_HEAP, "x86_64")
-    core.run(t, "x86_64", ["{work}/imports"], "{work}/imports.txt")
-    core.expect((trimmed(core.contents("{work}/imports.txt")) == "длина: 6\nпусто: yes\nстрок: 3\nфайл прочитан: yes\nбайт 259: ByteOutsideRange"), "x86-64: импорт")
-    core.build(t, "native-big-numbers", "tests/fixtures/big-numbers.saltic", "{work}/big-numbers", SMALL_HEAP, "x86_64")
-    numbers_line(t, "x86_64", "{work}/big-numbers", work)
-    core.build(t, "native-huge-heap", "soul/canonical/main.saltic", "{work}/huge-heap", HUGE_HEAP, "x86_64")
-    canon_run(t, "x86_64", "{work}/huge-heap", work, "huge-")
-    @huge = HUGE_HEAP
-    @narrow = process.capture(["bash", "-c", "\"$0\" \"$1\" \"$2\" \"$3\" rv32i > \"$4\" 2>&1", names_ops.native_compiler(), "soul/canonical/main.saltic", "{work}/narrow-huge", huge, "{work}/narrow-huge.txt"], "", t.env)
-    core.expect(((narrow.code == 0) == no), "x86-64: куча {huge} на 4-байтном слове должна быть отвергнута")
-    core.expect(str.contains(core.contents("{work}/narrow-huge.txt"), "ValueOutsideRange"), "x86-64: нет ValueOutsideRange")
-    out io.show("x86-64 (x86_64): канон и память работают на родном процессоре, рекурсия на 280000 уровней возвращается, нажатия читаются, импорт работает, большие числа точны, куча 4,5 ГБ работает, на rv32i отвергается")
-}
-
-skill test_machine(t) {
-    @kit_ops = kit.Kit {}
-    @work = folder(t, "machine")
-    core.build(t, "machine", "soul/machines/proof/main.saltic", "{work}/program.elf", core.HEAP, t.host)
-    core.must(core.run(t, t.host, ["{work}/program.elf", "{work}/ordinary.elf"], ""), "машина: проверки упали")
-    core.expect((kit_ops.size("{work}/ordinary.elf") > 0), "машина: образ ordinary.elf пуст")
-    core.must(process.run(["qemu-riscv32", "-B", core.QEMU_BASE, "{work}/ordinary.elf"], "", []), "машина: ordinary.elf упал")
-    core.build(t, "testing-failure", "tests/fixtures/testing-failure.saltic", "{work}/testing-failure.elf", core.HEAP, t.host)
-    @code = core.run(t, t.host, ["{work}/testing-failure.elf"], "{work}/testing-failure.txt")
-    core.expect(((code == 0) == no), "проверка: намеренно проваленный тест завершился успешно")
-    @shown = without_path(core.contents("{work}/testing-failure.txt"))
-    core.expect(str.contains(shown, "контроль провала -> 1  [FAIL]"), "проверка: нет строки провала")
-    core.expect(str.contains(shown, "итог: пройдено 0, провалено 1"), "проверка: нет итога")
-    core.expect(str.contains(shown, "проваленные проверки:"), "проверка: нет списка провалов")
-    @lines = group.without(str.lines(shown), "")
-    @count = group.count(lines)
-    core.expect((count >= 2), "проверка: вывод короче двух строк")
-    core.expect(str.contains(group.get(lines, count - 2), "- контроль провала -> 1  [FAIL] (ожидалось 2)"), "проверка: нет строки «ожидалось 2»")
-    core.expect((group.get(lines, count - 1) == "ошибка: TestsFailed"), "проверка: последняя строка не TestsFailed")
-    out io.show("машина: кодирование и образ подтверждены")
-}
-
-skill run_case(t, name) {
-    (name == "checker") {
-        test_checker(t)
-        out yes
-    }
-    (name == "fixed-types") {
-        test_fixed_types(t)
-        out yes
-    }
-    (name == "fraction") {
-        test_fraction(t)
-        out yes
-    }
-    (name == "links") {
-        test_links(t)
-        out yes
-    }
-    (name == "wide") {
-        test_wide(t)
-        io.show("канон 64 бит: x86-64 и rv64 — один вывод")
-        out yes
-    }
-    (name == "modules") {
-        test_modules(t)
-        out yes
-    }
-    (name == "json-rpc") {
-        plain(t, name, "tests/json-rpc.saltic", "tests/expected/json-rpc.txt", core.HEAP)
-        io.show("json-rpc: ok")
-        out yes
-    }
-    (name == "diagnostics") {
-        plain(t, name, "tests/diagnostics.saltic", "tests/expected/diagnostics.txt", core.HEAP)
-        io.show("диагностика: всё согласовано")
-        out yes
-    }
-    (name == "groups") {
-        plain(t, name, "soul/canonical/trees/main.saltic", "soul/canonical/checks/expected/trees.txt", core.HEAP)
-        io.show("группы: деревья от 33 элементов подтверждены")
-        out yes
-    }
-    (name == "bytes") {
-        plain(t, name, "soul/canonical/buffers/main.saltic", "soul/canonical/checks/expected/buffers.txt", core.HEAP)
-        io.show("буфер байтов: нули, запись на месте, ошибки по имени подтверждены")
-        out yes
-    }
-    (name == "edges") {
-        pair(t, name, "soul/canonical/edges/main.saltic", "soul/canonical/checks/expected/edges.txt", core.HEAP)
-        io.show("граничные случаи: ошибки по имени, дерево Box, строки — одинаково под rv32i и x86_64")
-        out yes
-    }
-    (name == "always") {
-        pair(t, name, "soul/canonical/turns/main.saltic", "soul/canonical/checks/expected/turns.txt", SMALL_HEAP)
-        io.show("always: регион на оборот — 200 000 оборотов в 1 МБ, внешнее переживает уборку, под rv32i и x86_64")
-        out yes
-    }
-    (name == "rva23") {
-        test_rva23(t)
-        out yes
-    }
-    (name == "rv64") {
-        wide_target(t, "rv64")
-        out yes
-    }
-    (name == "arm64") {
-        wide_target(t, "arm64")
-        out yes
-    }
-    (name == "arm64-encoder") {
-        pair(t, name, "tests/arm64-encoder.saltic", "tests/expected/arm64-encoder.txt", core.HEAP)
-        io.show("кодировщик arm64: слова команд совпадают с эталоном — одинаково под rv32i и x86_64")
-        out yes
-    }
-    (name == "xtensa-encoder") {
-        pair(t, name, "tests/xtensa-encoder.saltic", "tests/expected/xtensa-encoder.txt", core.HEAP)
-        io.show("кодировщик xtensa: байты команд совпадают с GNU as Espressif — одинаково под rv32i и x86_64")
-        out yes
-    }
-    (name == "x86-encoder") {
-        pair(t, name, "tests/x86-encoder.saltic", "tests/expected/x86-encoder.txt", core.HEAP)
-        io.show("кодировщик x86-64: байты команд совпадают с GNU as — одинаково под rv32i и x86_64")
-        out yes
-    }
-    (name == "apk") {
-        plain(t, name, "tests/apk.saltic", "", core.HEAP)
-        io.show("apk: zip с выравниванием Android и CRC32")
-        out yes
-    }
-    (name == "crypto") {
-        plain(t, name, "tests/crypto.saltic", "", core.HEAP)
-        io.show("crypto: сравнение секретов за постоянное время")
-        out yes
-    }
-    (name == "dict") {
-        pair(t, name, "soul/canonical/tables/main.saltic", "soul/canonical/checks/expected/tables.txt", core.HEAP)
-        io.show("словарь: запись на месте, UnknownKey, вложенный навык, рост таблицы — одинаково под rv32i и x86_64")
-        out yes
-    }
-    (name == "seed-contract") {
-        plain(t, name, "soul/seed/proof/contract/main.saltic", "", core.HEAP)
-        io.show("seed: единый контракт подтверждён")
-        out yes
-    }
-    (name == "machine") {
-        test_machine(t)
-        out yes
-    }
-    (name == "abi") {
-        plain(t, name, "soul/seed/proof/abi.saltic", "", core.HEAP)
-        io.show("ABI: единый контракт подтверждён")
-        out yes
-    }
-    (name == "memory") {
-        plain(t, name, "soul/seed/proof/memory.saltic", "", MIDDLE_HEAP)
-        io.show("память: регионы освобождают мусор на куче 1 МБ")
-        out yes
-    }
-    (name == "platform") {
-        test_platform(t)
-        out yes
-    }
-    (name == "process") {
-        per_target(t, name, "tests/process.saltic", "tests/expected/process.txt")
-        io.show("process: run, capture, lines, папка, PATH, окружение, список файлов — одинаково под rv32i, x86_64 и rv64")
-        out yes
-    }
-    (name == "native") {
-        test_native(t)
-        out yes
-    }
-    out no
 }

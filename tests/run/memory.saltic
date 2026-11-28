@@ -6,7 +6,8 @@
 -- внутри случая не сошлась (код не 0). В конце файла — список провалов и ошибка, если они есть.
 --
 -- FILES — файлы набора; run_case(t, name) -> yes для memory-<файл>, no — чужое имя
--- Внутри: listed(t, binary) -> имена случаев, one(t, work, binary, chosen, n) -> текст провала или ""
+-- Внутри: listed(t, binary) -> имена случаев, one_case(t, work, binary, chosen, n) -> текст провала или ""
+-- MemoryRun — хозяин навыков файла (СОП, 29.11.2026); зовут через его экземпляр
 
 use io
 use core.str
@@ -18,78 +19,83 @@ FILES = ["forever", "depth", "width", "fragment", "tangle", "breaks", "quota", "
 HEAP = "4194304"
 PREFIX = "случай памяти: "
 
-skill listed(t, binary) {
-    @done = process.capture(group.concat(core.runner(t.host), [binary, "список"]), "", t.env)
-    @names = []
-    @line_2s = group.without(str.lines(done.output), "")
-    drum (line_2s) {
-        @line_2 = group.get(line_2s, beat)
-        (str.starts_with(line_2, PREFIX) == yes) {
-            names = group.add(names, str.slice(line_2, str.bytes(PREFIX), str.bytes(line_2)))
+MemoryRun = Box {
+    skill listed(t, binary) {
+        @core_ops = core.Core {}
+        @done = process.capture(group.concat(core_ops.runner(t.host), [binary, "список"]), "", t.env)
+        @names = []
+        @line_2s = group.without(str.lines(done.output), "")
+        drum (line_2s) {
+            @line_2 = group.get(line_2s, beat)
+            (str.starts_with(line_2, PREFIX) == yes) {
+                names = group.add(names, str.slice(line_2, str.bytes(PREFIX), str.bytes(line_2)))
+            }
         }
+        out names
     }
-    out names
-}
 
-skill one(t, work, binary, chosen, n) {
-    @output = "{work}/case-{n}.txt"
-    @code = core.run(t, t.host, [binary, chosen], output)
-    @lines = group.without(str.lines(core.contents(output)), "")
-    @finished = no
-    drum (lines) {
-        @line_2 = group.get(lines, beat)
-        (str.starts_with(line_2, "метрика: ") == yes) {
-            io.show("  {line_2}")
+    skill one_case(t, work, binary, chosen, n) {
+        @core_ops = core.Core {}
+        @output = "{work}/case-{n}.txt"
+        @code = core_ops.run(t, t.host, [binary, chosen], output)
+        @lines = group.without(str.lines(core_ops.contents(output)), "")
+        @finished = no
+        drum (lines) {
+            @line_2 = group.get(lines, beat)
+            (str.starts_with(line_2, "метрика: ") == yes) {
+                io.show("  {line_2}")
+            }
+            (str.starts_with(line_2, "итог: ") == yes) {
+                finished = yes
+            }
         }
-        (str.starts_with(line_2, "итог: ") == yes) {
-            finished = yes
+        (finished == no) {
+            @last = ""
+            (group.count(lines) > 0) {
+                last = group.get(lines, group.count(lines) - 1)
+            }
+            out "{chosen} — процесс упал, код {code}: {last}"
         }
-    }
-    (finished == no) {
-        @last = ""
-        (group.count(lines) > 0) {
-            last = group.get(lines, group.count(lines) - 1)
+        ((code == 0) == no) {
+            out "{chosen} — проверка не сошлась, см. {output}"
         }
-        out "{chosen} — процесс упал, код {code}: {last}"
+        out ""
     }
-    ((code == 0) == no) {
-        out "{chosen} — проверка не сошлась, см. {output}"
-    }
-    out ""
-}
 
-skill run_case(t, name) {
-    (str.starts_with(name, "memory-") == no) {
-        out no
-    }
-    @file = str.slice(name, 7, str.bytes(name))
-    (group.contains(FILES, file) == no) {
-        out no
-    }
-    @work = "{t.work}/{name}"
-    process.run(["mkdir", "-p", work], "", [])
-    @binary = "{work}/program"
-    core.build(t, name, "tests/memory/{file}.saltic", binary, HEAP, t.host)
-    @failed = []
-    @n = 0
-    @entries = listed(t, binary)
-    drum (entries) {
-        @entry = group.get(entries, beat)
-        n = n + 1
-        io.show("{file}: {entry}")
-        @why = one(t, work, binary, entry, n)
-        (str.bytes(why) > 0) {
-            failed = group.add(failed, why)
+    skill run_case(t, name) {
+        @core_ops = core.Core {}
+        (str.starts_with(name, "memory-") == no) {
+            out no
         }
+        @file = str.slice(name, 7, str.bytes(name))
+        (group.contains(FILES, file) == no) {
+            out no
+        }
+        @work = "{t.work}/{name}"
+        process.run(["mkdir", "-p", work], "", [])
+        @binary = "{work}/program"
+        core_ops.build_program(t, name, "tests/memory/{file}.saltic", binary, HEAP, t.host)
+        @failed = []
+        @n = 0
+        @entries = listed(t, binary)
+        drum (entries) {
+            @entry = group.get(entries, beat)
+            n = n + 1
+            io.show("{file}: {entry}")
+            @why = one_case(t, work, binary, entry, n)
+            (str.bytes(why) > 0) {
+                failed = group.add(failed, why)
+            }
+        }
+        @broken = group.count(failed)
+        io.show("{file}: случаев {n}, провалов {broken}")
+        (broken == 0) {
+            out yes
+        }
+        drum (failed) {
+            @entry_2 = group.get(failed, beat)
+            io.show("  провал: {entry_2}")
+        }
+        out error.TestFailed
     }
-    @broken = group.count(failed)
-    io.show("{file}: случаев {n}, провалов {broken}")
-    (broken == 0) {
-        out yes
-    }
-    drum (failed) {
-        @entry_2 = group.get(failed, beat)
-        io.show("  провал: {entry_2}")
-    }
-    out error.TestFailed
 }

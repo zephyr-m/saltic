@@ -10,12 +10,13 @@
 --     measures — строки [случай, вид, всего, user, sys, КБ] (время — сотые секунды)
 -- begin() -> Test; setting(name, fallback) -> значение окружения
 -- targets(t, wanted) -> wanted при foreign, иначе только t.host; остальные — строкой
--- say(t, text) — строка прогона; build(t, name, source, output, heap, target)
+-- say(t, text) — строка прогона; build_program(t, name, source, output, heap, target)
 -- runner(target) -> [qemu…] или []; run(t, target, args, output) -> код выхода,
 --     stdout — в файл output ("" — на экран)
 -- same(expected, actual) / expect(ok, why) / must(code, why) — проверки
 -- contents(path) -> содержимое файла, "" — нет; hundredths(text) -> сотые из "1.25"
 -- Внутри: measured(t, kind, command, output) -> код
+-- Core — хозяин навыков файла (СОП, 29.11.2026); зовут через его экземпляр
 
 use io
 use io.file
@@ -42,175 +43,179 @@ Test = Box {
     zone = 0
 }
 
-skill setting(name, fallback) {
-    @setting_2s = process.environment()
-    drum (setting_2s) {
-        @setting_2 = group.get(setting_2s, beat)
-        (str.starts_with(setting_2, "{name}=") == yes) {
-            @value = str.slice(setting_2, str.bytes(name) + 1, str.bytes(setting_2))
-            (str.bytes(value) > 0) {
-                out value
-            }
-        }
-    }
-    out fallback
-}
-
-skill begin(zone) {
-    @t = Test {
-        zone = zone
-    }
-    t.host = setting("SALTIC_TEST_HOST", "rv32i")
-    t.stamped = (str.bytes(setting("SALTIC_STAMPED", "")) > 0)
-    t.foreign = (str.bytes(setting("SALTIC_FOREIGN", "")) > 0)
-    @root = setting("SALTIC_TEST_DIR", ".cache/build/tests")
-    t.root = root
-    process.run(["mkdir", "-p", root], "", [])
-    @made = process.capture(["mktemp", "-d", "{root}/run.XXXXXX"], "", [])
-    t.work = str.slice(made.output, 0, str.bytes(made.output) - 1)
-    t.env = ["SALTIC_SCRATCH={t.work}"]
-    @timer = process.locate("time") rescue |err| { "" }
-    t.timer = timer
-    out t
-}
-
-skill targets(t, wanted) {
-    (t.foreign == yes) {
-        out wanted
-    }
-    @kept = []
-    drum (wanted) {
-        @entry = group.get(wanted, beat)
-        (entry == t.host) {
-            kept = group.add(kept, entry)
-        }
-        ((entry == t.host) == no) {
-            io.show("{entry}: под qemu — только just global-check")
-        }
-    }
-    out kept
-}
-
-skill say(t, text) {
-    @kit_ops = kit.Kit {}
-    (t.stamped == yes) {
-        out io.show(text)
-    }
-    out kit_ops.line(t.zone, text)
-}
-
-skill contents(path) {
-    @read = file.read(path) rescue |err| { "" }
-    out read
-}
-
-skill hundredths(value) {
-    @parts = group.without(str.split(value, "."), "")
-    (group.count(parts) == 0) {
-        out 0
-    }
-    @whole = 0
-    @head = group.get(parts, 0)
-    drum (str.bytes(head)) {
-        (str.is_digit(str.get(head, beat)) == yes) {
-            whole = whole * 10 + str.byte(head, beat) - 48
-        }
-    }
-    whole = whole * 100
-    (group.count(parts) > 1) {
-        @fraction = group.get(parts, 1)
-        @scale = 10
-        drum (str.bytes(fraction)) {
-            (beat < 2) {
-                (str.is_digit(str.get(fraction, beat)) == yes) {
-                    whole = whole + (str.byte(fraction, beat) - 48) * scale
+Core = Box {
+    skill setting(name, fallback) {
+        @setting_2s = process.environment()
+        drum (setting_2s) {
+            @setting_2 = group.get(setting_2s, beat)
+            (str.starts_with(setting_2, "{name}=") == yes) {
+                @value = str.slice(setting_2, str.bytes(name) + 1, str.bytes(setting_2))
+                (str.bytes(value) > 0) {
+                    out value
                 }
-                scale = scale / 10
             }
         }
+        out fallback
     }
-    out whole
-}
 
-skill measured(t, kind, command, output) {
-    @full = command
-    @times = "{t.work}/measure.time"
-    (str.bytes(t.timer) > 0) {
-        process.run(["rm", "-f", times], "", [])
-        full = group.concat([t.timer, "-q", "-o", times, "-f", "%e %U %S %M"], command)
+    skill begin(zone) {
+        @t = Test {
+            zone = zone
+        }
+        t.host = setting("SALTIC_TEST_HOST", "rv32i")
+        t.stamped = (str.bytes(setting("SALTIC_STAMPED", "")) > 0)
+        t.foreign = (str.bytes(setting("SALTIC_FOREIGN", "")) > 0)
+        @root = setting("SALTIC_TEST_DIR", ".cache/build/tests")
+        t.root = root
+        process.run(["mkdir", "-p", root], "", [])
+        @made = process.capture(["mktemp", "-d", "{root}/run.XXXXXX"], "", [])
+        t.work = str.slice(made.output, 0, str.bytes(made.output) - 1)
+        t.env = ["SALTIC_SCRATCH={t.work}"]
+        @timer = process.locate("time") rescue |err| { "" }
+        t.timer = timer
+        out t
     }
-    @code = 0
-    (str.bytes(output) == 0) {
-        code = process.run(full, "", t.env)
-    }
-    (str.bytes(output) > 0) {
-        @done = process.capture(full, "", t.env)
-        file.write(output, done.output)
-        code = done.code
-    }
-    (str.bytes(t.timer) > 0) {
-        @lines = group.without(str.lines(contents(times)), "")
-        (group.count(lines) > 0) {
-            @numbers = group.without(str.split(group.get(lines, 0), " "), "")
-            (group.count(numbers) == 4) {
-                @kb = hundredths(group.get(numbers, 3)) / 100
-                @row = [t.current, kind, hundredths(group.get(numbers, 0)), hundredths(group.get(numbers, 1)), hundredths(group.get(numbers, 2)), kb]
-                t.measures = group.add(t.measures, row)
+
+    skill targets(t, wanted) {
+        (t.foreign == yes) {
+            out wanted
+        }
+        @kept = []
+        drum (wanted) {
+            @entry = group.get(wanted, beat)
+            (entry == t.host) {
+                kept = group.add(kept, entry)
+            }
+            ((entry == t.host) == no) {
+                io.show("{entry}: под qemu — только just global-check")
             }
         }
+        out kept
     }
-    out code
-}
 
-skill build(t, name, source, output, heap, target) {
-    @names_ops = names.Names {}
-    @part = "{output}.part"
-    @code = measured(t, "build", [names_ops.native_compiler(), source, part, heap, target], "")
-    ((code == 0) == no) {
-        io.show("сборка {source} ({target}) упала, код {code}")
+    skill say(t, text) {
+        @kit_ops = kit.Kit {}
+        (t.stamped == yes) {
+            out io.show(text)
+        }
+        out kit_ops.line(t.zone, text)
+    }
+
+    skill contents(path) {
+        @read = file.read(path) rescue |err| { "" }
+        out read
+    }
+
+    skill hundredths(value) {
+        @parts = group.without(str.split(value, "."), "")
+        (group.count(parts) == 0) {
+            out 0
+        }
+        @whole = 0
+        @head = group.get(parts, 0)
+        drum (str.bytes(head)) {
+            (str.is_digit(str.get(head, beat)) == yes) {
+                whole = whole * 10 + str.byte(head, beat) - 48
+            }
+        }
+        whole = whole * 100
+        (group.count(parts) > 1) {
+            @fraction = group.get(parts, 1)
+            @scale = 10
+            drum (str.bytes(fraction)) {
+                (beat < 2) {
+                    (str.is_digit(str.get(fraction, beat)) == yes) {
+                        whole = whole + (str.byte(fraction, beat) - 48) * scale
+                    }
+                    scale = scale / 10
+                }
+            }
+        }
+        out whole
+    }
+
+    skill measured(t, kind, command, output) {
+        @full = command
+        @times = "{t.work}/measure.time"
+        (str.bytes(t.timer) > 0) {
+            process.run(["rm", "-f", times], "", [])
+            full = group.concat([t.timer, "-q", "-o", times, "-f", "%e %U %S %M"], command)
+        }
+        @code = 0
+        (str.bytes(output) == 0) {
+            code = process.run(full, "", t.env)
+        }
+        (str.bytes(output) > 0) {
+            @done = process.capture(full, "", t.env)
+            file.write(output, done.output)
+            code = done.code
+        }
+        (str.bytes(t.timer) > 0) {
+            @lines = group.without(str.lines(contents(times)), "")
+            (group.count(lines) > 0) {
+                @numbers = group.without(str.split(group.get(lines, 0), " "), "")
+                (group.count(numbers) == 4) {
+                    @kb = hundredths(group.get(numbers, 3)) / 100
+                    @row = [t.current, kind, hundredths(group.get(numbers, 0)), hundredths(group.get(numbers, 1)), hundredths(group.get(numbers, 2)), kb]
+                    t.measures = group.add(t.measures, row)
+                }
+            }
+        }
+        out code
+    }
+
+    skill build_program(t, name, source, output, heap, target) {
+        @names_ops = names.Names {}
+        @part = "{output}.part"
+        @code = measured(t, "build", [names_ops.native_compiler(), source, part, heap, target], "")
+        ((code == 0) == no) {
+            io.show("сборка {source} ({target}) упала, код {code}")
+            out error.TestFailed
+        }
+        names_ops.sealed_output(part, target)
+        out process.run(["mv", "-f", part, output], "", [])
+    }
+
+    skill runner(target) {
+        (str.starts_with(target, "x86_64") == yes) {
+            out []
+        }
+        pick {
+            (target == "rv64") {
+                out ["qemu-riscv64", "-B", QEMU_BASE]
+            }
+            (target == "arm64") {
+                out ["qemu-aarch64"]
+            }
+            (target == "wasm") {
+                out ["node", "--no-warnings", "soul/toolchains/wasm/run.mjs"]
+            }
+        }
+        out ["qemu-riscv32", "-B", QEMU_BASE]
+    }
+
+    skill run(t, target, args, output) {
+        out measured(t, "run", group.concat(runner(target), args), output)
+    }
+
+    skill same(expected, actual) {
+        @kit_ops = kit.Kit {}
+        (kit_ops.same_file(expected, actual) == yes) {
+            out none
+        }
+        process.run(["diff", "-u", expected, actual], "", [])
         out error.TestFailed
     }
-    names_ops.sealed_output(part, target)
-    out process.run(["mv", "-f", part, output], "", [])
-}
 
-skill runner(target) {
-    (str.starts_with(target, "x86_64") == yes) {
-        out []
+    skill expect(ok, why) {
+        (ok == yes) {
+            out none
+        }
+        io.show(why)
+        out error.TestFailed
     }
-    (target == "rv64") {
-        out ["qemu-riscv64", "-B", QEMU_BASE]
-    }
-    (target == "arm64") {
-        out ["qemu-aarch64"]
-    }
-    (target == "wasm") {
-        out ["node", "--no-warnings", "soul/toolchains/wasm/run.mjs"]
-    }
-    out ["qemu-riscv32", "-B", QEMU_BASE]
-}
 
-skill run(t, target, args, output) {
-    out measured(t, "run", group.concat(runner(target), args), output)
-}
-
-skill same(expected, actual) {
-    @kit_ops = kit.Kit {}
-    (kit_ops.same_file(expected, actual) == yes) {
-        out none
+    skill must(code, why) {
+        out expect((code == 0), why)
     }
-    process.run(["diff", "-u", expected, actual], "", [])
-    out error.TestFailed
-}
-
-skill expect(ok, why) {
-    (ok == yes) {
-        out none
-    }
-    io.show(why)
-    out error.TestFailed
-}
-
-skill must(code, why) {
-    out expect((code == 0), why)
 }
