@@ -1,0 +1,356 @@
+-- value_text — текст значения для "{…}" и io.show, один код на оба (канон
+-- «один способ»; решение автора 29.11.2026). Строка — как есть; число, yes/no,
+-- ошибка (имя) — как раньше; none — `none`; вариант enum — `Enum.ВАРИАНТ`, как в
+-- коде; дробное — core.fraction.text, если оно есть в программе; группа —
+-- `[1, "а", [2]]`; Box — `Point { x = 1, y = 2 }`, без полей — `Point {}`.
+-- Внутри группы и Box строка — в кавычках, как в коде; вложенность глубже
+-- DEEP — `…` (Box региона может замкнуться на себя). Имена вариантов, Box и
+-- полей — подряд статическими строками в rodata (rt_enum_names, rt_box_names,
+-- rt_field_names) в порядке номеров; поиск — шагом по размеру объекта. Слово
+-- без тега (фиксированные типы) не отличить — `<value>`, как раньше.
+-- Команды — методами billet.executor (договор backend).
+--
+-- emit_value_text(billet) — rt_value_text(VALUE) -> строка; rt_value_inner(VALUE,
+--     ARG2 глубина) — то же, строка в кавычках; rt_name_at(SCRATCH0 первое имя,
+--     SCRATCH1 сколько, VALUE номер) -> строка или <value>
+-- emit_names(billet) — тексты и таблицы имён (append_runtime_data); emit_table;
+--     enum_names / box_names / field_names(billet) -> имена в порядке номеров;
+--     tail_name(name, parts) — последние parts частей имени через точку
+-- static(billet, label) — VALUE = статическая строка; append / append_static(billet,
+--     label) — к тексту кадра; frame_slot / lookup / enter / field_cell — части;
+--     emit_group / emit_box(billet) — части rt_value_inner
+
+use core.str
+use core.group
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.constants
+use compiler.gorn.memory.model
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.terminal
+use compiler.gorn.backend.runtime.memory.walk
+
+DEEP = 16
+FRAME_WORDS = 8
+SLOT_RETURN = 7
+SLOT_OBJECT = 6
+SLOT_DEPTH = 5
+SLOT_INDEX = 4
+SLOT_COUNT = 3
+SLOT_TEXT = 2
+TEXTS = [["rt_none_text", "none"], ["rt_quote_text", "\""], ["rt_group_open_text", "["], ["rt_group_close_text", "]"], ["rt_comma_text", ", "], ["rt_box_open_text", " \{ "], ["rt_box_close_text", " \}"], ["rt_box_empty_text", " \{\}"], ["rt_equals_text", " = "], ["rt_deep_text", "…"]]
+
+ValueText = Box {
+    endings = tails.Tails {},
+    walks = walk.Walk {},
+    console = terminal.Terminal {}
+
+    skill tail_name(name, parts) {
+        @pieces = str.split(name, ".")
+        @count = group.count(pieces)
+        (count <= parts) {
+            out name
+        }
+        @text = group.get(pieces, count - parts)
+        drum (parts - 1) {
+            @next = group.get(pieces, count - parts + beat + 1)
+            text = "{text}.{next}"
+        }
+        out text
+    }
+
+    skill enum_names(billet) {
+        @names = []
+        drum (billet.variants.items) {
+            (str.contains(beat.name, ".") == yes) {
+                names = group.add(names, tail_name(beat.name, 2))
+            }
+        }
+        out names
+    }
+
+    skill box_names(billet) {
+        @names = []
+        drum (billet.boxes.items) {
+            names = group.add(names, tail_name(beat.name, 1))
+        }
+        out names
+    }
+
+    skill field_names(billet) {
+        @names = []
+        drum (billet.fields.items) {
+            names = group.add(names, beat.name)
+        }
+        out names
+    }
+
+    skill emit_table(billet, label, names) {
+        @executor = billet.executor
+        billet = executor.align(billet, backend.RODATA, 8)
+        billet = executor.data_label(billet, backend.RODATA, label)
+        @n = 0
+        drum (names) {
+            billet = console.append_message(billet, "{label}_{n}", beat)
+            n = n + 1
+        }
+        out billet
+    }
+
+    skill emit_names(billet) {
+        drum (TEXTS) {
+            billet = console.append_message(billet, group.get(beat, 0), group.get(beat, 1))
+        }
+        billet = emit_table(billet, "rt_enum_names", enum_names(billet))
+        billet = emit_table(billet, "rt_box_names", box_names(billet))
+        out emit_table(billet, "rt_field_names", field_names(billet))
+    }
+
+    skill frame_slot(billet, slot) {
+        out billet.words.bytes * slot
+    }
+
+    skill static(billet, label) {
+        @executor = billet.executor
+        billet = executor.load_address(billet, backend.VALUE, label, 0)
+        out executor.or_immediate(billet, backend.VALUE, backend.VALUE, abi.TAG_STRING)
+    }
+
+    skill append(billet) {
+        @executor = billet.executor
+        billet = executor.move(billet, backend.ERROR, backend.VALUE)
+        billet = executor.load(billet, backend.VALUE, backend.STACK, frame_slot(billet, SLOT_TEXT))
+        billet = executor.call(billet, "rt_string_add")
+        out executor.store(billet, backend.VALUE, backend.STACK, frame_slot(billet, SLOT_TEXT))
+    }
+
+    skill append_static(billet, label) {
+        out append(static(billet, label))
+    }
+
+    skill lookup(billet, label, count) {
+        @executor = billet.executor
+        billet = executor.load_address(billet, backend.SCRATCH0, label, 0)
+        billet = executor.load_immediate(billet, backend.SCRATCH1, count)
+        out executor.jump(billet, "rt_name_at")
+    }
+
+    skill emit_value_text(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.label(billet, "rt_value_text")
+        billet = executor.and_immediate(billet, backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_STRING)
+        billet = executor.branch_not_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_other")
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_value_text_other")
+        billet = executor.load_immediate(billet, backend.ARG2, 0)
+        billet = executor.label(billet, "rt_value_inner")
+        billet = executor.and_immediate(billet, backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_NUMBER)
+        billet = executor.jump_if_equal(billet, backend.SCRATCH0, backend.SCRATCH1, "rt_number_text")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_ERROR)
+        billet = executor.jump_if_equal(billet, backend.SCRATCH0, backend.SCRATCH1, "rt_error_text")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_ENUM)
+        billet = executor.branch_not_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_small")
+        billet = executor.shift_right_unsigned(billet, backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        billet = lookup(billet, "rt_enum_names", group.count(enum_names(billet)))
+        billet = executor.label(billet, ".L_value_text_small")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.YES)
+        billet = executor.branch_equal(billet, backend.VALUE, backend.SCRATCH1, ".L_value_text_yes")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.NO)
+        billet = executor.branch_equal(billet, backend.VALUE, backend.SCRATCH1, ".L_value_text_no")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.NONE)
+        billet = executor.branch_equal(billet, backend.VALUE, backend.SCRATCH1, ".L_value_text_none")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_FRACTION)
+        billet = executor.branch_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_fraction")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, DEEP)
+        billet = executor.branch_less(billet, backend.SCRATCH1, backend.ARG2, ".L_value_text_deep")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_STRING)
+        billet = executor.branch_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_quoted")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_GROUP)
+        billet = executor.branch_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_group")
+        billet = executor.load_immediate(billet, backend.SCRATCH1, abi.TAG_BOX)
+        billet = executor.branch_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_box")
+        billet = static(billet, "rt_unknown_text")
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_value_text_yes")
+        billet = static(billet, "rt_yes_text")
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_value_text_no")
+        billet = static(billet, "rt_no_text")
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_value_text_none")
+        billet = static(billet, "rt_none_text")
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_value_text_deep")
+        billet = static(billet, "rt_deep_text")
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_value_text_fraction")
+        @billet_skills = billet.skills
+        @fraction = billet_skills.find("core.fraction.text")
+        (fraction.name == "core.fraction.text") {
+            billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 4)
+            billet = executor.store(billet, backend.RETURN, backend.STACK, w * 3)
+            billet = executor.call(billet, constants.FRACTION_TEXT_LABEL)
+            billet = executor.load(billet, backend.RETURN, backend.STACK, w * 3)
+            billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 4)
+            billet = executor.branch_nonzero(billet, backend.ERROR, ".L_value_text_unknown")
+            billet = endings.succeeded(billet)
+        }
+        billet = executor.label(billet, ".L_value_text_unknown")
+        billet = static(billet, "rt_unknown_text")
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_value_text_quoted")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * FRAME_WORDS)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * SLOT_RETURN)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * SLOT_OBJECT)
+        billet = static(billet, "rt_quote_text")
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * SLOT_TEXT)
+        billet = executor.load(billet, backend.VALUE, backend.STACK, w * SLOT_OBJECT)
+        billet = append(billet)
+        billet = append_static(billet, "rt_quote_text")
+        billet = executor.jump(billet, ".L_value_text_return")
+        billet = emit_group(billet)
+        billet = emit_box(billet)
+        billet = executor.label(billet, ".L_value_text_return")
+        billet = executor.load(billet, backend.VALUE, backend.STACK, w * SLOT_TEXT)
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w * SLOT_RETURN)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * FRAME_WORDS)
+        billet = endings.succeeded(billet)
+
+        billet = executor.label(billet, "rt_name_at")
+        billet = executor.branch_zero(billet, backend.VALUE, ".L_name_at_unknown")
+        billet = executor.branch_less_unsigned(billet, backend.SCRATCH1, backend.VALUE, ".L_name_at_unknown")
+        billet = executor.label(billet, ".L_name_at_next")
+        billet = executor.add_immediate(billet, backend.VALUE, backend.VALUE, -1)
+        billet = executor.branch_zero(billet, backend.VALUE, ".L_name_at_found")
+        billet = walks.emit_object_size(billet, backend.SCRATCH1, backend.SCRATCH0)
+        billet = executor.add(billet, backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
+        billet = executor.jump(billet, ".L_name_at_next")
+        billet = executor.label(billet, ".L_name_at_found")
+        billet = executor.or_immediate(billet, backend.VALUE, backend.SCRATCH0, abi.TAG_STRING)
+        billet = endings.succeeded(billet)
+        billet = executor.label(billet, ".L_name_at_unknown")
+        billet = static(billet, "rt_unknown_text")
+        out endings.succeeded(billet)
+    }
+
+    skill enter(billet, opening) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * FRAME_WORDS)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * SLOT_RETURN)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * SLOT_OBJECT)
+        billet = executor.add_immediate(billet, backend.ARG2, backend.ARG2, 1)
+        billet = executor.store(billet, backend.ARG2, backend.STACK, w * SLOT_DEPTH)
+        billet = executor.store_zero(billet, backend.STACK, w * SLOT_INDEX)
+        billet = static(billet, opening)
+        out executor.store(billet, backend.VALUE, backend.STACK, w * SLOT_TEXT)
+    }
+
+    skill emit_group(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.label(billet, ".L_value_text_group")
+        billet = enter(billet, "rt_group_open_text")
+        billet = executor.load(billet, backend.VALUE, backend.STACK, w * SLOT_OBJECT)
+        billet = executor.call(billet, "rt_group_count")
+        billet = executor.shift_right_signed(billet, backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * SLOT_COUNT)
+        billet = executor.label(billet, ".L_value_text_item")
+        billet = executor.load(billet, backend.SCRATCH0, backend.STACK, w * SLOT_INDEX)
+        billet = executor.load(billet, backend.SCRATCH1, backend.STACK, w * SLOT_COUNT)
+        billet = executor.branch_greater_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_items_done")
+        billet = executor.branch_zero(billet, backend.SCRATCH0, ".L_value_text_first")
+        billet = append_static(billet, "rt_comma_text")
+        billet = executor.label(billet, ".L_value_text_first")
+        billet = executor.load(billet, backend.VALUE, backend.STACK, w * SLOT_OBJECT)
+        billet = executor.load(billet, backend.ERROR, backend.STACK, w * SLOT_INDEX)
+        billet = executor.shift_left(billet, backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+        billet = executor.call(billet, "rt_group_at")
+        billet = executor.load(billet, backend.ARG2, backend.STACK, w * SLOT_DEPTH)
+        billet = executor.call(billet, "rt_value_inner")
+        billet = append(billet)
+        billet = executor.load(billet, backend.SCRATCH0, backend.STACK, w * SLOT_INDEX)
+        billet = executor.add_immediate(billet, backend.SCRATCH0, backend.SCRATCH0, 1)
+        billet = executor.store(billet, backend.SCRATCH0, backend.STACK, w * SLOT_INDEX)
+        billet = executor.jump(billet, ".L_value_text_item")
+        billet = executor.label(billet, ".L_value_text_items_done")
+        billet = append_static(billet, "rt_group_close_text")
+        out executor.jump(billet, ".L_value_text_return")
+    }
+
+    skill emit_box(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        @fields = words.payload + words.box_fields
+        billet = executor.label(billet, ".L_value_text_box")
+        billet = executor.and_immediate(billet, backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        billet = executor.load(billet, backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = executor.and_immediate(billet, backend.SCRATCH1, backend.SCRATCH3, model.FORWARDED)
+        billet = executor.branch_zero(billet, backend.SCRATCH1, ".L_value_text_box_here")
+        billet = executor.and_immediate(billet, backend.VALUE, backend.SCRATCH3, abi.PAYLOAD_MASK)
+        billet = executor.label(billet, ".L_value_text_box_here")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * FRAME_WORDS)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w * SLOT_RETURN)
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * SLOT_OBJECT)
+        billet = executor.add_immediate(billet, backend.ARG2, backend.ARG2, 1)
+        billet = executor.store(billet, backend.ARG2, backend.STACK, w * SLOT_DEPTH)
+        billet = executor.store_zero(billet, backend.STACK, w * SLOT_INDEX)
+        billet = executor.load(billet, backend.SCRATCH2, backend.VALUE, words.payload)
+        billet = executor.add_immediate(billet, backend.SCRATCH2, backend.SCRATCH2, -1)
+        billet = executor.store(billet, backend.SCRATCH2, backend.STACK, w * SLOT_COUNT)
+        billet = executor.shift_left(billet, backend.SCRATCH1, backend.SCRATCH2, words.shift + 1)
+        billet = executor.add(billet, backend.SCRATCH1, backend.VALUE, backend.SCRATCH1)
+        billet = executor.load(billet, backend.VALUE, backend.SCRATCH1, fields + words.box_field_value)
+        billet = executor.shift_right_signed(billet, backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        billet = executor.load_address(billet, backend.SCRATCH0, "rt_box_names", 0)
+        billet = executor.load_immediate(billet, backend.SCRATCH1, group.count(box_names(billet)))
+        billet = executor.call(billet, "rt_name_at")
+        billet = executor.store(billet, backend.VALUE, backend.STACK, w * SLOT_TEXT)
+        billet = executor.load(billet, backend.SCRATCH1, backend.STACK, w * SLOT_COUNT)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH1, ".L_value_text_box_open")
+        billet = append_static(billet, "rt_box_empty_text")
+        billet = executor.jump(billet, ".L_value_text_return")
+        billet = executor.label(billet, ".L_value_text_box_open")
+        billet = append_static(billet, "rt_box_open_text")
+        billet = executor.label(billet, ".L_value_text_field")
+        billet = executor.load(billet, backend.SCRATCH0, backend.STACK, w * SLOT_INDEX)
+        billet = executor.load(billet, backend.SCRATCH1, backend.STACK, w * SLOT_COUNT)
+        billet = executor.branch_greater_equal(billet, backend.SCRATCH0, backend.SCRATCH1, ".L_value_text_fields_done")
+        billet = executor.branch_zero(billet, backend.SCRATCH0, ".L_value_text_field_first")
+        billet = append_static(billet, "rt_comma_text")
+        billet = executor.label(billet, ".L_value_text_field_first")
+        billet = field_cell(billet)
+        billet = executor.load(billet, backend.VALUE, backend.SCRATCH1, fields)
+        billet = executor.load_address(billet, backend.SCRATCH0, "rt_field_names", 0)
+        billet = executor.load_immediate(billet, backend.SCRATCH1, group.count(field_names(billet)))
+        billet = executor.call(billet, "rt_name_at")
+        billet = append(billet)
+        billet = append_static(billet, "rt_equals_text")
+        billet = field_cell(billet)
+        billet = executor.load(billet, backend.VALUE, backend.SCRATCH1, fields + words.box_field_value)
+        billet = executor.load(billet, backend.ARG2, backend.STACK, w * SLOT_DEPTH)
+        billet = executor.call(billet, "rt_value_inner")
+        billet = append(billet)
+        billet = executor.load(billet, backend.SCRATCH0, backend.STACK, w * SLOT_INDEX)
+        billet = executor.add_immediate(billet, backend.SCRATCH0, backend.SCRATCH0, 1)
+        billet = executor.store(billet, backend.SCRATCH0, backend.STACK, w * SLOT_INDEX)
+        billet = executor.jump(billet, ".L_value_text_field")
+        billet = executor.label(billet, ".L_value_text_fields_done")
+        billet = append_static(billet, "rt_box_close_text")
+        out executor.jump(billet, ".L_value_text_return")
+    }
+
+    skill field_cell(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        billet = executor.load(billet, backend.SCRATCH0, backend.STACK, w * SLOT_INDEX)
+        billet = executor.shift_left(billet, backend.SCRATCH0, backend.SCRATCH0, words.shift + 1)
+        billet = executor.load(billet, backend.SCRATCH1, backend.STACK, w * SLOT_OBJECT)
+        out executor.add(billet, backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH0)
+    }
+}

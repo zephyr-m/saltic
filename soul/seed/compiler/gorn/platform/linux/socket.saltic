@@ -1,13 +1,17 @@
 -- socket — rt_platform_socket_*: сокет, memfd и запись в него. Ядро ответило
--- меньше нуля — ERROR_SOCKET (judged); навыка нет на слове в 4 байта —
--- ERROR_NOT_SUPPORTED (refuse). read: «данных пока нет» (EAGAIN) — 0, связь
--- закрыта (ядро отдало 0) — ERROR_SOCKET.
+-- меньше нуля — ошибка по errno (judged → rt_platform_socket_failed, CAUSES):
+-- ECONNREFUSED — ConnectionRefused, ENETUNREACH — NetworkUnreachable,
+-- EHOSTUNREACH — HostUnreachable, ETIMEDOUT — ConnectionTimedOut, ECONNRESET —
+-- ConnectionReset, EPIPE — ConnectionClosed, прочее — Socket; навыка нет на слове
+-- в 4 байта — ERROR_NOT_SUPPORTED (refuse). read: «данных пока нет» (EAGAIN) — 0,
+-- связь закрыта (ядро отдало 0) — ConnectionClosed.
 -- Аргументы в VALUE, ERROR, ARG2, ARG3. Результат — число с тегом (0 и выше).
 -- send и place на 4-байтном слове — NotSupported: msghdr и lseek+write
 -- собраны для слова в 8 байт.
 --
--- append(billet) — все девять меток
+-- append(billet) — все метки; emit_failed — rt_platform_socket_failed(VALUE −errno)
 
+use core.group
 use compiler.contract.abi
 use core.system
 use compiler.gorn.backend
@@ -32,6 +36,8 @@ CMSG_TYPE = 84
 CMSG_FD = 88
 
 WOULD_BLOCK = 11
+BROKEN_PIPE = 32
+CAUSES = [[111, abi.ERROR_CONNECTION_REFUSED], [101, abi.ERROR_NETWORK_UNREACHABLE], [113, abi.ERROR_HOST_UNREACHABLE], [110, abi.ERROR_CONNECTION_TIMED_OUT], [104, abi.ERROR_CONNECTION_RESET], [BROKEN_PIPE, abi.ERROR_CONNECTION_CLOSED]]
 
 Socket = Box {
     skill number(billet, to, from) {
@@ -59,7 +65,24 @@ Socket = Box {
         billet = executor.branch_negative(billet, backend.VALUE, failed)
         billet = tag_number(billet)
         billet = endings.succeeded(billet)
-        out endings.error_stub(billet, failed, abi.ERROR_SOCKET)
+        billet = executor.label(billet, failed)
+        out executor.jump(billet, "rt_platform_socket_failed")
+    }
+
+    skill emit_failed(billet) {
+        @endings = tails.Tails {}
+        @executor = billet.executor
+        billet = executor.label(billet, "rt_platform_socket_failed")
+        drum (CAUSES) {
+            @errno = group.get(beat, 0)
+            billet = executor.load_immediate(billet, backend.SCRATCH0, -errno)
+            billet = executor.load_immediate(billet, backend.ERROR, group.get(beat, 1))
+            billet = executor.branch_equal(billet, backend.VALUE, backend.SCRATCH0, ".L_socket_cause")
+        }
+        billet = executor.load_immediate(billet, backend.ERROR, abi.ERROR_SOCKET)
+        billet = executor.label(billet, ".L_socket_cause")
+        billet = executor.load_immediate(billet, backend.VALUE, 0)
+        out executor.ret(billet)
     }
 
     skill finish_socket(billet, frame) {
@@ -129,7 +152,7 @@ Socket = Box {
         billet = executor.jump(billet, ".L_socket_read_answer")
         billet = executor.label(billet, ".L_socket_read_real")
         billet = executor.branch_nonzero(billet, backend.VALUE, ".L_socket_read_answer")
-        billet = executor.load_immediate(billet, backend.VALUE, -1)
+        billet = executor.load_immediate(billet, backend.VALUE, -BROKEN_PIPE)
         billet = executor.label(billet, ".L_socket_read_answer")
         out judged(billet)
     }
@@ -291,6 +314,7 @@ Socket = Box {
     }
 
     skill append(billet) {
+        billet = emit_failed(billet)
         billet = emit_open(billet)
         billet = emit_connect(billet)
         billet = emit_write(billet)
