@@ -17,11 +17,13 @@
 -- читает или пишет (held, кроме фиксированных типов), держат свои значения
 -- ребром (rt_turn_hold), брошенное за оборот разбирается (rt_turn_end), новая
 -- длина — в слот, потом рёбра снимаются (rt_turn_free: вернувшееся в список
--- попадает в следующий оборот). На входе те же значения заранее переезжают в
--- хранилище — на конце оборота памяти под переезд может уже не быть. Ошибка из
--- тела тоже разбирает оборот: локальные навыка после неё мертвы.
+-- попадает в следующий оборот). Длина после этих rt_turn_free — в слоте
+-- $always_seen:N: не выросла к концу оборота — разбирать нечего, держать и
+-- снимать тоже (метка keep: только rt_region_exit). На входе те же значения
+-- заранее переезжают в хранилище — на конце оборота памяти под переезд может уже
+-- не быть. Ошибка из тела тоже разбирает оборот: локальные навыка после неё мертвы.
 --
--- Frame { mark, list, start, end, returning, failing, keep, outer_end,
+-- Frame { mark, list, seen, start, end, returning, failing, keep, outer_end,
 --     outer_failure, outer_exit, kept, held }
 -- head(billet, body) -> Frame; метки навыка сохранены, оборот начат,
 --     выходы тела подменены
@@ -37,12 +39,15 @@ use compiler.gorn.state
 use compiler.gorn.constants
 use compiler.gorn.codegen.emitters
 use compiler.gorn.state.locals
+use compiler.gorn.backend.runtime.memory.walk
+use compiler.gorn.backend.cell
 
 POINTER_TAG_COUNT = abi.TAG_BOX - abi.TAG_STRING + 1
 
 Frame = Box {
     mark = 0,
     list = 0,
+    seen = 0,
     start = "",
     end = "",
     returning = "",
@@ -92,6 +97,7 @@ Endless = Box {
         @frame = Frame {
             mark = billet.slot_of("$always_mark:{number}"),
             list = billet.slot_of("$always_list:{number}"),
+            seen = billet.slot_of("$always_seen:{number}"),
             start = billet.fresh_label("always"),
             end = billet.fresh_label("always_end"),
             returning = billet.fresh_label("always_out"),
@@ -118,11 +124,29 @@ Endless = Box {
             executor.store(backend.VALUE, backend.FRAME, slot)
             executor.call("rt_turn_free")
         }
+        remember_count(billet, frame)
         executor.label(frame.start)
         executor.move(backend.REGION_MARK, backend.HEAP_TOP)
         billet.current_function.drum_exit = frame.end
         billet.current_function.end = frame.returning
         out frame
+    }
+
+    skill remember_count(billet, frame) {
+        @executor = billet.executor
+        cell.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, walk.ABANDONED_COUNT_LABEL)
+        executor.store(backend.SCRATCH1, backend.FRAME, frame.seen)
+        out none
+    }
+
+    skill region_exit(billet) {
+        @executor = billet.executor
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
+        executor.load_immediate(backend.ARG2, constants.REGION_VALUE_SKIPPED)
+        executor.move(backend.ARG3, backend.STACK)
+        executor.call("rt_region_exit")
+        out none
     }
 
     skill restore(billet, frame) {
@@ -159,6 +183,9 @@ Endless = Box {
             @entry_3 = group.get(frame.kept, beat)
             guard(billet, frame, entry_3)
         }
+        cell.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, walk.ABANDONED_COUNT_LABEL)
+        executor.load(backend.ARG3, backend.FRAME, frame.seen)
+        executor.branch_equal(backend.SCRATCH1, backend.ARG3, frame.keep)
         drum (frame.held) {
             @entry_2 = group.get(frame.held, beat)
             @slot = billet.slot_of(entry_2)
@@ -168,11 +195,7 @@ Endless = Box {
             executor.store(backend.VALUE, backend.FRAME, slot)
         }
         billet.current_function.failure = frame.outer_failure
-        executor.load_immediate(backend.VALUE, abi.NONE)
-        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
-        executor.load_immediate(backend.ARG2, constants.REGION_VALUE_SKIPPED)
-        executor.move(backend.ARG3, backend.STACK)
-        executor.call("rt_region_exit")
+        region_exit(billet)
         executor.load(backend.ARG3, backend.FRAME, frame.list)
         executor.call("rt_turn_end")
         executor.store(backend.ARG3, backend.FRAME, frame.list)
@@ -181,7 +204,10 @@ Endless = Box {
             executor.load(backend.VALUE, backend.FRAME, billet.slot_of(entry))
             executor.call("rt_turn_free")
         }
+        remember_count(billet, frame)
+        executor.jump(frame.start)
         executor.label(frame.keep)
+        region_exit(billet)
         executor.jump(frame.start)
         executor.label(frame.returning)
         restore(billet, frame)

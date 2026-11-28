@@ -8,8 +8,8 @@
 --     есть константа (число, -число, answer, none; fixed — и wide-number)
 -- immediate_operand / simple_operand / literal_ops.number_operand(billet, node) -> yes/no;
 --     number_tags(billet, left, right) — тег NUMBER у VALUE и ERROR, иначе TypeMismatch
--- emit_field_get / emit_field_set(billet, name) — rt_box_get / rt_box_set; после
---     чтения ошибка (EmptyTouched, MissingField) уходит в failure навыка
+-- emit_field_get / emit_field_set(billet, name) — rt_box_get / rt_box_set, ошибка — в failure;
+--     loop_field_get(billet, field) — своё поле в цикле: поле на месте — прямо, подъём — rt_box_lift
 -- subject_field(billet, name) -> yes: не локальная, а поле Box метода; load_subject_field /
 --     store_subject_field(billet, name) — чтение и запись (значение в VALUE) через $self
 -- emit_word_result(billet) — ERROR = CALL_NO_ERROR; emit_answer_from_bit — бит VALUE → yes/no
@@ -46,7 +46,9 @@ use compiler.contract.abi
 use compiler.nodes
 use compiler.gorn.state
 use compiler.gorn.constants
+use compiler.gorn.memory.model
 use compiler.gorn.backend
+use compiler.gorn.backend.runtime.memory.walk
 use compiler.gorn.machine.word
 use compiler.gorn.machine.wide
 use compiler.contract.abi.fraction
@@ -58,6 +60,7 @@ use compiler.gorn.state.stub
 
 Emitters = Box {
     contract_ops = contract.Contract {},
+    walks = walk.Walk {},
     abi_ops = abi.Abi {},
     fraction_math = fraction.FractionWords {},
     resolver = lookup.Lookup {},
@@ -159,6 +162,39 @@ Emitters = Box {
         out none
     }
 
+    skill loop_field_get(billet, field) {
+        @executor = billet.executor
+        @words = billet.words
+        @place = words.payload + words.box_fields + field.slot * words.box_field
+        @slow = billet.fresh_label("field_slow")
+        @done = billet.fresh_label("field_done")
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_BOX)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, slow)
+        executor.and_immediate(backend.SCRATCH2, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        executor.and_immediate(backend.SCRATCH3, backend.SCRATCH3, model.FORWARDED)
+        executor.branch_nonzero(backend.SCRATCH3, slow)
+        executor.load(backend.SCRATCH3, backend.SCRATCH2, words.payload)
+        executor.load_immediate(backend.SCRATCH1, field.slot)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH1, backend.SCRATCH3, slow)
+        executor.load(backend.SCRATCH3, backend.SCRATCH2, place)
+        executor.load_immediate(backend.SCRATCH1, field.value)
+        executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH1, slow)
+        executor.load(backend.VALUE, backend.SCRATCH2, place + words.box_field_value)
+        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
+        walks.emit_lift_check(billet, backend.VALUE, done)
+        executor.call("rt_box_lift")
+        executor.jump(done)
+        executor.label(slow)
+        executor.load_immediate(backend.ERROR, field.value)
+        executor.load_immediate(backend.ARG2, field.slot)
+        executor.call("rt_box_get")
+        on_error(billet)
+        executor.label(done)
+        out none
+    }
+
     skill subject_field(billet, name) {
         @billet_current_function_slots = billet.current_function.slots
         (billet_current_function_slots.has(name) == yes) {
@@ -175,6 +211,11 @@ Emitters = Box {
         }
         @executor = billet.executor
         executor.load(backend.VALUE, backend.FRAME, billet.slot_of("$self"))
+        (str.bytes(billet.current_function.drum_exit) > 0) {
+            @billet_fields = billet.fields
+            loop_field_get(billet, billet_fields.find(name))
+            out none
+        }
         emit_field_get(billet, name)
         out none
     }
