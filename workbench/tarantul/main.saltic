@@ -26,7 +26,7 @@
 -- Внутри: shelf() -> Catalog из MANIFEST и LOCK; source(path) — путь в каталоге;
 --     listed / find — пакеты каталога; install(package, packages, asker, old) -> storage.Locked;
 --     same(…) -> Locked без копии: get по коммиту замка, версия и отпечаток папки
---     совпали (иначе копия); папки пакета — одним mkdir; fingerprint(folder) -> «crc32 XXXXXXXX»; closure(names,
+--     совпали (иначе копия); папки пакета — одним mkdir; stamp.отпечаток — ребёнок stamp; closure(names,
 --     packages) -> [[имя, кто попросил]]; MANIFEST и LOCK на диске — ребёнок storage;
 --     rewritten / copy — пути на tarantul; declared / locals — пакет-проект
 
@@ -35,17 +35,16 @@ use io.file
 use core.str
 use core.num
 use core.group
-use core.bytes
 use core.process
 use craft.protocols.data.json
 use craft.protocols.data.json.value
 use craft.protocols.data.json.reader
-use formats.apk.zip
 use craft.protocols.mrpc
 use craft.text.utf8
 use workbench.passport
 use workbench.tarantul.catalog
 use workbench.tarantul.storage
+use workbench.tarantul.stamp
 
 MANIFEST = storage.MANIFEST
 LOCK = storage.LOCK
@@ -54,7 +53,6 @@ CATALOGS = ["registry/adapters/adapters.txt", "registry/libraries/libraries.txt"
 IGNORE = ".gitignore"
 IGNORED = "/tarantul/"
 TEXTS = [".saltic", ".jtml", ".txt", ".md", ".json"]
-HEX = "0123456789abcdef"
 PROJECT = storage.PROJECT
 
 Package = Box {
@@ -131,7 +129,14 @@ skill listed() {
                 @version = ""
                 @card = passport.read(source("{path}{passport.SUFFIX}")) rescue |err| { none }
                 (card) |card| { version = passport.field(card, "own_version") }
-                found = group.add(found, Package { name = group.get(line, 0), path = path, root = root, base = base, inside = inside, version = version })
+                found = group.add(found, Package {
+                    name = group.get(line, 0),
+                    path = path,
+                    root = root,
+                    base = base,
+                    inside = inside,
+                    version = version
+                })
             }
         }
     }
@@ -140,7 +145,9 @@ skill listed() {
 
 skill find(packages, name) {
     drum (packages) {
-        (beat.name == name) { out beat }
+        (beat.name == name) {
+            out beat
+        }
     }
     @where = str.join(CATALOGS, ", ")
     io.show("tarantul: пакета «{name}» нет в каталогах {where}")
@@ -167,80 +174,16 @@ skill rewritten(text, packages, local) {
     out made
 }
 
-skill files(folder) {
-    @found = []
-    @names = file.list(folder) rescue |err| { out [folder] }
-    drum (names) {
-        found = group.concat(found, files("{folder}/{beat}"))
-    }
-    out found
-}
-
-skill before(left, right) {
-    @count = str.bytes(left)
-    (str.bytes(right) < count) { count = str.bytes(right) }
-    drum (count) {
-        @a = str.byte(left, beat)
-        @b = str.byte(right, beat)
-        (a < b) { out yes }
-        (a > b) { out no }
-    }
-    out str.bytes(left) < str.bytes(right)
-}
-
-skill sorted(items) {
-    @made = []
-    drum (items) {
-        @item = beat
-        @at = 0
-        drum (group.count(made)) {
-            (before(group.get(made, beat), item) == yes) { at = beat + 1 }
-        }
-        made = group.concat(group.add(group.slice(made, 0, at), item), group.slice(made, at, group.count(made)))
-    }
-    out made
-}
-
-skill fingerprint(folder) {
-    @parts = []
-    @total = 0
-    drum (sorted(files(folder))) {
-        @name = str.slice(beat, str.bytes(folder), str.bytes(beat))
-        @body = file.read_bytes(beat)
-        parts = group.add(parts, [name, body])
-        total = total + str.bytes(name) + 1 + bytes.count(body)
-    }
-    @buffer = bytes.new(total)
-    @at = 0
-    drum (parts) {
-        @name = group.get(beat, 0)
-        @body = group.get(beat, 1)
-        drum (str.bytes(name)) {
-            bytes.set(buffer, at + beat, str.byte(name, beat))
-        }
-        at = at + str.bytes(name) + 1
-        drum (bytes.count(body)) {
-            bytes.set(buffer, at + beat, bytes.get(body, beat))
-        }
-        at = at + bytes.count(body)
-    }
-    @sum = zip.crc32(buffer, zip.crc_table())
-    @text = "crc32 "
-    drum (4) {
-        @byte = group.get(sum, 3 - beat)
-        text = str.concat(text, str.concat(str.get(HEX, byte / 16), str.get(HEX, byte % 16)))
-    }
-    out text
-}
-
 skill outside(package) {
-    (package.inside == yes) { out [] }
+    (package.inside == yes) {
+        out []
+    }
     out [[source("{package.path}.saltic"), "{package.base}.saltic"], [source("{package.path}{passport.SUFFIX}"), "{package.base}{passport.SUFFIX}"]]
 }
 
 skill texts(package) {
     @all = ""
-    @paths = files(source(package.root))
+    @paths = stamp.files(source(package.root))
     drum (outside(package)) {
         paths = group.add(paths, group.get(beat, 0))
     }
@@ -364,11 +307,19 @@ skill copy(from, to, packages, local) {
 }
 
 skill same(package, asker, old, pinned) {
-    (pinned == no) { out none }
+    (pinned == no) {
+        out none
+    }
     (old) |old| {
-        ((old.version == package.version) == no) { out none }
-        @have = fingerprint("{HOME}/{package.name}") rescue |err| { out none }
-        ((have == old.print) == no) { out none }
+        ((old.version == package.version) == no) {
+            out none
+        }
+        @have = stamp.fingerprint("{HOME}/{package.name}") rescue |err| {
+            out none
+        }
+        ((have == old.print) == no) {
+            out none
+        }
         out storage.Locked { name = package.name, version = package.version, source = package.root, print = old.print, asker = asker }
     }
     out none
@@ -381,7 +332,7 @@ skill install(package, packages, asker, old) {
     @from = source(package.root)
     @local = locals(package)
     @pairs = []
-    drum (files(from)) {
+    drum (stamp.files(from)) {
         pairs = group.add(pairs, [beat, str.concat(fresh, str.slice(beat, str.bytes(from), str.bytes(beat)))])
     }
     drum (outside(package)) {
@@ -397,7 +348,7 @@ skill install(package, packages, asker, old) {
     drum (pairs) {
         copy(group.get(beat, 0), group.get(beat, 1), packages, local)
     }
-    @print = fingerprint(fresh)
+    @print = stamp.fingerprint(fresh)
     (old) |old| {
         (old.version == package.version) {
             ((old.print == print) == no) {
@@ -415,7 +366,9 @@ skill install(package, packages, asker, old) {
 skill ignored() {
     @text = file.read(IGNORE) rescue |err| { "" }
     drum (group.without(str.lines(text), "")) {
-        (beat == IGNORED) { out none }
+        (beat == IGNORED) {
+            out none
+        }
     }
     @tail = ""
     (str.bytes(text) > 0) {
@@ -492,7 +445,7 @@ skill list() {
     @count = group.count(entries)
     io.show("tarantul: в замке {LOCK} — {count}")
     drum (entries) {
-        @have = fingerprint("{HOME}/{beat.name}") rescue |err| { "не привезён" }
+        @have = stamp.fingerprint("{HOME}/{beat.name}") rescue |err| { "не привезён" }
         @why = "для проекта"
         ((beat.asker == PROJECT) == no) { why = "по зависимости «{beat.asker}»" }
         io.show("  {beat.name} {beat.version} — {why}, откуда {beat.source}, {have}")
@@ -531,7 +484,7 @@ skill check() {
         }
     }
     drum (entries) {
-        @have = fingerprint("{HOME}/{beat.name}") rescue |err| { "не привезён" }
+        @have = stamp.fingerprint("{HOME}/{beat.name}") rescue |err| { "не привезён" }
         pick {
             ((have == beat.print) == no) {
                 io.show("  {beat.name}: в замке {beat.print}, привезено {have} — just tarantul")
@@ -548,10 +501,18 @@ skill check() {
 }
 
 program(command) {
-    (command == "get") { out fetch(no) }
-    (command == "update") { out fetch(yes) }
-    (command == "list") { out list() }
-    (command == "check") { out check() }
+    (command == "get") {
+        out fetch(no)
+    }
+    (command == "update") {
+        out fetch(yes)
+    }
+    (command == "list") {
+        out list()
+    }
+    (command == "check") {
+        out check()
+    }
     io.show("tarantul: команды — get (привезти по {MANIFEST} и {LOCK}), update (версии каталога), list (что есть), check (всё ли на месте)")
     out error.UnknownCommand
 }
