@@ -13,6 +13,7 @@
 --     или []; assemble(command, loader) -> байты текстом или "" (loader — ld glibc);
 --     after_entry(text) -> строки;
 --     joined(lines) -> текст строк без пустых; find(text, needle) -> байт или -1
+-- Esp32Check — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
 
 use io
 use io.file
@@ -31,150 +32,152 @@ TEST = "tests/xtensa-encoder.saltic"
 XTENSA = "tools/xtensa/xtensa-esp-elf"
 PROGRAMS = [["smoke", "soul/toolchains/esp32/checks/smoke.saltic"], ["probe", "soul/toolchains/esp32/checks/probe.saltic"]]
 HEAP = "65536"
+Esp32Check = Box {
+    skill joined(lines) {
+        @text = ""
+        drum (lines) {
+            @line_3 = group.get(lines, beat)
+            @line_2s = group.without(str.lines(line_3), "")
+            drum (line_2s) {
+                @line_2 = group.get(line_2s, beat)
+                text = "{text}{line_2}\n"
+            }
+        }
+        out text
+    }
 
-skill joined(lines) {
-    @text = ""
-    drum (lines) {
-        @line_3 = group.get(lines, beat)
-        @line_2s = group.without(str.lines(line_3), "")
+    skill find(text, needle) {
+        @at = -1
+        drum (str.bytes(text)) {
+            (at < 0) {
+                (str.starts_at(text, needle, beat) == yes) { at = beat }
+            }
+        }
+        out at
+    }
+
+    skill after_entry(text) {
+        @lines = []
+        @seen = no
+        @line_2s = group.without(str.lines(text), "")
         drum (line_2s) {
             @line_2 = group.get(line_2s, beat)
-            text = "{text}{line_2}\n"
+            (seen == yes) { lines = group.add(lines, line_2) }
+            (str.starts_with(line_2, "entry ") == yes) { seen = yes }
         }
+        out lines
     }
-    out text
-}
 
-skill find(text, needle) {
-    @at = -1
-    drum (str.bytes(text)) {
+    skill board(zone) {
+        @failed = 0
+        @count = group.count(PROGRAMS)
+        kit.line(zone, "шаг 2: собираю и прошиваю программы: {count}")
+        drum (PROGRAMS) {
+            @program_2 = group.get(PROGRAMS, beat)
+            @name = group.get(program_2, 0)
+            @image = "{WORK}/{name}.bin"
+            @built = kit.shell("\"$0\" \"$1\" \"$2\" $3 > \"$4/{name}-build.log\" 2>&1", [TOOLCHAIN, group.get(program_2, 1), image, HEAP, WORK], "")
+            @flashed = 1
+            (built == 0) { flashed = kit.shell("nix-shell -p esptool --run \"esptool --chip esp32 --port $0 --no-stub --after no-reset write-flash 0x1000 $1\" > \"$2/{name}-flash.log\" 2>&1", [PORT, image, WORK], "") }
+            (flashed == 0) { kit.shell("nix-shell -p esptool --run \"python3 workbench/esp32/tools/uart.py $0 4\" > \"$1/{name}.uart\" 2>&1", [PORT, WORK], "") }
+            ((flashed == 0) == no) {
+                kit.line(zone, "  {name}: не собрался или не прошился — {WORK}/{name}-*.log")
+                failed = failed + 1
+            }
+            (flashed == 0) {
+                @got = joined(after_entry(file.read("{WORK}/{name}.uart")))
+                @expected = joined(group.add(["S"], file.read("tests/expected/esp32-{name}.txt")))
+                (got == expected) { kit.line(zone, "  {name}: вывод совпал") }
+                ((got == expected) == no) {
+                    kit.line(zone, "  {name}: вывод платы не совпал с tests/expected/esp32-{name}.txt — {WORK}/{name}.uart")
+                    failed = failed + 1
+                }
+            }
+        }
+        out failed
+    }
+
+    skill parse(line) {
+        @at = -1
+        @entries = ["check(exam, \"", "narrow(exam, \""]
+        drum (entries) {
+            @entry = group.get(entries, beat)
+            @found = find(line, entry)
+            (found >= 0) { at = found + str.bytes(entry) }
+        }
         (at < 0) {
-            (str.starts_at(text, needle, beat) == yes) { at = beat }
+            out []
         }
-    }
-    out at
-}
-
-skill after_entry(text) {
-    @lines = []
-    @seen = no
-    @line_2s = group.without(str.lines(text), "")
-    drum (line_2s) {
-        @line_2 = group.get(line_2s, beat)
-        (seen == yes) { lines = group.add(lines, line_2) }
-        (str.starts_with(line_2, "entry ") == yes) { seen = yes }
-    }
-    out lines
-}
-
-skill board(zone) {
-    @failed = 0
-    @count = group.count(PROGRAMS)
-    kit.line(zone, "шаг 2: собираю и прошиваю программы: {count}")
-    drum (PROGRAMS) {
-        @program_2 = group.get(PROGRAMS, beat)
-        @name = group.get(program_2, 0)
-        @image = "{WORK}/{name}.bin"
-        @built = kit.shell("\"$0\" \"$1\" \"$2\" $3 > \"$4/{name}-build.log\" 2>&1", [TOOLCHAIN, group.get(program_2, 1), image, HEAP, WORK], "")
-        @flashed = 1
-        (built == 0) { flashed = kit.shell("nix-shell -p esptool --run \"esptool --chip esp32 --port $0 --no-stub --after no-reset write-flash 0x1000 $1\" > \"$2/{name}-flash.log\" 2>&1", [PORT, image, WORK], "") }
-        (flashed == 0) { kit.shell("nix-shell -p esptool --run \"python3 workbench/esp32/tools/uart.py $0 4\" > \"$1/{name}.uart\" 2>&1", [PORT, WORK], "") }
-        ((flashed == 0) == no) {
-            kit.line(zone, "  {name}: не собрался или не прошился — {WORK}/{name}-*.log")
-            failed = failed + 1
+        @close = find(str.slice(line, at, str.bytes(line)), "\"")
+        @end = str.bytes(line) - 2
+        (str.ends_with(line, "\")") == no) {
+            out []
         }
-        (flashed == 0) {
-            @got = joined(after_entry(file.read("{WORK}/{name}.uart")))
-            @expected = joined(group.add(["S"], file.read("tests/expected/esp32-{name}.txt")))
-            (got == expected) { kit.line(zone, "  {name}: вывод совпал") }
-            ((got == expected) == no) {
-                kit.line(zone, "  {name}: вывод платы не совпал с tests/expected/esp32-{name}.txt — {WORK}/{name}.uart")
+        @open = end - 1
+        drum (end) {
+            @back = end - 1 - beat
+            (open == end - 1) {
+                (str.get(line, back) == "\"") { open = back }
+            }
+        }
+        out [str.slice(line, at, at + close), str.slice(line, open + 1, end)]
+    }
+
+    skill hex(buffer) {
+        @text = ""
+        drum (bytes.count(buffer)) {
+            @value = bytes.get(buffer, beat)
+            (beat > 0) { text = str.concat(text, " ") }
+            text = str.concat(text, str.concat(num.hex_char(value / 16), num.hex_char(value % 16)))
+        }
+        out text
+    }
+
+    skill assemble(command, loader) {
+        file.write("{WORK}/one.s", ".text\n.begin no-transform\n{command}\n.end no-transform\n")
+        @script = "ld=$2 && x=\"$HOME/$1\" && \"$ld\" --library-path \"$(dirname \"$ld\")\" \"$x/bin/xtensa-esp-elf-as\" --dynconfig=\"$x/lib/xtensa_esp32.so\" -o \"$0/one.o\" \"$0/one.s\" 2> \"$0/one.err\" && \"$ld\" --library-path \"$(dirname \"$ld\")\" \"$x/bin/xtensa-esp-elf-objcopy\" -O binary -j .text \"$0/one.o\" \"$0/one.bin\""
+        @built = kit.shell(script, [WORK, XTENSA, loader], "")
+        ((built == 0) == no) {
+            out ""
+        }
+        out hex(file.read_bytes("{WORK}/one.bin"))
+    }
+
+    skill encoder(zone) {
+        @ready = kit.shell("test -x \"$HOME/$0/bin/xtensa-esp-elf-as\"", [XTENSA], "")
+        ((ready == 0) == no) {
+            kit.line(zone, "  нет тулчейна Espressif в ~/{XTENSA} — скачать: crosstool-NG xtensa-esp-elf с github.com/espressif")
+            out 1
+        }
+        @found_loader = process.capture(["nix-shell", "-p", "esptool", "--run", "cat $NIX_CC/nix-support/dynamic-linker"], "", [])
+        @lines = group.without(str.lines(found_loader.output), "")
+        @loader = group.get(lines, group.count(lines) - 1)
+        @checks = []
+        @line_2s = group.without(str.lines(file.read(TEST)), "")
+        drum (line_2s) {
+            @line_2 = group.get(line_2s, beat)
+            @found = parse(line_2)
+            (group.count(found) == 2) { checks = group.add(checks, found) }
+        }
+        @total = group.count(checks)
+        kit.line(zone, "шаг 2: команд в тесте — {total}, собираю по одной")
+        @failed = 0
+        drum (checks) {
+            @check = group.get(checks, beat)
+            @command = group.get(check, 0)
+            @wanted = group.get(check, 1)
+            @actual = assemble(command, loader)
+            ((actual == wanted) == no) {
+                kit.line(zone, "  расходится «{command}»: as даёт «{actual}», в тесте «{wanted}»")
                 failed = failed + 1
             }
         }
+        out failed
     }
-    out failed
-}
-
-skill parse(line) {
-    @at = -1
-    @entries = ["check(exam, \"", "narrow(exam, \""]
-    drum (entries) {
-        @entry = group.get(entries, beat)
-        @found = find(line, entry)
-        (found >= 0) { at = found + str.bytes(entry) }
-    }
-    (at < 0) {
-        out []
-    }
-    @close = find(str.slice(line, at, str.bytes(line)), "\"")
-    @end = str.bytes(line) - 2
-    (str.ends_with(line, "\")") == no) {
-        out []
-    }
-    @open = end - 1
-    drum (end) {
-        @back = end - 1 - beat
-        (open == end - 1) {
-            (str.get(line, back) == "\"") { open = back }
-        }
-    }
-    out [str.slice(line, at, at + close), str.slice(line, open + 1, end)]
-}
-
-skill hex(buffer) {
-    @text = ""
-    drum (bytes.count(buffer)) {
-        @value = bytes.get(buffer, beat)
-        (beat > 0) { text = str.concat(text, " ") }
-        text = str.concat(text, str.concat(num.hex_char(value / 16), num.hex_char(value % 16)))
-    }
-    out text
-}
-
-skill assemble(command, loader) {
-    file.write("{WORK}/one.s", ".text\n.begin no-transform\n{command}\n.end no-transform\n")
-    @script = "ld=$2 && x=\"$HOME/$1\" && \"$ld\" --library-path \"$(dirname \"$ld\")\" \"$x/bin/xtensa-esp-elf-as\" --dynconfig=\"$x/lib/xtensa_esp32.so\" -o \"$0/one.o\" \"$0/one.s\" 2> \"$0/one.err\" && \"$ld\" --library-path \"$(dirname \"$ld\")\" \"$x/bin/xtensa-esp-elf-objcopy\" -O binary -j .text \"$0/one.o\" \"$0/one.bin\""
-    @built = kit.shell(script, [WORK, XTENSA, loader], "")
-    ((built == 0) == no) {
-        out ""
-    }
-    out hex(file.read_bytes("{WORK}/one.bin"))
-}
-
-skill encoder(zone) {
-    @ready = kit.shell("test -x \"$HOME/$0/bin/xtensa-esp-elf-as\"", [XTENSA], "")
-    ((ready == 0) == no) {
-        kit.line(zone, "  нет тулчейна Espressif в ~/{XTENSA} — скачать: crosstool-NG xtensa-esp-elf с github.com/espressif")
-        out 1
-    }
-    @found_loader = process.capture(["nix-shell", "-p", "esptool", "--run", "cat $NIX_CC/nix-support/dynamic-linker"], "", [])
-    @lines = group.without(str.lines(found_loader.output), "")
-    @loader = group.get(lines, group.count(lines) - 1)
-    @checks = []
-    @line_2s = group.without(str.lines(file.read(TEST)), "")
-    drum (line_2s) {
-        @line_2 = group.get(line_2s, beat)
-        @found = parse(line_2)
-        (group.count(found) == 2) { checks = group.add(checks, found) }
-    }
-    @total = group.count(checks)
-    kit.line(zone, "шаг 2: команд в тесте — {total}, собираю по одной")
-    @failed = 0
-    drum (checks) {
-        @check = group.get(checks, beat)
-        @command = group.get(check, 0)
-        @wanted = group.get(check, 1)
-        @actual = assemble(command, loader)
-        ((actual == wanted) == no) {
-            kit.line(zone, "  расходится «{command}»: as даёт «{actual}», в тесте «{wanted}»")
-            failed = failed + 1
-        }
-    }
-    out failed
 }
 
 program() {
+    @esp32_check_tool = Esp32Check {}
     @zone = clock.zone()
     process.run(["mkdir", "-p", WORK], "", [])
     @failed = 0
@@ -182,11 +185,11 @@ program() {
     (kit.shell("test -c \"$0\"", [PORT], "") == 0) { plugged = yes }
     (plugged == yes) {
         kit.line(zone, "шаг 1: плата на {PORT} — проверяю на железе")
-        failed = board(zone)
+        failed = esp32_check_tool.board(zone)
     }
     (plugged == no) {
         kit.line(zone, "шаг 1: платы нет — сверяю кодировщик с GNU as Espressif")
-        failed = encoder(zone)
+        failed = esp32_check_tool.encoder(zone)
     }
     kit.line(zone, "шаг 3: сверка закончена, расходится {failed}")
     (failed > 0) {

@@ -8,6 +8,7 @@
 --
 -- program(mode) — mode "--check" или ""
 -- Внутри: setting(name, fallback), firmware() -> путь OVMF.fd, check(machine)
+-- UefiRun — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
 
 use io
 use core.str
@@ -19,54 +20,56 @@ BINARY = ".cache/build/workbench/uefi-run"
 NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
 CLEAN = ["LD_LIBRARY_PATH="]
 LIMIT = "60"
-
-skill setting(name, fallback) {
-    @setting_2s = process.environment()
-    drum (setting_2s) {
-        @setting_2 = group.get(setting_2s, beat)
-        (str.starts_with(setting_2, "{name}=") == yes) {
-            @value = str.slice(setting_2, str.bytes(name) + 1, str.bytes(setting_2))
-            (str.bytes(value) > 0) {
-                out value
+UefiRun = Box {
+    skill setting(name, fallback) {
+        @setting_2s = process.environment()
+        drum (setting_2s) {
+            @setting_2 = group.get(setting_2s, beat)
+            (str.starts_with(setting_2, "{name}=") == yes) {
+                @value = str.slice(setting_2, str.bytes(name) + 1, str.bytes(setting_2))
+                (str.bytes(value) > 0) {
+                    out value
+                }
             }
         }
+        out fallback
     }
-    out fallback
-}
 
-skill firmware() {
-    @built = process.capture(group.concat(NIX, ["build", "--no-link", "--print-out-paths", "nixpkgs#OVMF.fd"]), "", [])
-    @lines = group.without(str.lines(built.output), "")
-    (group.count(lines) == 0) {
-        out error.NoFirmware
-    }
-    @path = group.get(lines, group.count(lines) - 1)
-    out "{path}/FV/OVMF.fd"
-}
-
-skill check(machine) {
-    @command = group.concat(["sh", "-c", "exec timeout \"$0\" \"$@\" 2>&1", LIMIT], group.concat(machine, ["-nographic", "-no-reboot"]))
-    @qemu = process.talk(command, "", CLEAN)
-    @seen = no
-    always {
-        @line = qemu.next() rescue |err| { leave }
-        (str.contains(line, "Press any key.") == yes) { qemu.send("k") }
-        (str.contains(line, "Pressed: k. Bye!") == yes) {
-            seen = yes
-            leave
+    skill firmware() {
+        @built = process.capture(group.concat(NIX, ["build", "--no-link", "--print-out-paths", "nixpkgs#OVMF.fd"]), "", [])
+        @lines = group.without(str.lines(built.output), "")
+        (group.count(lines) == 0) {
+            out error.NoFirmware
         }
+        @path = group.get(lines, group.count(lines) - 1)
+        out "{path}/FV/OVMF.fd"
     }
-    @s = qemu.stream
-    process.run(["kill", "{s.pid}"], "", [])
-    qemu.code()
-    (seen == no) {
-        io.show("uefi: образ не дошёл до «Pressed: k. Bye!» в QEMU+OVMF")
-        out error.UefiFailed
+
+    skill check(machine) {
+        @command = group.concat(["sh", "-c", "exec timeout \"$0\" \"$@\" 2>&1", LIMIT], group.concat(machine, ["-nographic", "-no-reboot"]))
+        @qemu = process.talk(command, "", CLEAN)
+        @seen = no
+        always {
+            @line = qemu.next() rescue |err| { leave }
+            (str.contains(line, "Press any key.") == yes) { qemu.send("k") }
+            (str.contains(line, "Pressed: k. Bye!") == yes) {
+                seen = yes
+                leave
+            }
+        }
+        @s = qemu.stream
+        process.run(["kill", "{s.pid}"], "", [])
+        qemu.code()
+        (seen == no) {
+            io.show("uefi: образ не дошёл до «Pressed: k. Bye!» в QEMU+OVMF")
+            out error.UefiFailed
+        }
+        out io.show("uefi: образ грузится прошивкой, пишет на экран и читает клавишу")
     }
-    out io.show("uefi: образ грузится прошивкой, пишет на экран и читает клавишу")
 }
 
 program(mode) {
+    @uefi_run_tool = UefiRun {}
     @qemu = process.locate("qemu-system-x86_64") rescue |err| { "" }
     (str.bytes(qemu) == 0) {
         @again = process.run(group.concat(NIX, ["develop", "--command", BINARY, mode]), "", CLEAN)
@@ -75,16 +78,16 @@ program(mode) {
         }
         out error.UefiFailed
     }
-    @image = str.concat(setting("SALTIC_UEFI_DIR", WORK), "/image")
+    @image = str.concat(uefi_run_tool.setting("SALTIC_UEFI_DIR", WORK), "/image")
     @bootable = process.run(["test", "-f", "{image}/EFI/BOOT/BOOTX64.EFI"], "", [])
     ((bootable == 0) == no) {
         io.show("uefi: сначала собери образ (workbench/uefi/build.saltic)")
         out error.NoImage
     }
-    @bios = firmware()
+    @bios = uefi_run_tool.firmware()
     @machine = ["qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-bios", bios, "-drive", "format=raw,file=fat:rw:{image}", "-net", "none"]
     (mode == "--check") {
-        out check(machine)
+        out uefi_run_tool.check(machine)
     }
     process.run(machine, "", CLEAN)
     out none

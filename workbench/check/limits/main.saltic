@@ -19,6 +19,7 @@
 --     mute — файлов с немотой; замер и сверка — limits/canon
 -- program() — проверить все файлы, напечатать нарушения и итог
 -- Внутри: check(tally, known, rows, bare, path); silent(tally, path) — поиск немоты
+-- Limits — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
 
 use io
 use io.file
@@ -40,58 +41,60 @@ Tally = Box {
 
 MUTE = str.concat("/dev/", "null")
 SCRIPTS = ["justfile", "*.sh", ".github/workflows/*.yml"]
-
-skill silent(tally, path) {
-    @lines = group.without(str.lines(file.read(path)), "")
-    @found = no
-    drum (lines) {
-        (str.contains(group.get(lines, beat), MUTE) == yes) {
-            @number = beat + 1
-            io.show("немота: {path}:{number} — вывод в никуда; пиши в журнал или на экран")
-            found = yes
+Limits = Box {
+    skill silent(tally, path) {
+        @lines = group.without(str.lines(file.read(path)), "")
+        @found = no
+        drum (lines) {
+            (str.contains(group.get(lines, beat), MUTE) == yes) {
+                @number = beat + 1
+                io.show("немота: {path}:{number} — вывод в никуда; пиши в журнал или на экран")
+                found = yes
+            }
         }
+        (found == yes) { tally.mute = tally.mute + 1 }
+        out none
     }
-    (found == yes) { tally.mute = tally.mute + 1 }
-    out none
-}
 
-skill check(tally, known, rows, bare, path) {
-    tally.checked = tally.checked + 1
-    @text = file.read(path)
-    @flats = [rows.verdict(path, text), bare.verdict(path, text)]
-    drum (flats) {
-        @flat = group.get(flats, beat)
-        (str.starts_with(flat, "новое") == yes) {
-            io.show("лимиты канона: {path} — {flat}")
+    skill check(tally, known, rows, bare, path) {
+        tally.checked = tally.checked + 1
+        @text = file.read(path)
+        @flats = [rows.verdict(path, text), bare.verdict(path, text)]
+        drum (flats) {
+            @flat = group.get(flats, beat)
+            (str.starts_with(flat, "новое") == yes) {
+                io.show("лимиты канона: {path} — {flat}")
+                tally.new = tally.new + 1
+            }
+            (str.starts_with(flat, "выросло") == yes) {
+                io.show("лимиты канона: {path} — {flat}")
+                tally.grown = tally.grown + 1
+            }
+        }
+        @note = canon.header_note(text)
+        (str.bytes(note) > 0) {
+            io.show("лимиты канона: {path} — {note}, предупреждение")
+            tally.long = tally.long + 1
+        }
+        @said = canon.verdict(path, text, known)
+        (str.starts_with(said, "новое") == yes) {
+            io.show("лимиты канона: {path} — {said}")
             tally.new = tally.new + 1
+            out none
         }
-        (str.starts_with(flat, "выросло") == yes) {
-            io.show("лимиты канона: {path} — {flat}")
+        (str.starts_with(said, "выросло") == yes) {
+            io.show("лимиты канона: {path} — {said}")
             tally.grown = tally.grown + 1
+            out none
         }
-    }
-    @note = canon.header_note(text)
-    (str.bytes(note) > 0) {
-        io.show("лимиты канона: {path} — {note}, предупреждение")
-        tally.long = tally.long + 1
-    }
-    @said = canon.verdict(path, text, known)
-    (str.starts_with(said, "новое") == yes) {
-        io.show("лимиты канона: {path} — {said}")
-        tally.new = tally.new + 1
+        @size = canon.measure(text)
+        (size.code > canon.LIMIT_CODE) { tally.old = tally.old + 1 }
         out none
     }
-    (str.starts_with(said, "выросло") == yes) {
-        io.show("лимиты канона: {path} — {said}")
-        tally.grown = tally.grown + 1
-        out none
-    }
-    @size = canon.measure(text)
-    (size.code > canon.LIMIT_CODE) { tally.old = tally.old + 1 }
-    out none
 }
 
 program() {
+    @limits_tool = Limits {}
     io.show("лимиты канона: код до {canon.LIMIT_CODE} строк, шапка до {canon.LIMIT_HEADER} строк (мягко)")
     @known = canon.known()
     @rows = Columns {}
@@ -105,15 +108,15 @@ program() {
         @skip = str.starts_with(path, ".archive/")
         (str.contains(path, "/generated/") == yes) { skip = yes }
         (skip == no) {
-            check(tally, known, rows, bare, path)
-            silent(tally, path)
+            limits_tool.check(tally, known, rows, bare, path)
+            limits_tool.silent(tally, path)
         }
     }
     @scripts = process.capture(group.concat(["git", "ls-files"], SCRIPTS), "", [])
     @line_2s = group.without(str.lines(scripts.output), "")
     drum (line_2s) {
         @line_2 = group.get(line_2s, beat)
-        (str.starts_with(line_2, ".archive/") == no) { silent(tally, line_2) }
+        (str.starts_with(line_2, ".archive/") == no) { limits_tool.silent(tally, line_2) }
     }
     io.show("лимиты канона: файлов {tally.checked}, известных нарушений {tally.old}, новых {tally.new}, выросших {tally.grown}, длинных шапок {tally.long}, с немотой {tally.mute}")
     (tally.new > 0) {
