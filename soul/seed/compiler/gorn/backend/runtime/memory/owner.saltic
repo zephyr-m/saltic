@@ -9,20 +9,21 @@
 -- Поэтому при отпускании метка детей опускается до метки родителя (rt_floor на
 -- время обхода — она), а метку отпущенного опускает emit_lift — и вглубь
 -- (rt_lift_deep; стек кончается — вглубь не идёт).
--- Отпущенному, которого взяли снова, дети возвращаются (rt_store_take), как и
--- тому, в чьё поле пишут (rt_store_unrelease).
+-- Отпущенному, которого снова записали в поле (rt_store_take, rt_store_unrelease),
+-- дети возвращаются все (удержание на время разбора — выборочно, memory/hold);
+-- Box, у которого так стало два ребра, — в подозреваемые (rt_store_visit_take):
+-- OwnerTaken падает на той же записи, поле откатывается.
 -- Закон: у Box одно ребро. Перенос (rt_store_move) складывает Box, получившие
 -- второе ребро, в список подозреваемых [rt_suspect_base, rt_suspect_end) над
 -- очередью; после снятия ребра со старого значения rt_owner_verify смотрит, у
--- кого их всё ещё два, — ERROR_OWNER_TAKEN. Строка и группа во втором месте
--- пока делятся под счётчиком: значение неизменяемо, для программы это копия.
+-- кого их всё ещё два, — ERROR_OWNER_TAKEN. Строка и группа делятся под счётчиком.
 -- Команды — методами billet.executor (договор backend).
 --
 -- emit_owner(billet) — rt_store_take / rt_store_drop / rt_store_abandon /
 --     rt_store_unrelease(VALUE объект) — берегут ARG2…ARG7, портят ERROR;
 --     rt_owner_verify -> ERROR; посетители rt_store_visit_take / _release / _lift;
 --     rt_lift_deep(VALUE отпущенный) — метки детей до rt_floor, вглубь по отпущенным
--- visitor(billet, name, target, lift) — посетитель: target на объект хранилища
+-- visitor(billet, name, target) — метка ребёнка вниз, target на него; emit_visit_take
 -- emit_beat_lift(billet) — rt_beat_lift(VALUE слово) / rt_beat_root (то же, но
 --     сам указатель хранилища не трогает — корень держит его ребром): метки,
 --     достижимых через объекты региона [REGION_MARK, HEAP_TOP), до rt_floor;
@@ -76,13 +77,11 @@ Owner = Box {
         out executor.ret(billet)
     }
 
-    skill visitor(billet, name, target, lift) {
+    skill visitor(billet, name, target) {
         @executor = billet.executor
         @w = billet.words.bytes
         billet = executor.label(billet, name)
-        (lift == yes) {
-            billet = walks.emit_lift(billet, backend.ARG7, name)
-        }
+        billet = walks.emit_lift(billet, backend.ARG7, name)
         billet = walks.emit_store_pointer(billet, "{name}_done")
         billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 2)
         billet = executor.store(billet, backend.RETURN, backend.STACK, w)
@@ -137,6 +136,41 @@ Owner = Box {
         billet = executor.call(billet, "rt_beat_lift")
         billet = executor.load(billet, backend.RETURN, backend.STACK, w)
         billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 2)
+        out executor.ret(billet)
+    }
+
+    skill emit_visit_take(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        billet = executor.label(billet, "rt_store_visit_take")
+        billet = walks.emit_store_pointer(billet, ".L_visit_take_done")
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, -w * 2)
+        billet = executor.store(billet, backend.RETURN, backend.STACK, w)
+        billet = executor.store(billet, backend.SCRATCH2, backend.STACK, 0)
+        billet = executor.move(billet, backend.VALUE, backend.SCRATCH2)
+        billet = executor.call(billet, "rt_store_take")
+        billet = executor.load(billet, backend.SCRATCH2, backend.STACK, 0)
+        billet = executor.load(billet, backend.RETURN, backend.STACK, w)
+        billet = executor.add_immediate(billet, backend.STACK, backend.STACK, w * 2)
+        billet = executor.load32(billet, backend.SCRATCH1, backend.SCRATCH2, abi.OBJECT_HEADER_KIND_OFFSET)
+        billet = executor.load_immediate(billet, backend.SCRATCH3, abi.OBJECT_KIND_BOX)
+        billet = executor.branch_not_equal(billet, backend.SCRATCH1, backend.SCRATCH3, ".L_visit_take_done")
+        billet = executor.load(billet, backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        billet = walks.emit_count(billet, backend.SCRATCH3, backend.SCRATCH3)
+        billet = executor.set_less_unsigned_immediate(billet, backend.SCRATCH3, backend.SCRATCH3, 2)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH3, ".L_visit_take_done")
+        billet = executor.load_address(billet, backend.SCRATCH1, walk.SUSPECT_END_LABEL, 0)
+        billet = executor.load(billet, backend.SCRATCH0, backend.SCRATCH1, 0)
+        billet = executor.branch_nonzero(billet, backend.SCRATCH0, ".L_visit_take_listed")
+        billet = executor.move(billet, backend.SCRATCH0, backend.HEAP_TOP)
+        billet = executor.load_address(billet, backend.SCRATCH4, walk.SUSPECT_BASE_LABEL, 0)
+        billet = executor.store(billet, backend.SCRATCH0, backend.SCRATCH4, 0)
+        billet = executor.label(billet, ".L_visit_take_listed")
+        billet = executor.add_immediate(billet, backend.SCRATCH4, backend.SCRATCH0, w)
+        billet = executor.branch_less_unsigned(billet, backend.STORE_BOTTOM, backend.SCRATCH4, ".L_visit_take_done")
+        billet = executor.store(billet, backend.SCRATCH2, backend.SCRATCH0, 0)
+        billet = executor.store(billet, backend.SCRATCH4, backend.SCRATCH1, 0)
+        billet = executor.label(billet, ".L_visit_take_done")
         out executor.ret(billet)
     }
 
@@ -214,8 +248,8 @@ Owner = Box {
         billet = executor.ret(billet)
 
         billet = emit_beat_lift(billet)
-        billet = visitor(billet, "rt_store_visit_take", "rt_store_take", no)
-        billet = visitor(billet, "rt_store_visit_release", "rt_store_drop", yes)
+        billet = emit_visit_take(billet)
+        billet = visitor(billet, "rt_store_visit_release", "rt_store_drop")
 
         billet = executor.label(billet, "rt_owner_verify")
         billet = executor.load_address(billet, backend.SCRATCH0, walk.SUSPECT_BASE_LABEL, 0)
