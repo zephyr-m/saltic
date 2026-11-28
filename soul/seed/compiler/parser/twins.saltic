@@ -1,0 +1,163 @@
+-- twins — одно имя в комнатах разных состояний (28.11.2026): вход или вещь, имя
+-- которых есть в двух состояниях машины, внутри хозяина зовутся «имя@СОСТОЯНИЕ»,
+-- и тела событий этого состояния видят их под этим именем. Снаружи имя то же:
+-- по смыслу вещи лежат в разных комнатах. Имена без повторов не трогаются.
+-- Зовёт nest до разворота машины.
+--
+-- Twins — без полей:
+--     renamed(machine) -> узел machine, где повторные имена комнат — «имя@СОСТОЯНИЕ»
+--     names_of(state) -> имена входа и вещей состояния; repeated(plain) -> имена,
+--         что есть в двух и больше состояниях
+--     state_renamed(state, repeated) -> состояние с новыми именами и телами событий
+--     node_renamed(node, pairs) -> узел, где путь и присваивание по старому имени —
+--         по новому; pairs — [[старое, новое]…]; twin_of(pairs, name) -> новое или то же
+--     parts_renamed(node, from, pairs) / every_part(node, from, step, pairs) — части узла
+
+use core.str
+use core.group
+use compiler.nodes
+
+Twins = Box {
+    node_ops = nodes.Nodes {}
+
+    skill names_of(state) {
+        @plain = node_ops.plain(state)
+        @names = []
+        (str.bytes(group.get(plain, 2)) > 0) {
+            names = group.add(names, group.get(plain, 2))
+        }
+        drum (group.count(plain) - 3) {
+            @item = group.get(plain, beat + 3)
+            (node_ops.tag(item) == "field") {
+                names = group.add(names, node_ops.part(item, 1))
+            }
+        }
+        out names
+    }
+
+    skill repeated(plain) {
+        @seen = []
+        @twice = []
+        drum (group.count(plain) - 2) {
+            @names = names_of(group.get(plain, beat + 2))
+            drum (names) {
+                @name = group.get(names, beat)
+                (group.contains(seen, name) == yes) {
+                    (group.contains(twice, name) == no) {
+                        twice = group.add(twice, name)
+                    }
+                }
+                seen = group.add(seen, name)
+            }
+        }
+        out twice
+    }
+
+    skill twin_of(pairs, name) {
+        drum (pairs) {
+            @pair = group.get(pairs, beat)
+            (group.get(pair, 0) == name) {
+                out group.get(pair, 1)
+            }
+        }
+        out name
+    }
+
+    skill parts_renamed(node, from, pairs) {
+        out every_part(node, from, 1, pairs)
+    }
+
+    skill every_part(node, from, step, pairs) {
+        @result = node
+        @count = group.count(node_ops.plain(node))
+        drum ((count - from + step - 1) / step) {
+            @at = from + beat * step
+            result = node_ops.with_part(result, at, node_renamed(node_ops.part(node, at), pairs))
+        }
+        out result
+    }
+
+    skill node_renamed(node, pairs) {
+        @kind = node_ops.tag(node)
+        (kind == "path") {
+            out node_ops.with_part(node, 1, twin_of(pairs, node_ops.part(node, 1)))
+        }
+        (kind == "assign") {
+            @named = node_ops.with_part(node, 1, twin_of(pairs, node_ops.part(node, 1)))
+            out node_ops.with_part(named, 2, node_renamed(node_ops.part(node, 2), pairs))
+        }
+        (kind == "negate") {
+            out parts_renamed(node, 1, pairs)
+        }
+        (kind == "template") {
+            out every_part(node, 2, 2, pairs)
+        }
+        (kind == "var") {
+            out node_ops.with_part(node, 2, node_renamed(node_ops.part(node, 2), pairs))
+        }
+        (kind == "box-new") {
+            @result = node
+            drum (group.count(node_ops.plain(node)) - 2) {
+                @field = node_ops.part(node, beat + 2)
+                result = node_ops.with_part(result, beat + 2, node_ops.with_part(field, 2, node_renamed(node_ops.part(field, 2), pairs)))
+            }
+            out result
+        }
+        (group.contains(["binary", "logic"], kind) == yes) {
+            out parts_renamed(node, 2, pairs)
+        }
+        (group.contains(["rescue", "present"], kind) == yes) {
+            @first = node_ops.with_part(node, 1, node_renamed(node_ops.part(node, 1), pairs))
+            out node_ops.with_part(first, 3, node_renamed(node_ops.part(node, 3), pairs))
+        }
+        (kind == "case") {
+            out node_ops.with_part(node, 2, node_renamed(node_ops.part(node, 2), pairs))
+        }
+        (group.contains(["call", "group", "block", "pick", "field-assign", "out", "expr", "if", "otherwise", "always", "drum", "switch"], kind) == yes) {
+            out parts_renamed(node, 1, pairs)
+        }
+        out node
+    }
+
+    skill state_renamed(state, twice) {
+        @plain = node_ops.plain(state)
+        @state_name = group.get(plain, 1)
+        @pairs = []
+        @names = names_of(state)
+        drum (names) {
+            @name = group.get(names, beat)
+            (group.contains(twice, name) == yes) {
+                pairs = group.add(pairs, [name, "{name}@{state_name}"])
+            }
+        }
+        (group.count(pairs) == 0) {
+            out state
+        }
+        @result = node_ops.with_part(state, 2, twin_of(pairs, group.get(plain, 2)))
+        drum (group.count(plain) - 3) {
+            @item = group.get(plain, beat + 3)
+            pick {
+                (node_ops.tag(item) == "field") {
+                    result = node_ops.with_part(result, beat + 3, node_ops.with_part(item, 1, twin_of(pairs, node_ops.part(item, 1))))
+                }
+                {
+                    result = node_ops.with_part(result, beat + 3, node_ops.with_part(item, 4, node_renamed(node_ops.part(item, 4), pairs)))
+                }
+            }
+        }
+        out result
+    }
+
+    skill renamed(machine) {
+        @plain = node_ops.plain(machine)
+        @twice = repeated(plain)
+        (group.count(twice) == 0) {
+            out machine
+        }
+        @result = machine
+        drum (group.count(plain) - 2) {
+            result = node_ops.with_part(result, beat + 2, state_renamed(group.get(plain, beat + 2), twice))
+        }
+        out result
+    }
+}
