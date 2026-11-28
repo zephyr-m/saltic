@@ -1,7 +1,7 @@
 -- loops — цикл drum: счётчик, источник (число или группа), beat и регион цикла.
--- Источник в VALUE перед head: число → beat = номер; отрицательное — ERROR_NEGATIVE_COUNT.
--- Группа при beat в теле — ловушка TypeMismatch с местом (28.11.2026, переход к «beat — номер»:
--- пиши drum (group.count(items)) и group.get(items, beat)); light_* — без beat, группа — число шагов.
+-- Источник в VALUE: число — столько шагов, группа — столько, сколько элементов;
+-- отрицательное — ERROR_NEGATIVE_COUNT. beat — всегда номер шага (решение автора 03.11.2026,
+-- сделано 28.11.2026); элемент — group.get(items, beat). light_* — без beat.
 -- Регион: весь drum — один регион (REGION_MARK = HEAP_TOP на входе, метка навыка в
 -- слоте $drum_mark:N). Мусор оборотов не копится до выхода из навыка: в конце
 -- оборота, когда занято больше, чем живое плюс model.DRUM_SLACK_BYTES (через
@@ -15,15 +15,15 @@
 -- rt_turn_end; любой выход — rt_turn_close.
 -- Команды — методами billet.executor (договор backend).
 --
--- Frame { number, counter, source, position, saved, beat_slot, start, end, numeric,
---     counted, beat_number, beat_ready, count_ok } — слоты и метки цикла
+-- Frame { number, counter, position, saved, beat_slot, start, end, numeric, counted,
+--     count_ok } — слоты и метки цикла
 -- Region { mark, limit, list, returning, failing, outer_end, outer_failure, roots }
 --     — регион drum
 -- frame(billet) -> Frame с новыми слотами и метками
 -- region_open(billet, frame, body) -> Region; регион открыт, выходы тела подменены
 --     (VALUE — источник — цел); зовётся до head
--- head(billet, frame) / tail(billet, frame) — начало цикла (метка start) и конец
---     (метка end, возврат beat); light_head / light_tail(billet, frame) — без beat
+-- head / tail(billet, frame) — начало (метка start) и конец (метка end, возврат beat);
+--     light_head / light_tail — без beat; внутри: counted — шаги в счётчик, turn — шаг
 -- region_close(billet, frame, region) — конец удара: сжатие, переход, трамплины
 -- region_restore(billet, region) — выход этажа, метки достижимого из корней до
 --     этажа навыка (rt_beat_lift), REGION_MARK из слота; после tail;
@@ -44,12 +44,10 @@ use compiler.gorn.state.locals
 use compiler.gorn.codegen.endless
 use compiler.gorn.backend.runtime.memory.walk
 use compiler.gorn.backend.cell
-use compiler.gorn.codegen.emitters
 
 Frame = Box {
     number = "",
     counter = 0,
-    source = 0,
     position = 0,
     saved = 0,
     beat_slot = 0,
@@ -57,8 +55,6 @@ Frame = Box {
     end = "",
     numeric = "",
     counted = "",
-    beat_number = "",
-    beat_ready = "",
     count_ok = ""
 }
 
@@ -77,14 +73,12 @@ Loops = Box {
     local_ops = locals.Locals {},
     contract_ops = contract.Contract {},
     endless_ops = endless.Endless {},
-    constant_ops = constants.Constants {},
-    emission = emitters.Emitters {}
+    constant_ops = constants.Constants {}
 
     skill frame(billet) {
         @drum_number = num.text(billet.current_function.next_drum)
         billet.current_function.next_drum = billet.current_function.next_drum + 1
         @counter = billet.slot_of("$drum:{drum_number}")
-        @source = billet.slot_of("$drum_source:{drum_number}")
         @position = billet.slot_of("$drum_index:{drum_number}")
         @saved = billet.slot_of("$drum_saved:{drum_number}")
         @beat_slot = billet.slot_of(nodes.DRUM_BEAT)
@@ -92,18 +86,15 @@ Loops = Box {
         @end = billet.fresh_label("drum_end")
         @numeric = billet.fresh_label("drum_numeric")
         @counted = billet.fresh_label("drum_counted")
-        @beat_number = billet.fresh_label("drum_beat_number")
-        @beat_ready = billet.fresh_label("drum_beat_ready")
         @count_ok = billet.fresh_label("drum_count_ok")
         out Frame {
             number = drum_number,
-            counter = counter, source = source, position = position, saved = saved, beat_slot = beat_slot,
-            start = start, end = end, numeric = numeric, counted = counted,
-            beat_number = beat_number, beat_ready = beat_ready, count_ok = count_ok
+            counter = counter, position = position, saved = saved, beat_slot = beat_slot,
+            start = start, end = end, numeric = numeric, counted = counted, count_ok = count_ok
         }
     }
 
-    skill light_head(billet, frame) {
+    skill counted(billet, frame) {
         @executor = billet.executor
         @words = billet.words
         executor.and_immediate(backend.SCRATCH1, backend.VALUE, abi.TAG_MASK)
@@ -117,6 +108,11 @@ Loops = Box {
         raise_if_negative(billet, frame)
         executor.label(frame.counted)
         executor.store(backend.VALUE, backend.FRAME, frame.counter)
+        out none
+    }
+
+    skill turn(billet, frame) {
+        @executor = billet.executor
         executor.label(frame.start)
         executor.load(backend.SCRATCH0, backend.FRAME, frame.counter)
         executor.jump_if_zero(backend.SCRATCH0, frame.end)
@@ -125,58 +121,25 @@ Loops = Box {
         out none
     }
 
+    skill light_head(billet, frame) {
+        counted(billet, frame)
+        turn(billet, frame)
+        out none
+    }
+
     skill head(billet, frame) {
         @executor = billet.executor
-        @words = billet.words
-        executor.store(backend.VALUE, backend.FRAME, frame.source)
-        executor.and_immediate(backend.SCRATCH1, backend.VALUE, abi.TAG_MASK)
-        executor.load_immediate(backend.SCRATCH2, abi.TAG_GROUP)
-        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, frame.numeric)
-        executor.load_immediate(backend.ERROR, abi.ERROR_TYPE_MISMATCH)
-        emission.fail_jump(billet)
-        executor.and_immediate(backend.SCRATCH1, backend.VALUE, abi.PAYLOAD_MASK)
-        executor.load(backend.VALUE, backend.SCRATCH1, words.payload)
-        executor.jump(frame.counted)
-        executor.label(frame.numeric)
-        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
-        raise_if_negative(billet, frame)
-        executor.store_zero(backend.FRAME, frame.source)
-        executor.label(frame.counted)
-        executor.store(backend.VALUE, backend.FRAME, frame.counter)
+        counted(billet, frame)
         executor.store_zero(backend.FRAME, frame.position)
         executor.load(backend.SCRATCH0, backend.FRAME, frame.beat_slot)
         executor.store(backend.SCRATCH0, backend.FRAME, frame.saved)
-        executor.label(frame.start)
-        executor.load(backend.SCRATCH0, backend.FRAME, frame.counter)
-        executor.jump_if_zero(backend.SCRATCH0, frame.end)
-        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, -1)
-        executor.store(backend.SCRATCH0, backend.FRAME, frame.counter)
+        turn(billet, frame)
         executor.load(backend.SCRATCH1, backend.FRAME, frame.position)
-        executor.load(backend.SCRATCH2, backend.FRAME, frame.source)
-        executor.branch_zero(backend.SCRATCH2, frame.beat_number)
-        executor.and_immediate(backend.SCRATCH2, backend.SCRATCH2, abi.PAYLOAD_MASK)
-        @flat = billet.fresh_label("drum_flat")
-        executor.load32(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_KIND_OFFSET)
-        executor.load_immediate(backend.SCRATCH4, abi.OBJECT_KIND_TREE)
-        executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH4, flat)
-        executor.move(backend.VALUE, backend.SCRATCH2)
-        executor.shift_left(backend.ERROR, backend.SCRATCH1, abi.TAG_SHIFT)
-        executor.call("rt_group_at")
-        executor.move(backend.SCRATCH2, backend.VALUE)
-        executor.load(backend.SCRATCH1, backend.FRAME, frame.position)
-        executor.jump(frame.beat_ready)
-        executor.label(flat)
-        executor.shift_left(backend.SCRATCH3, backend.SCRATCH1, words.shift)
-        executor.add(backend.SCRATCH2, backend.SCRATCH2, backend.SCRATCH3)
-        executor.load(backend.SCRATCH2, backend.SCRATCH2, words.payload + words.group_items)
-        executor.jump(frame.beat_ready)
-        executor.label(frame.beat_number)
         executor.shift_left(backend.SCRATCH2, backend.SCRATCH1, abi.TAG_SHIFT)
-        executor.label(frame.beat_ready)
         executor.store(backend.SCRATCH2, backend.FRAME, frame.beat_slot)
         executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
         executor.store(backend.SCRATCH1, backend.FRAME, frame.position)
-        out billet
+        out none
     }
 
     skill tail(billet, frame) {
