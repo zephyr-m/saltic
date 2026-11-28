@@ -62,13 +62,14 @@ limits: _dirs
 
 # Быстрая проверка на родном x86-64 (global-check — редко): лимиты канона, случаи
 # языка без машинных эталонов и чужих процессоров (links, rva23, rv64, arm64,
-# machine — в just global-check) и весь набор ОС. Тестовые программы — x86-64 на этом ноутбуке,
+# machine — в just global-check), весь набор ОС и лёгкие пытки памяти (forever, rooms,
+# fragment — только в global-check, ~17 с). Тестовые программы — x86-64 на этом ноутбуке,
 # без Nix shell: qemu и riscv-утилиты нужны только чужим хостам.
 quick: _dirs (tarantul "get")
     bootstrap/saltic workbench/check/limits/main.saltic .cache/build/workbench/limits 536870912 x86_64
     .cache/build/workbench/limits
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
-    SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process native jtml ttf events mrpc"
+    SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process native jtml ttf events mrpc memory-depth memory-width memory-tangle memory-breaks memory-quota memory-impostor memory-cycles memory-floors memory-owner memory-edges memory-stack"
 
 rv64: _dirs
     bootstrap/saltic bootstrap/refresh-qemu.saltic .cache/build/workbench/refresh-qemu 536870912 x86_64
