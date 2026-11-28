@@ -1,7 +1,7 @@
 # QEMU virt platform
 
 Сборщик голого ELF для RV32I на машине `qemu-virt`: `main.saltic`, дымовая
-проверка — `checks/smoke`. Платформа — `compiler.gorn.platform.qemu_virt`,
+проверка — `checks/smoke`. Платформа — `platforms.qemu_virt`,
 драйверы платы — пакет реестра `qemu_virt`, стол с программами —
 saltic-soft `soft/system/qemu_desk` (`just qemu-graphics` там).
 

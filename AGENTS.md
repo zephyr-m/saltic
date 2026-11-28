@@ -27,7 +27,12 @@ Saltic делается одним автором для себя и своих 
 
 - `soul/seed/` — семя: `core`, `io`, `proof` (проверки ядра) и `compiler`
   (architect, parser, checker, nodes, report, contract, gorn) — библиотека без
-  своего входа; `soul/toolchains/<цель>/` — сборщики целей (`saltic` — полка);
+  своего входа; знает только договоры машины и платформы, не железо;
+  `soul/machines/` — процессоры (riscv, x86, arm, xtensa, wasm; их проверки —
+  `proof`), `soul/platforms/` — где живёт программа (linux, uefi, android,
+  esp32, qemu_virt, wasm), `soul/formats/` — файлы на выходе (ELF и `.so`,
+  PE, APK, образ ESP…); `soul/toolchains/<цель>/` — сборщики целей: машина +
+  платформа + формат → горну (`saltic` — полка);
   `soul/canonical/` — эталон языка; `soul/craft/` — инструменты языка (testing,
   protocols, text).
 - Программы — в репозитории `saltic-soft` (`soft/<категория>/<программа>/`);
@@ -38,8 +43,8 @@ Saltic делается одним автором для себя и своих 
   tarantul (`use tarantul.<пакет>.…`), привезённое — в `tarantul/` (не в git).
   Реестр в репозиторий Saltic не смотрит.
 - `workbench/` — инструменты разработки (проверки, lens, Acer, tarantul),
-  `tests/` — проверки, `bootstrap/` — полка компиляторов, `formats/` —
-  форматы образов, `docs/` — законы, язык, планы.
+  `tests/` — проверки, `bootstrap/` — полка компиляторов, `docs/` — законы,
+  язык, планы.
 - Все входы проекта проверяет `just entries` (lens без сборки).
 
 РАЗДЕЛЕНИЕ ОТВЕТСТВЕННОСТИ

@@ -32,7 +32,6 @@ files=(
     workbench/vscode
     workbench/tarantul
     tarantul.json
-    formats
     soul
     tests
 )

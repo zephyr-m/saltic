@@ -1,10 +1,10 @@
 # ESP32
 
-Платформа — `compiler.gorn.platform.esp32`, сборщик — `main.saltic`, дымовые проверки — `checks/` (`smoke`, `probe`).
+Платформа — `platforms.esp32`, сборщик — `main.saltic`, дымовые проверки — `checks/` (`smoke`, `probe`).
 Сборка: `toolchain <исходник> <образ.bin> <куча байт>` — куча не больше 64 КБ.
 Прошивка: `esptool --chip esp32 --port /dev/ttyUSB0 --no-stub write-flash 0x1000 образ.bin`.
 Память тела: свободной DRAM около 180 КБ; арена 16 КБ и куча 64 КБ по
-умолчанию — в платформе (`compiler.gorn.platform.esp32`).
+умолчанию — в платформе (`platforms.esp32`).
 Ядро: платформа переводит его с кварца 40 МГц на PLL 160 МГц, шина APB —
 80 МГц; `time.now` — такты ядра.
 Экран SSD1306 128×64 (13.11.2026): пакеты реестра `i2c_esp32` — железный I2C0 на 800 кГц,

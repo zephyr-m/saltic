@@ -1,0 +1,152 @@
+-- fixer — правки семьи RISC-V: переходы и адреса riscv.emit пишет заглушками,
+-- запоминает правкой (Fix) в Fixer программы (Program.fixer), а layout.resolve
+-- зовёт fixed, и Fixer доводит их по раскладке. Общие правки (ADDRESS_WORD,
+-- REL32, ABS32) — у layout, свои — здесь: общее не знает семью.
+-- Половинки адреса для lui/addi и auipc — здесь же.
+--
+-- Fix { kind, instruction_kind, offset, base, label, addend, rd, rs1, rs2 }
+-- Fixer { fixes, count, coder } — правки одной программы по порядку; Kind =
+--     enum { BRANCH, JUMP, RELATIVE_HIGH, RELATIVE_LOW, ABSOLUTE_HIGH, ABSOLUTE_LOW }:
+--     noted(fix) — в конец списка; fixed(program, layout) -> program;
+--     mended(program, layout, fix) -> program; UnknownLabel, PatchOutsideRange
+-- address_upper / address_low(word) -> части для lui/addi; relative_high /
+--     relative_low(n) -> части для auipc; floor_div(value, divisor) -> число
+
+use core.group
+use core.str
+use io
+use compiler.report.building
+use compiler.gorn.backend.layout
+use machines.riscv.codec
+use machines.riscv.instruction
+use machines.riscv.registers
+
+Fix = Box {
+    kind = Fixer.Kind.BRANCH,
+    instruction_kind = Instruction.Kind.BEQ,
+    offset = 0,
+    base = 0,
+    label = "",
+    addend = 0,
+    rd = 0,
+    rs1 = 0,
+    rs2 = 0
+}
+
+Fixer = Box {
+    build_errors = building.Building {},
+    fixes = [],
+    count = 0,
+    coder = codec.Codec {}
+
+    Kind = enum {
+        BRANCH,
+        JUMP,
+        RELATIVE_HIGH,
+        RELATIVE_LOW,
+        ABSOLUTE_HIGH,
+        ABSOLUTE_LOW
+    }
+
+    skill noted(fix) {
+        fixes = group.add(fixes, fix)
+        count = count + 1
+        out none
+    }
+
+    skill mended(value, current_layout, fix) {
+        @label_base = value.label_offset(current_layout, fix.label) rescue |failure| {
+            (str.bytes(fix.label) > 0) {
+                @problem = build_errors.missing_label(fix.label)
+                io.show(problem.message)
+            }
+            out error.UnknownLabel
+        }
+        @target_offset = label_base + fix.addend
+        (fix.kind == Fixer.Kind.BRANCH) {
+            @distance = target_offset - fix.offset
+            @encoded = coder.encode_kind(fix.instruction_kind, registers.ZERO, fix.rs1, fix.rs2, distance) rescue |failure| {
+                out error.PatchOutsideRange
+            }
+            value.set_section_word(Layout.Section.CODE, fix.offset, encoded)
+            out value
+        }
+        (fix.kind == Fixer.Kind.JUMP) {
+            @distance = target_offset - fix.offset
+            @encoded = coder.encode_kind(fix.instruction_kind, fix.rd, registers.ZERO, registers.ZERO, distance) rescue |failure| {
+                out error.PatchOutsideRange
+            }
+            value.set_section_word(Layout.Section.CODE, fix.offset, encoded)
+            out value
+        }
+        (fix.kind == Fixer.Kind.RELATIVE_HIGH) {
+            @distance = target_offset - fix.base
+            @upper = coder.signed_value(relative_high(distance), codec.IMMEDIATE20_LIMIT)
+            @encoded = coder.encode_kind(fix.instruction_kind, fix.rd, registers.ZERO, registers.ZERO, upper)
+            value.set_section_word(Layout.Section.CODE, fix.offset, encoded)
+            out value
+        }
+        (fix.kind == Fixer.Kind.RELATIVE_LOW) {
+            @distance = target_offset - fix.base
+            @low = relative_low(distance)
+            @encoded = coder.encode_kind(fix.instruction_kind, fix.rd, fix.rs1, registers.ZERO, low)
+            value.set_section_word(Layout.Section.CODE, fix.offset, encoded)
+            out value
+        }
+        @target = value.label_address(current_layout, fix.label, fix.addend)
+        (fix.kind == Fixer.Kind.ABSOLUTE_HIGH) {
+            @encoded = coder.encode_kind(fix.instruction_kind, fix.rd, registers.ZERO, registers.ZERO, address_upper(target))
+            value.set_section_word(Layout.Section.CODE, fix.offset, encoded)
+            out value
+        }
+        @encoded = coder.encode_kind(fix.instruction_kind, fix.rd, fix.rs1, registers.ZERO, address_low(target))
+        value.set_section_word(Layout.Section.CODE, fix.offset, encoded)
+        out value
+    }
+
+    skill fixed(value, current_layout) {
+        drum (fixes) {
+            @item = beat
+            value = mended(value, current_layout, item) rescue |failure| {
+                io.show("fixer: правка «{item.label}» (+{item.offset}): {failure}")
+                out failure
+            }
+        }
+        out value
+    }
+}
+
+skill address_upper(value) {
+    @upper = value.b1 / 16 + value.b2 * 16 + value.b3 * 4096
+    @low = value.b0 + value.b1 % 16 * 256
+    (low > 2047) {
+        upper = (upper + 1) % 1048576
+    }
+    out upper
+}
+
+skill address_low(value) {
+    @low = value.b0 + value.b1 % 16 * 256
+    (low > 2047) {
+        low = low - 4096
+    }
+    out low
+}
+
+skill floor_div(value, divisor) {
+    @quotient = value / divisor
+    @remainder = value - quotient * divisor
+    ((value < 0) ○ ((remainder == 0) == no)) {
+        quotient = quotient - 1
+    }
+    out quotient
+}
+
+skill relative_high(value) {
+    out floor_div(value + 2048, 4096)
+}
+
+skill relative_low(value) {
+    @high = relative_high(value)
+    out value - high * 4096
+}
