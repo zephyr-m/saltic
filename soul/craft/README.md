@@ -1,13 +1,15 @@
 # Craft
 
 Инструменты разработчика, протоколы и прикладные знания, которые работают
-поверх языка. Подключаются по корню `craft`: `use craft.testing`.
+поверх языка. Подключаются по корню `craft`: `use craft.mantis`.
 
 ## Живое
 
-- `testing.saltic` — тестовый набор: `test_new`, `test_equal`, `test_yes`,
-  `test_no`, `test_finish`. На нём стоят тесты в `tests/` и
-  `soul/seed/proof/`.
+- `mantis.saltic` — богомол, экзамен программы: `@exam = mantis.Exam {}`, потом
+  `exam.equal`, `exam.confirms`, `exam.denies`, `exam.scratch`, в конце
+  `out exam.done()`. На нём стоят тесты в `tests/`, канон с проверками и
+  `soul/seed/proof/`, `soul/machines/proof/`. Прежний `testing` — в `.archive`
+  (29.11.2026).
 - `protocols/data/json` — чтение и запись JSON (`reader`, `writer`, `value`,
   `number`, `text`).
 - `protocols/data/json_rpc` — запросы, ответы и ошибки JSON-RPC поверх

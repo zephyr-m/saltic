@@ -69,7 +69,7 @@
 - `always` — регион на оборот: 200 000 оборотов с Box в куче 1 МБ, внешние
   переменные, поля Box, `out`, ошибки и вложенный `always`; под rv32i и x86_64;
 - `seed-contract` — контракт ядра (`soul/seed/proof/contract/`, вход `main.saltic`, дети-субъекты по темам);
-- `machine` — машинный слой RV32I и провал набора `craft.testing`;
+- `machine` — машинный слой RV32I и провал экзамена `craft.mantis`;
 - `abi` — теги значений, пространство ошибок, упаковка;
 - `memory` — модель памяти и `MemoryExhausted`; пытки памяти
   (`tests/memory/*`: forever, depth, width, fragment, tangle, breaks, quota,
