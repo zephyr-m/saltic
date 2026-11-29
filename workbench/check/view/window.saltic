@@ -2,6 +2,9 @@
 -- Терминал global-check при этом не меняется. x в правом верхнем углу закрывает.
 -- Номера объектов идут подряд: дырку композитор не принимает.
 -- Window — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
+-- Session.Life — жизнь окна (автомат, 29.11.2026; было пять флагов): CONNECTING —synced→
+--     OPENING —configured→ READY —appear→ SHOWN; configure повторяется (ресайз), close и
+--     fail из любого — END; over() — конец
 
 use core.str
 use core.bytes
@@ -47,19 +50,44 @@ Session = Box {
     way_seat_version = 0,
     way_pointer_x = 0,
     way_pointer_y = 0,
-    way_synced = no,
-    way_configured = no,
-    way_shown = no,
-    way_closed = no,
-    way_failed = no,
     way_serial = 0,
     way_ping = 0,
     way_pinged = no,
     way_hold = 0,
-    way_seen = ""
+    way_seen = "",
+    life = Life.CONNECTING
+
+    Life = machine {
+        CONNECTING {
+            synced => OPENING,
+            fail => END
+        }
+        OPENING {
+            configured => READY,
+            close => END,
+            fail => END
+        }
+        READY {
+            appear => SHOWN,
+            configured => READY,
+            close => END,
+            fail => END
+        }
+        SHOWN {
+            configured => SHOWN,
+            close => END,
+            fail => END
+        }
+    }
+
+    skill over() {
+        out (life == Life.END)
+    }
 }
+
 Window = Box {
-    receipt_ops = receipt.Receipt {}
+    receipt_ops = receipt.Receipt {},
+    wire_ops = wire.Wire {}
 
     skill cap(version, limit) {
         (version > limit) {
@@ -111,23 +139,23 @@ Window = Box {
     }
 
     skill remember(session, packet, at) {
-        @name = wire.get32(packet, at + 8)
-        @len = wire.get32(packet, at + 12)
+        @name = wire_ops.get32(packet, at + 8)
+        @len = wire_ops.get32(packet, at + 12)
         @text = at + 16
-        @version = wire.get32(packet, text + (len + 3) / 4 * 4)
-        (wire.text_is(packet, text, "wl_compositor") == yes) {
+        @version = wire_ops.get32(packet, text + (len + 3) / 4 * 4)
+        (wire_ops.text_is(packet, text, "wl_compositor") == yes) {
             session.way_compositor_name = name
             session.way_compositor_version = version
         }
-        (wire.text_is(packet, text, "wl_shm") == yes) {
+        (wire_ops.text_is(packet, text, "wl_shm") == yes) {
             session.way_shm_name = name
             session.way_shm_version = version
         }
-        (wire.text_is(packet, text, "xdg_wm_base") == yes) {
+        (wire_ops.text_is(packet, text, "xdg_wm_base") == yes) {
             session.way_shell_name = name
             session.way_shell_version = version
         }
-        (wire.text_is(packet, text, "wl_seat") == yes) {
+        (wire_ops.text_is(packet, text, "wl_seat") == yes) {
             session.way_seat_name = name
             session.way_seat_version = version
         }
@@ -138,8 +166,8 @@ Window = Box {
         (session.way_pinged == no) {
             out none
         }
-        @pong = wire.request(SHELL, 3, 12)
-        wire.put32(pong, 8, session.way_ping)
+        @pong = wire_ops.request(SHELL, 3, 12)
+        wire_ops.put32(pong, 8, session.way_ping)
         socket.write(session.way_fd, pong, 12)
         session.way_pinged = no
         out none
@@ -151,50 +179,53 @@ Window = Box {
             (at + 8 > count) {
                 leave
             }
-            @size = wire.get16(packet, at + 6)
+            @size = wire_ops.get16(packet, at + 6)
             (size < 8) {
-                session.way_failed = yes
+                session.fail()
                 leave
             }
             (at + size > count) {
                 leave
             }
-            @object = wire.get32(packet, at)
-            @opcode = wire.get16(packet, at + 4)
+            @object = wire_ops.get32(packet, at)
+            @opcode = wire_ops.get16(packet, at + 4)
             ((object == DISPLAY) ○ (opcode == 0)) {
-                session.way_failed = yes
+                session.fail()
+                leave
             }
             ((object == REGISTRY) ○ (opcode == 0)) {
                 remember(session, packet, at)
             }
             ((object == CALLBACK) ○ (opcode == 0)) {
-                session.way_synced = yes
+                session.synced()
             }
             ((object == SHELL) ○ (opcode == 0)) {
-                session.way_ping = wire.get32(packet, at + 8)
+                session.way_ping = wire_ops.get32(packet, at + 8)
                 session.way_pinged = yes
             }
             ((object == XDG_SURFACE) ○ (opcode == 0)) {
-                session.way_serial = wire.get32(packet, at + 8)
-                session.way_configured = yes
+                session.way_serial = wire_ops.get32(packet, at + 8)
+                session.configured()
             }
             ((object == TOPLEVEL) ○ (opcode == 1)) {
-                session.way_closed = yes
+                session.close()
+                leave
             }
             (object == POINTER) {
                 ((opcode == 2) ○ (size >= 20)) {
-                    session.way_pointer_x = wire.get32(packet, at + 12) / 256
-                    session.way_pointer_y = wire.get32(packet, at + 16) / 256
+                    session.way_pointer_x = wire_ops.get32(packet, at + 12) / 256
+                    session.way_pointer_y = wire_ops.get32(packet, at + 16) / 256
                 }
                 ((opcode == 0) ○ (size >= 24)) {
-                    session.way_pointer_x = wire.get32(packet, at + 16) / 256
-                    session.way_pointer_y = wire.get32(packet, at + 20) / 256
+                    session.way_pointer_x = wire_ops.get32(packet, at + 16) / 256
+                    session.way_pointer_y = wire_ops.get32(packet, at + 20) / 256
                 }
                 ((opcode == 3) ○ (size >= 24)) {
-                    @button = wire.get32(packet, at + 16)
-                    @state = wire.get32(packet, at + 20)
-                    ((((button == LEFT_BUTTON) ○ (state == 1)) ○ (session.way_pointer_x >= WIDTH - 40)) ○ (session.way_pointer_y < 40)) {
-                        session.way_closed = yes
+                    @button = wire_ops.get32(packet, at + 16)
+                    @state = wire_ops.get32(packet, at + 20)
+                    ((button == LEFT_BUTTON) ○ (state == 1) ○ (session.way_pointer_x >= WIDTH - 40) ○ (session.way_pointer_y < 40)) {
+                        session.close()
+                        leave
                     }
                 }
             }
@@ -206,15 +237,15 @@ Window = Box {
 
     skill pump(session, packet, hold, joined) {
         @got = socket.read(session.way_fd, packet) rescue |err| {
-            session.way_failed = yes
+            session.fail()
             out -1
         }
         (got == 0) {
             out 0
         }
-        @total = wire.join(hold, session.way_hold, packet, got, joined)
+        @total = wire_ops.wire_join(hold, session.way_hold, packet, got, joined)
         @used = take(session, joined, total)
-        session.way_hold = wire.keep(joined, used, total, hold)
+        session.way_hold = wire_ops.keep(joined, used, total, hold)
         out got
     }
 
@@ -225,38 +256,38 @@ Window = Box {
     skill bind(fd, name, interface, version, id) {
         @len = str.bytes(interface) + 1
         @size = 24 + (len + 3) / 4 * 4
-        @buffer = wire.request(REGISTRY, 0, size)
-        wire.put32(buffer, 8, name)
-        @at = wire.put_text(buffer, 12, interface)
-        wire.put32(buffer, at, version)
-        wire.put32(buffer, at + 4, id)
+        @buffer = wire_ops.request(REGISTRY, 0, size)
+        wire_ops.put32(buffer, 8, name)
+        @at = wire_ops.put_text(buffer, 12, interface)
+        wire_ops.put32(buffer, at, version)
+        wire_ops.put32(buffer, at + 4, id)
         out send_buffer(fd, buffer)
     }
 
     skill titled(fd, opcode, text) {
         @len = str.bytes(text) + 1
         @size = 12 + (len + 3) / 4 * 4
-        @buffer = wire.request(TOPLEVEL, opcode, size)
-        wire.put_text(buffer, 8, text)
+        @buffer = wire_ops.request(TOPLEVEL, opcode, size)
+        wire_ops.put_text(buffer, 8, text)
         out send_buffer(fd, buffer)
     }
 
     skill frame(session, pixels) {
         socket.place(session.way_memfd, pixels, 0)
-        @attach = wire.request(SURFACE, 1, 20)
-        wire.put32(attach, 8, BUFFER)
+        @attach = wire_ops.request(SURFACE, 1, 20)
+        wire_ops.put32(attach, 8, BUFFER)
         send_buffer(session.way_fd, attach)
-        @damage = wire.request(SURFACE, 2, 24)
-        wire.put32(damage, 16, WIDTH)
-        wire.put32(damage, 20, HEIGHT)
+        @damage = wire_ops.request(SURFACE, 2, 24)
+        wire_ops.put32(damage, 16, WIDTH)
+        wire_ops.put32(damage, 20, HEIGHT)
         send_buffer(session.way_fd, damage)
-        @commit = wire.request(SURFACE, 6, 8)
+        @commit = wire_ops.request(SURFACE, 6, 8)
         out send_buffer(session.way_fd, commit)
     }
 
     skill present(session, pixels) {
-        @ack = wire.request(XDG_SURFACE, 4, 12)
-        wire.put32(ack, 8, session.way_serial)
+        @ack = wire_ops.request(XDG_SURFACE, 4, 12)
+        wire_ops.put32(ack, 8, session.way_serial)
         send_buffer(session.way_fd, ack)
         out frame(session, pixels)
     }
@@ -279,38 +310,38 @@ Window = Box {
         socket.resize(memfd, PIXELS) rescue |err| {
             out no
         }
-        @pool = wire.request(SHM, 0, 16)
-        wire.put32(pool, 8, POOL)
-        wire.put32(pool, 12, PIXELS)
+        @pool = wire_ops.request(SHM, 0, 16)
+        wire_ops.put32(pool, 8, POOL)
+        wire_ops.put32(pool, 12, PIXELS)
         socket.send(fd, pool, 16, memfd) rescue |err| {
             out no
         }
-        @made = wire.request(POOL, 0, 32)
-        wire.put32(made, 8, BUFFER)
-        wire.put32(made, 16, WIDTH)
-        wire.put32(made, 20, HEIGHT)
-        wire.put32(made, 24, STRIDE)
-        wire.put32(made, 28, 1)
+        @made = wire_ops.request(POOL, 0, 32)
+        wire_ops.put32(made, 8, BUFFER)
+        wire_ops.put32(made, 16, WIDTH)
+        wire_ops.put32(made, 20, HEIGHT)
+        wire_ops.put32(made, 24, STRIDE)
+        wire_ops.put32(made, 28, 1)
         send_buffer(fd, made)
-        @surface = wire.request(COMPOSITOR, 0, 12)
-        wire.put32(surface, 8, SURFACE)
+        @surface = wire_ops.request(COMPOSITOR, 0, 12)
+        wire_ops.put32(surface, 8, SURFACE)
         send_buffer(fd, surface)
-        @xdg = wire.request(SHELL, 2, 16)
-        wire.put32(xdg, 8, XDG_SURFACE)
-        wire.put32(xdg, 12, SURFACE)
+        @xdg = wire_ops.request(SHELL, 2, 16)
+        wire_ops.put32(xdg, 8, XDG_SURFACE)
+        wire_ops.put32(xdg, 12, SURFACE)
         send_buffer(fd, xdg)
-        @top = wire.request(XDG_SURFACE, 1, 12)
-        wire.put32(top, 8, TOPLEVEL)
+        @top = wire_ops.request(XDG_SURFACE, 1, 12)
+        wire_ops.put32(top, 8, TOPLEVEL)
         send_buffer(fd, top)
         titled(fd, 2, "чек")
         titled(fd, 3, "saltic-check")
         (session.way_seat_name > 0) {
             bind(fd, session.way_seat_name, "wl_seat", 1, SEAT)
-            @pointer = wire.request(SEAT, 0, 12)
-            wire.put32(pointer, 8, POINTER)
+            @pointer = wire_ops.request(SEAT, 0, 12)
+            wire_ops.put32(pointer, 8, POINTER)
             send_buffer(fd, pointer)
         }
-        @commit = wire.request(SURFACE, 6, 8)
+        @commit = wire_ops.request(SURFACE, 6, 8)
         send_buffer(fd, commit)
         out yes
     }
@@ -356,13 +387,13 @@ Window = Box {
                     @index = bytes.get(pixels, (origin + y) * src_w + x)
                     color = group.get(palette, index)
                 }
-                wire.put32(buffer, (y * WIDTH + x) * 4, color)
+                wire_ops.put32(buffer, (y * WIDTH + x) * 4, color)
             }
         }
         drum (40) {
             @y = beat
             drum (40) {
-                wire.put32(buffer, (y * WIDTH + WIDTH - 40 + beat) * 4, 11550768)
+                wire_ops.put32(buffer, (y * WIDTH + WIDTH - 40 + beat) * 4, 11550768)
             }
         }
         out none
@@ -370,6 +401,7 @@ Window = Box {
 }
 
 program() {
+    @wire_ops = wire.Wire {}
     @window_tool = Window {}
     @path = window_tool.socket_path()
     (str.bytes(path) == 0) {
@@ -384,26 +416,23 @@ program() {
     @session = Session {
         way_fd = fd
     }
-    @registry = wire.request(DISPLAY, 1, 12)
-    wire.put32(registry, 8, REGISTRY)
+    @registry = wire_ops.request(DISPLAY, 1, 12)
+    wire_ops.put32(registry, 8, REGISTRY)
     window_tool.send_buffer(fd, registry)
-    @sync = wire.request(DISPLAY, 0, 12)
-    wire.put32(sync, 8, CALLBACK)
+    @sync = wire_ops.request(DISPLAY, 0, 12)
+    wire_ops.put32(sync, 8, CALLBACK)
     window_tool.send_buffer(fd, sync)
     @packet = bytes.new(8192)
     @hold = bytes.new(4096)
     @joined = bytes.new(12288)
     always {
-        (session.way_synced == yes) {
-            leave
-        }
-        (session.way_failed == yes) {
+        ((session.life == Session.Life.CONNECTING) == no) {
             leave
         }
         window_tool.pump(session, packet, hold, joined)
         socket.sleep(20)
     }
-    (session.way_failed == yes) {
+    (session.over() == yes) {
         out none
     }
     (session.way_compositor_name == 0) {
@@ -421,19 +450,16 @@ program() {
     @pixels = bytes.new(PIXELS)
     @finished = no
     always {
-        (session.way_closed == yes) {
-            leave
-        }
-        (session.way_failed == yes) {
+        (session.over() == yes) {
             leave
         }
         window_tool.pump(session, packet, hold, joined)
-        (session.way_closed == yes) {
+        (session.over() == yes) {
             leave
         }
-        ((session.way_configured == yes) ○ (session.way_shown == no)) {
+        (session.life == Session.Life.READY) {
             window_tool.present(session, pixels)
-            session.way_shown = yes
+            session.appear()
         }
         @text = file.read(live.FRAME) rescue |err| { "" }
         (finished == no) {
@@ -442,7 +468,7 @@ program() {
                 finished = yes
             }
         }
-        (((text == session.way_seen) == no) ○ (session.way_shown == yes)) {
+        (((text == session.way_seen) == no) ○ (session.life == Session.Life.SHOWN)) {
             window_tool.paint(pixels, text)
             window_tool.frame(session, pixels)
             session.way_seen = text
