@@ -99,7 +99,7 @@ tarantul command="get": _dirs
     .cache/build/workbench/tarantul "$1"
 
 esp32: _dirs (tarantul "get")
-    bootstrap/saltic soul/toolchains/esp32/toolchain.saltic .cache/build/workbench/esp32-toolchain 536870912 x86_64
+    bootstrap/saltic soul/toolchains/esp32/main.saltic .cache/build/workbench/esp32-toolchain 536870912 x86_64
     bootstrap/saltic workbench/check/esp32.saltic .cache/build/workbench/esp32 536870912 x86_64
     .cache/build/workbench/esp32
 

@@ -38,6 +38,20 @@ machine»; сами они — в [`.archive/docs/plan/`](../../.archive/docs/pl
 - [ ] Матрица — векторный шаг: SSE/AVX на x86-64, RVV на RISC-V (`core.matrix`
   сделана). → Q-047
 
+## 3. Модули из двух слов — остаток закона 22 (29.11.2026)
+
+Правило дома: хозяин зовётся как модуль и пишется без пути (`Kit {}`); имени
+модуля нужны два слова — запах недовынесенного (решение автора 29.11). Нужно
+много внимания: каждое имя — **решение**, по одному. Прогноз ~195 строк.
+
+- [ ] `soul/machines/x86/x86_64/` — одно слово (~40 строк) — **решение**
+- [ ] `soul/platforms/qemu_virt/`, `soul/toolchains/qemu_virt/` (~15) — **решение**
+- [ ] `soul/craft/protocols/data/json_rpc/` — ребёнок `json`? (~70) — **решение**
+- [ ] `soul/machines/proof/runtime_bytes/` и 9 файлов `tr_*` (~55) — **решение**
+- [ ] `runtime/raw_memory.saltic`, `runtime/value_text.saltic` (~10) — **решение**
+- [ ] `toolchains/saltic/checks/uefi_hello.saltic`, `workbench/acer/snippets/cores_run.saltic` (~6) — **решение**
+- [ ] `workbench/check/rva23/__pycache__` — мусор вне git, удалить
+
 ## После первого свистка
 
 ### Скорость
