@@ -1,30 +1,20 @@
 -- control — переходы, вызовы, адреса меток и вызов ядра договора на AArch64.
 -- Переход к метке пишется заглушкой и запоминается правкой (Fixup) в списке
--- исполнителя (Fixups); resolve доводит их по раскладке layout перед записью.
--- Правки свои, не layout.Patch: у ARM поля адреса другой ширины; Fixups — чинильщик
--- семьи в Program.fixer (как riscv.Fixer), layout.resolve отдаёт ему правки; layout —
--- общий. Ближние переходы — b.cond / cbz / cbnz (±1 МБ), «на любое
--- расстояние» и вызовы — b / bl (±128 МБ), адрес метки — adrp + add (±4 ГБ).
+-- исполнителя (Fixups, свой модуль arm64/fixups — чинильщик семьи в Program.fixer);
+-- resolve доводит их по раскладке layout перед записью. Ближние переходы — b.cond /
+-- cbz / cbnz (±1 МБ), «на любое расстояние» и вызовы — b / bl (±128 МБ), адрес
+-- метки — adrp + add (±4 ГБ).
 --
--- Fixups.Kind = enum { BRANCH, CONDITION, COMPARE, ADDRESS }
--- Fixup { kind, offset, label, addend, register, condition, flag } — condition —
---     условие b.cond; flag: у BRANCH — bl (yes) или b, у COMPARE — cbnz (yes) или cbz
--- Fixups { fixups, count } — список правок одной сборки
 -- branch_on(image, condition, left, right, label) — сравнение и b.cond
 -- branch_test(image, kind, from, label) — kind ZERO / NONZERO / encoder.MI / PL / LE
 -- jump_if(image, condition, left, right, label) / jump_if_test(…, nonzero, from, label)
 -- jump_on(image, label) / call_on(image, label) / load_address_on(image, to, label, addend)
 -- syscall_on(image, number) — x8 = номер (часы — номер RV64), svc #0; у openat
 --     бит O_DIRECTORY общей таблицы (65536) переводится в ARM-овый (16384)
--- Fixups: noted(fixup), fixed(program, layout) -> program; UnknownLabel, PatchOutsideRange
 -- Хозяин — Control { coder, places, arithmetic; правки — Fixups в Program.fixer } (СОП, 22.11.2026): навыки ниже — его методы.
 
-use io
-use core.str
-use core.group
 use core.system
-use compiler.report.building
-use compiler.gorn.backend.layout
+use machines.arm.arm64.fixups
 use machines.arm.arm64.encoder
 use machines.arm.arm64.roles
 use machines.arm.arm64.ops
@@ -35,89 +25,6 @@ SKIP_JUMP = 2
 FLAGS = 2
 DIRECTORY_ROTATE = 48
 DIRECTORY_SHIFT = 2
-
-Fixup = Box {
-    kind = Fixups.Kind.BRANCH,
-    offset = 0,
-    label = "",
-    addend = 0,
-    register = 0,
-    condition = 0,
-    flag = no
-}
-
-Fixups = Box {
-    build_errors = building.Building {},
-    fixups = [],
-    count = 0,
-    coder = encoder.Encoder {},
-    linker_kit = layout.Linker {}
-
-    Kind = enum {
-        BRANCH,
-        CONDITION,
-        COMPARE,
-        ADDRESS
-    }
-
-    skill noted(fixup) {
-        fixups = group.add(fixups, fixup)
-        count = count + 1
-        out none
-    }
-
-    skill page(address) {
-        out address.b1 / 16 + address.b2 * 16 + address.b3 * 4096
-    }
-
-    skill mended(machine, current, fixup) {
-        @target = machine.label_offset(current, fixup.label) rescue |failure| {
-            (str.bytes(fixup.label) > 0) {
-                @problem = build_errors.missing_label(fixup.label)
-                io.show(problem.message)
-            }
-            out error.UnknownLabel
-        }
-        @words = (target + fixup.addend - fixup.offset) / 4
-        pick {
-            (fixup.kind == Kind.BRANCH) {
-                @encoded = coder.branch_word(fixup.flag, words) rescue |failure| {
-                    out error.PatchOutsideRange
-                }
-                machine.set_section_word(Layout.Section.CODE, fixup.offset, encoded)
-                out machine
-            }
-            (fixup.kind == Kind.CONDITION) {
-                @encoded = coder.branch_condition(fixup.condition, words) rescue |failure| {
-                    out error.PatchOutsideRange
-                }
-                machine.set_section_word(Layout.Section.CODE, fixup.offset, encoded)
-                out machine
-            }
-            (fixup.kind == Kind.COMPARE) {
-                @encoded = coder.compare_branch(fixup.flag, fixup.register, words) rescue |failure| {
-                    out error.PatchOutsideRange
-                }
-                machine.set_section_word(Layout.Section.CODE, fixup.offset, encoded)
-                out machine
-            }
-        }
-        @address = machine.label_address(current, fixup.label, fixup.addend)
-        @here = linker_kit.address_add(machine.load_address, fixup.offset)
-        @low = address.b0 + address.b1 % 16 * 256
-        machine.set_section_word(Layout.Section.CODE, fixup.offset, coder.adrp(fixup.register, page(address) - page(here)))
-        machine.set_section_word(Layout.Section.CODE, fixup.offset + 4, coder.add_immediate_word(fixup.register, fixup.register, low))
-        out machine
-    }
-
-    skill fixed(value, current_layout) {
-        drum (fixups) {
-            @fixup = group.get(fixups, beat)
-            value = mended(value, current_layout, fixup)
-        }
-        out value
-    }
-}
 
 Control = Box {
     coder = encoder.Encoder {},
@@ -139,7 +46,7 @@ Control = Box {
 
     skill branch_on(image, condition, left, right, label) {
         arithmetic.emit_on(image, coder.register_op(encoder.SUBS, encoder.ZERO_REGISTER, places.register(left), places.register(right)))
-        out note_fixup(image, Fixup {
+        out note_fixup(image, fixups.Fixup {
             kind = Fixups.Kind.CONDITION,
             label = label,
             condition = condition
@@ -150,7 +57,7 @@ Control = Box {
         @rt = places.register(from)
         ((kind == ZERO) ○○ (kind == NONZERO)) {
             @nonzero = (kind == NONZERO)
-            out note_fixup(image, Fixup {
+            out note_fixup(image, fixups.Fixup {
                 kind = Fixups.Kind.COMPARE,
                 label = label,
                 register = rt,
@@ -158,7 +65,7 @@ Control = Box {
             }, coder.compare_branch(nonzero, rt, 0))
         }
         arithmetic.emit_on(image, coder.compare_immediate_word(rt, 0))
-        out note_fixup(image, Fixup {
+        out note_fixup(image, fixups.Fixup {
             kind = Fixups.Kind.CONDITION,
             label = label,
             condition = kind
@@ -190,7 +97,7 @@ Control = Box {
     }
 
     skill jump_on(image, label) {
-        out note_fixup(image, Fixup {
+        out note_fixup(image, fixups.Fixup {
             kind = Fixups.Kind.BRANCH,
             label = label,
             flag = no
@@ -198,7 +105,7 @@ Control = Box {
     }
 
     skill call_on(image, label) {
-        out note_fixup(image, Fixup {
+        out note_fixup(image, fixups.Fixup {
             kind = Fixups.Kind.BRANCH,
             label = label,
             flag = yes
@@ -207,7 +114,7 @@ Control = Box {
 
     skill load_address_on(image, to, label, addend) {
         @rd = places.register(to)
-        note_fixup(image, Fixup {
+        note_fixup(image, fixups.Fixup {
             kind = Fixups.Kind.ADDRESS,
             label = label,
             addend = addend,

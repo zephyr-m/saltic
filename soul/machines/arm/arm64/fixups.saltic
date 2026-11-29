@@ -1,0 +1,103 @@
+-- fixups — правки переходов AArch64, чинильщик семьи в Program.fixer (как riscv.Fixer;
+-- ребёнок по смыслу control, 29.11.2026: закон 22 — у модуля control один хозяин,
+-- Control). Правки свои, не layout.Patch: у ARM поля адреса другой ширины;
+-- layout.resolve отдаёт их сюда.
+--
+-- Fixup { kind, offset, label, addend, register, condition, flag } — правка (данные):
+--     condition — условие b.cond; flag: у BRANCH — bl (yes) или b, у COMPARE — cbnz
+--     (yes) или cbz
+-- Fixups { fixups, count } — хозяин: список правок одной сборки;
+--     Kind = enum { BRANCH, CONDITION, COMPARE, ADDRESS };
+--     noted(fixup), fixed(program, layout) -> program; UnknownLabel, PatchOutsideRange
+-- Внутри: page(address), mended(machine, current, fixup)
+
+use io
+use core.str
+use core.group
+use compiler.report.building
+use compiler.gorn.backend.layout
+use compiler.gorn.backend.layout.linker
+use machines.arm.arm64.encoder
+
+Fixup = Box {
+    kind = Fixups.Kind.BRANCH,
+    offset = 0,
+    label = "",
+    addend = 0,
+    register = 0,
+    condition = 0,
+    flag = no
+}
+
+Fixups = Box {
+    build_errors = building.Building {},
+    fixups = [],
+    count = 0,
+    coder = encoder.Encoder {},
+    linker_kit = linker.Linker {}
+
+    Kind = enum {
+        BRANCH,
+        CONDITION,
+        COMPARE,
+        ADDRESS
+    }
+
+    skill noted(fixup) {
+        fixups = group.add(fixups, fixup)
+        count = count + 1
+        out none
+    }
+
+    skill page(address) {
+        out address.b1 / 16 + address.b2 * 16 + address.b3 * 4096
+    }
+
+    skill mended(machine, current, fixup) {
+        @target = machine.label_offset(current, fixup.label) rescue |failure| {
+            (str.bytes(fixup.label) > 0) {
+                @problem = build_errors.missing_label(fixup.label)
+                io.show(problem.message)
+            }
+            out error.UnknownLabel
+        }
+        @words = (target + fixup.addend - fixup.offset) / 4
+        pick {
+            (fixup.kind == Kind.BRANCH) {
+                @encoded = coder.branch_word(fixup.flag, words) rescue |failure| {
+                    out error.PatchOutsideRange
+                }
+                machine.set_section_word(Layout.Section.CODE, fixup.offset, encoded)
+                out machine
+            }
+            (fixup.kind == Kind.CONDITION) {
+                @encoded = coder.branch_condition(fixup.condition, words) rescue |failure| {
+                    out error.PatchOutsideRange
+                }
+                machine.set_section_word(Layout.Section.CODE, fixup.offset, encoded)
+                out machine
+            }
+            (fixup.kind == Kind.COMPARE) {
+                @encoded = coder.compare_branch(fixup.flag, fixup.register, words) rescue |failure| {
+                    out error.PatchOutsideRange
+                }
+                machine.set_section_word(Layout.Section.CODE, fixup.offset, encoded)
+                out machine
+            }
+        }
+        @address = machine.label_address(current, fixup.label, fixup.addend)
+        @here = linker_kit.address_add(machine.load_address, fixup.offset)
+        @low = address.b0 + address.b1 % 16 * 256
+        machine.set_section_word(Layout.Section.CODE, fixup.offset, coder.adrp(fixup.register, page(address) - page(here)))
+        machine.set_section_word(Layout.Section.CODE, fixup.offset + 4, coder.add_immediate_word(fixup.register, fixup.register, low))
+        out machine
+    }
+
+    skill fixed(value, current_layout) {
+        drum (fixups) {
+            @fixup = group.get(fixups, beat)
+            value = mended(value, current_layout, fixup)
+        }
+        out value
+    }
+}

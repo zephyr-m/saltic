@@ -5,8 +5,8 @@
 -- resolve чинит общие сам (resolve_own), остальное отдаёт fixer.fixed.
 -- Раскладка: rodata на 8, data на 4096, bss на 8 после data. Метки — хеш-корзины.
 --
--- Label { name, section, offset, present } / LabelBucket { labels } — в корзине
---     копии меток: у метки один хозяин — список labels программы
+-- Label { name, section, offset, present } — метка; Program.LabelBucket { labels } —
+--     вложенная корзина: копии меток, у метки один хозяин — список labels программы
 -- Patch — общая правка, свой модуль layout/patch (снаружи Patch.Kind.REL32)
 -- Layout { code_offset, rodata_offset, data_offset, bss_offset, file_size, memory_size }
 --     — Section = enum { CODE, RODATA, DATA, BSS } (снаружи Layout.Section.CODE)
@@ -24,12 +24,9 @@
 --     layout() -> Layout, label_offset(layout, name) / label_address(layout, name,
 --     addend) — UnknownLabel, patches() -> сколько правок ждёт (общие и семьи),
 --     payload(layout) -> Buffer тела образа: code, rodata, data по раскладке
--- Layout.offset_of(section); LabelBucket.hold(label); Program.label_hash(name)
--- Linker — хозяин компоновки (СОП, 29.11.2026; Program не может отдать «себя»
---     чинильщику, поэтому не его навыки): host / qemu_virt(entry) -> Program (65536 с
---     низкой памятью / 0x80000000); resolve(program) — общие правки и правки семьи;
---     UnresolvedPatch. word_address(b0…b3) / address_from_number / address_add -> Word;
---     InvalidAddress, AddressOverflow
+-- Program.section_offset(layout, section); LabelBucket.hold(label); Program.label_hash(name)
+-- Компоновка (host, qemu_virt, resolve, адреса) — ребёнок layout/linker (закон 22:
+--     хозяин модуля один — Program)
 
 use core.str
 use core.group
@@ -40,6 +37,7 @@ use compiler.gorn.machine.wide
 use compiler.gorn.backend.buffer
 use compiler.report.building
 use compiler.gorn.backend.layout.patch
+use compiler.gorn.backend.layout.linker
 
 LABEL_BUCKETS = 512
 
@@ -50,15 +48,6 @@ Label = Box {
     present = no
 }
 
-LabelBucket = Box {
-    labels = []
-
-    skill hold(label) {
-        labels = group.add(labels, label)
-        out none
-    }
-}
-
 Layout = Box {
     code_offset = 0,
     rodata_offset = 0,
@@ -66,21 +55,6 @@ Layout = Box {
     bss_offset = 0,
     file_size = 0,
     memory_size = wide.Wide {}
-
-    skill offset_of(section) {
-        pick {
-            (section == Section.CODE) {
-                out code_offset
-            }
-            (section == Section.RODATA) {
-                out rodata_offset
-            }
-            (section == Section.DATA) {
-                out data_offset
-            }
-        }
-        out bss_offset
-    }
 
     Section = enum {
         CODE,
@@ -112,6 +86,15 @@ Program = Box {
     fresh_serial = 0,
     fixer = none,
     word_kit = word.Word {}
+
+    LabelBucket = Box {
+        labels = []
+
+        skill hold(label) {
+            labels = group.add(labels, label)
+            out none
+        }
+    }
 
     skill fresh_label(prefix) {
         @label = ".I_{prefix}_{fresh_serial}"
@@ -362,7 +345,22 @@ Program = Box {
             @placed = within.sum_number(current_layout.bss_offset)
             out placed.as_number()
         }
-        out current_layout.offset_of(label.section) + label.offset
+        out section_offset(current_layout, label.section) + label.offset
+    }
+
+    skill section_offset(current_layout, section) {
+        pick {
+            (section == Layout.Section.CODE) {
+                out current_layout.code_offset
+            }
+            (section == Layout.Section.RODATA) {
+                out current_layout.rodata_offset
+            }
+            (section == Layout.Section.DATA) {
+                out current_layout.data_offset
+            }
+        }
+        out current_layout.bss_offset
     }
 
     skill label_address(current_layout, name, addend) {
@@ -379,8 +377,8 @@ Program = Box {
         (offset < 0) {
             out error.InvalidAddress
         }
-        @linker = Linker {}
-        out linker.address_add(load_address, offset)
+        @linking = linker.Linker {}
+        out linking.address_add(load_address, offset)
     }
 
     skill payload(current_layout) {
@@ -400,70 +398,5 @@ Program = Box {
             total = total + keeper.count
         }
         out total
-    }
-}
-
-Linker = Box {
-    skill word_address(b0, b1, b2, b3) {
-        @word_kit = word.Word {}
-        @entrys = [b0, b1, b2, b3]
-        drum (entrys) {
-            @entry = group.get(entrys, beat)
-            ((entry < 0) ○○ (entry > 255)) {
-                out error.InvalidAddress
-            }
-        }
-        out word_kit.from_bytes(b0, b1, b2, b3)
-    }
-
-    skill address_from_number(value) {
-        @word_kit = word.Word {}
-        out word_kit.from_number(value)
-    }
-
-    skill address_add(value, amount) {
-        @word_kit = word.Word {}
-        (amount < 0) {
-            out error.InvalidAddress
-        }
-        @v0 = value.b0 + amount % 256
-        amount = amount / 256
-        @v1 = value.b1 + amount % 256 + v0 / 256
-        amount = amount / 256
-        @v2 = value.b2 + amount % 256 + v1 / 256
-        amount = amount / 256
-        @v3 = value.b3 + amount % 256 + v2 / 256
-        (v3 > 255) {
-            out error.AddressOverflow
-        }
-        out word_kit.from_bytes(v0 % 256, v1 % 256, v2 % 256, v3)
-    }
-
-    skill host(entry) {
-        out Program {
-            load_address = address_from_number(65536),
-            low_memory_size = 65536,
-            entry = entry
-        }
-    }
-
-    skill qemu_virt(entry) {
-        out Program {
-            load_address = word_address(0, 0, 0, 128),
-            entry = entry
-        }
-    }
-
-    skill resolve(value) {
-        value.resolve_own()
-        @current_layout = value.layout()
-        (value.fixer) |keeper| {
-            value = keeper.fixed(value, current_layout) rescue |failure| {
-                io.show("layout: правка семьи: {failure}")
-                out error.UnresolvedPatch
-            }
-        }
-        value.resolved = yes
-        out value
     }
 }
