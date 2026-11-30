@@ -10,10 +10,13 @@
 -- страницы хранилища; между ними — свободно (и рабочие массивы переноса над HEAP_TOP).
 -- Команды — методами billet.executor (договор backend).
 --
--- emit_alloc(billet) — rt_alloc(VALUE байт) -> адрес в регионе; rt_out_of_memory
--- emit_out_of_memory(billet) — ERROR_MEMORY_EXHAUSTED вызывающему текущего навыка
---     или выход процесса; с сигналами (x86-64 Linux) сперва rt_trail_oom — сам
---     навык в путь; emit_stack_exhausted — rt_stack_exhausted: ERROR_STACK_EXHAUSTED
+-- emit_alloc(billet) — rt_alloc(VALUE байт) -> адрес; отказ: MemoryExhausted, HeapCrossedStore,
+--     AllocationTooBig (переполнил слово или больше квоты billet.heap_bytes)
+-- emit_out_of_memory(billet) — ошибка вызывающему навыка (FRAME 0 — выход процесса); в путь
+--     без выделения памяти: запрос, край подноса, низ шкафа, свободно и нужно, на x86-64
+--     Linux — адрес, откуда звали, и rt_trail_oom; trail_link / trail_wide(billet, …) —
+--     звено «подпись:ARG2» / число со стека двумя звеньями по 32 бита (иначе обрезалось)
+-- emit_stack_exhausted — rt_stack_exhausted: ERROR_STACK_EXHAUSTED
 -- emit_region_exit(billet) — rt_region_exit(VALUE, ERROR, ARG2 = REGION_EXIT_VALUE_SKIPPED
 --     — значение не корень): копирование, перенос, сжатие
 -- emit_region_forward / emit_region_relocate / emit_region_restore(billet)
@@ -77,10 +80,20 @@ Memory = Box {
         @words = billet.words
         executor.label("rt_alloc")
         executor.move(backend.SCRATCH1, backend.VALUE)
-        executor.branch_less_unsigned(backend.STORE_BOTTOM, backend.HEAP_TOP, "rt_out_of_memory")
+        executor.branch_less_unsigned(backend.STORE_BOTTOM, backend.HEAP_TOP, ".L_alloc_crossed")
         executor.add_immediate(backend.SCRATCH0, backend.VALUE, billet.words.header + abi.OBJECT_ALIGNMENT - 1)
-        executor.branch_less_unsigned(backend.SCRATCH0, backend.VALUE, "rt_out_of_memory")
+        executor.branch_less_unsigned(backend.SCRATCH0, backend.VALUE, ".L_alloc_too_big")
         executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, -abi.OBJECT_ALIGNMENT)
+        pick {
+            (words.bytes == 8) {
+                executor.load_wide(backend.SCRATCH2, billet.heap_bytes)
+            }
+            {
+                @heap = billet.heap_bytes
+                executor.load_word(backend.SCRATCH2, heap.narrow())
+            }
+        }
+        executor.branch_less_unsigned(backend.SCRATCH2, backend.SCRATCH0, ".L_alloc_too_big")
         executor.sub(backend.SCRATCH2, backend.STORE_BOTTOM, backend.HEAP_TOP)
         executor.branch_less_unsigned(backend.SCRATCH2, backend.SCRATCH0, "rt_out_of_memory")
         executor.move(backend.VALUE, backend.HEAP_TOP)
@@ -88,18 +101,67 @@ Memory = Box {
         executor.store32(backend.SCRATCH1, backend.VALUE, abi.OBJECT_HEADER_PAYLOAD_BYTES_OFFSET)
         executor.store_zero(backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
         endings.succeeded(billet)
+        executor.label(".L_alloc_crossed")
+        executor.load_immediate(backend.ERROR, abi.ERROR_HEAP_CROSSED_STORE)
+        executor.jump(".L_out_of_memory_named")
+        executor.label(".L_alloc_too_big")
+        executor.load_immediate(backend.ERROR, abi.ERROR_ALLOCATION_TOO_BIG)
+        executor.jump(".L_out_of_memory_named")
         out none
+    }
+
+    skill trail_link(billet, label) {
+        @executor = billet.executor
+        executor.load_address(backend.VALUE, label, 0)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
+        executor.call("rt_trail_push")
+        out none
+    }
+
+    skill trail_wide(billet, name) {
+        @executor = billet.executor
+        executor.pop(backend.ARG2)
+        (billet.words.bytes == 4) {
+            out trail_link(billet, "{name}_low_text")
+        }
+        executor.push(backend.ARG2)
+        executor.shift_right_unsigned(backend.ARG2, backend.ARG2, 32)
+        trail_link(billet, "{name}_high_text")
+        executor.pop(backend.ARG2)
+        executor.shift_left(backend.ARG2, backend.ARG2, 32)
+        executor.shift_right_unsigned(backend.ARG2, backend.ARG2, 32)
+        out trail_link(billet, "{name}_low_text")
     }
 
     skill emit_out_of_memory(billet) {
         @executor = billet.executor
         executor.label("rt_out_of_memory")
+        executor.load_immediate(backend.ERROR, abi.ERROR_MEMORY_EXHAUSTED)
+        executor.label(".L_out_of_memory_named")
         executor.branch_zero(backend.FRAME, ".L_out_of_memory_exit")
+        executor.push(backend.ERROR)
         (billet.signals == yes) {
+            executor.load(backend.SCRATCH3, backend.STACK, billet.words.bytes)
+            executor.push(backend.SCRATCH3)
+        }
+        executor.push(backend.SCRATCH0)
+        executor.push(backend.SCRATCH2)
+        executor.push(backend.SCRATCH1)
+        trail_wide(billet, "rt_request")
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, "saltic_heap_start")
+        executor.sub(backend.ARG2, backend.HEAP_TOP, backend.SCRATCH0)
+        trail_link(billet, "rt_heap_used_text")
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, "saltic_heap_start")
+        executor.sub(backend.ARG2, backend.STORE_BOTTOM, backend.SCRATCH0)
+        trail_link(billet, "rt_store_bottom_text")
+        trail_wide(billet, "rt_free_seen")
+        trail_wide(billet, "rt_need_seen")
+        (billet.signals == yes) {
+            trail_wide(billet, "rt_caller")
             executor.call("rt_trail_oom")
         }
+        executor.pop(backend.ERROR)
         executor.load_immediate(backend.VALUE, abi.NONE)
-        executor.load_immediate(backend.ERROR, abi.ERROR_MEMORY_EXHAUSTED)
         executor.load_immediate(backend.ARG2, model.REGION_EXIT_VALUE_SKIPPED)
         executor.call("rt_skill_leave")
         executor.load(backend.RETURN, backend.FRAME, constant_ops.return_address_load_offset(billet.words))
