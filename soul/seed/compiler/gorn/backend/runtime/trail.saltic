@@ -1,0 +1,227 @@
+-- trail — след ошибки в рантайме: навык, через который прошла ошибка, кладёт
+-- «навык · файл» в TRAIL и строку оператора в TRAIL_LINES (до TRAIL_SIZE, внутренний —
+-- первым); rescue до очистки копирует след в CAUGHT (err.where), потом очищает.
+-- Звено печатается «навык · файл:строка» (строка 0 — без неё). Вынесен из crash
+-- 30.11.2026 (лимит строк); аварийный отчёт и журнал — в crash.
+--
+-- emit_trail_push(billet) — rt_trail_push(VALUE место-строка, ARG2 строка числом),
+--     ERROR не трогает; emit_trail_clear(billet) — rt_trail_clear
+-- emit_trail_print(billet) — rt_trail_print: «  путь: a ← b» на экран (путь из одного
+--     навыка — сама программа — не печатается)
+-- emit_trail_catch(billet) — rt_trail_catch: след в CAUGHT без выделения памяти
+--     (ловится и нехватка памяти)
+-- emit_trail_text(billet) — rt_trail_text -> VALUE строка «a:1 ← b:2» из CAUGHT
+--     (rt_alloc) — это err.where, строится при чтении; вложенный rescue переписывает
+--     CAUGHT; add_label(billet, label) — дописать подпись к строке на стеке
+-- append_bss(billet) — TRAIL, TRAIL_LINES, счётчик и то же для CAUGHT
+-- Trail — хозяин навыков файла
+
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.machine.wide
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.crash
+use compiler.gorn.backend.cell
+
+TRAIL = "saltic_trail"
+TRAIL_COUNT = "saltic_trail_count"
+TRAIL_LINES = "saltic_trail_lines"
+TRAIL_SIZE = 16
+CAUGHT = "saltic_caught_trail"
+CAUGHT_COUNT = "saltic_caught_count"
+CAUGHT_LINES = "saltic_caught_lines"
+
+Trail = Box {
+    endings = Tails {},
+    crash_kit = Crash {},
+    wide_kit = Wide {},
+    cell_kit = Cell {}
+
+    skill emit_trail_push(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label("rt_trail_push")
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, TRAIL_COUNT)
+        executor.load_immediate(backend.SCRATCH2, TRAIL_SIZE)
+        executor.branch_greater_equal(backend.SCRATCH1, backend.SCRATCH2, ".L_trail_full")
+        executor.shift_left(backend.SCRATCH2, backend.SCRATCH1, words.shift)
+        executor.load_address(backend.SCRATCH3, TRAIL, 0)
+        executor.add(backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH2)
+        executor.store(backend.VALUE, backend.SCRATCH3, 0)
+        executor.load_address(backend.SCRATCH3, TRAIL_LINES, 0)
+        executor.add(backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH2)
+        executor.store(backend.ARG2, backend.SCRATCH3, 0)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+        executor.store(backend.SCRATCH1, backend.SCRATCH0, 0)
+        executor.label(".L_trail_full")
+        executor.ret()
+        out none
+    }
+
+    skill emit_trail_clear(billet) {
+        @executor = billet.executor
+        executor.label("rt_trail_clear")
+        executor.load_address(backend.SCRATCH0, TRAIL_COUNT, 0)
+        executor.store_zero(backend.SCRATCH0, 0)
+        executor.ret()
+        out none
+    }
+
+    skill emit_trail_print(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label("rt_trail_print")
+        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
+        executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, TRAIL_COUNT)
+        executor.load_immediate(backend.SCRATCH2, 2)
+        executor.branch_less(backend.SCRATCH1, backend.SCRATCH2, ".L_trail_print_done")
+        crash_kit.show_text(billet, "rt_path_text")
+        executor.store_zero(backend.STACK, 0)
+        executor.label(".L_trail_print_next")
+        executor.load(backend.SCRATCH0, backend.STACK, 0)
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, TRAIL_COUNT)
+        executor.branch_greater_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_trail_print_end")
+        executor.branch_zero(backend.SCRATCH0, ".L_trail_print_name")
+        crash_kit.show_text(billet, "rt_arrow_text")
+        executor.label(".L_trail_print_name")
+        executor.load(backend.SCRATCH0, backend.STACK, 0)
+        executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.shift)
+        executor.load_address(backend.SCRATCH1, TRAIL, 0)
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH0)
+        executor.load(backend.VALUE, backend.SCRATCH1, 0)
+        executor.call("rt_show")
+        executor.load(backend.SCRATCH0, backend.STACK, 0)
+        executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.shift)
+        executor.load_address(backend.SCRATCH1, TRAIL_LINES, 0)
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH0)
+        executor.load(backend.SCRATCH1, backend.SCRATCH1, 0)
+        executor.branch_zero(backend.SCRATCH1, ".L_trail_print_no_line")
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes)
+        crash_kit.show_text(billet, "rt_colon_text")
+        executor.load(backend.VALUE, backend.STACK, words.bytes)
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.call("rt_show")
+        executor.label(".L_trail_print_no_line")
+        cell_kit.word_bump(executor, backend.SCRATCH0, backend.STACK, 0, 1)
+        executor.jump(".L_trail_print_next")
+        executor.label(".L_trail_print_end")
+        executor.call("rt_newline")
+        executor.label(".L_trail_print_done")
+        executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill add_label(billet, label) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.load_address(backend.ERROR, label, 0)
+        executor.or_immediate(backend.ERROR, backend.ERROR, abi.TAG_STRING)
+        executor.load(backend.VALUE, backend.STACK, words.bytes)
+        executor.call("rt_string_add")
+        executor.store(backend.VALUE, backend.STACK, words.bytes)
+        out none
+    }
+
+    skill emit_trail_catch(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label("rt_trail_catch")
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, TRAIL_COUNT)
+        executor.load_address(backend.SCRATCH0, CAUGHT_COUNT, 0)
+        executor.store(backend.SCRATCH1, backend.SCRATCH0, 0)
+        executor.label(".L_trail_catch_next")
+        executor.branch_zero(backend.SCRATCH1, ".L_trail_catch_done")
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, -1)
+        executor.shift_left(backend.SCRATCH2, backend.SCRATCH1, words.shift)
+        executor.load_address(backend.SCRATCH3, TRAIL, 0)
+        executor.add(backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH2)
+        executor.load(backend.SCRATCH0, backend.SCRATCH3, 0)
+        executor.load_address(backend.SCRATCH3, CAUGHT, 0)
+        executor.add(backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH2)
+        executor.store(backend.SCRATCH0, backend.SCRATCH3, 0)
+        executor.load_address(backend.SCRATCH3, TRAIL_LINES, 0)
+        executor.add(backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH2)
+        executor.load(backend.SCRATCH0, backend.SCRATCH3, 0)
+        executor.load_address(backend.SCRATCH3, CAUGHT_LINES, 0)
+        executor.add(backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH2)
+        executor.store(backend.SCRATCH0, backend.SCRATCH3, 0)
+        executor.jump(".L_trail_catch_next")
+        executor.label(".L_trail_catch_done")
+        executor.ret()
+        out none
+    }
+
+    skill emit_trail_text(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label("rt_trail_text")
+        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
+        executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
+        executor.load_address(backend.VALUE, "rt_empty_text", 0)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
+        executor.store(backend.VALUE, backend.STACK, words.bytes)
+        executor.store_zero(backend.STACK, 0)
+        executor.label(".L_trail_text_next")
+        executor.load(backend.SCRATCH0, backend.STACK, 0)
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, CAUGHT_COUNT)
+        executor.branch_greater_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_trail_text_end")
+        executor.branch_zero(backend.SCRATCH0, ".L_trail_text_name")
+        add_label(billet, "rt_arrow_text")
+        executor.label(".L_trail_text_name")
+        executor.load(backend.SCRATCH0, backend.STACK, 0)
+        executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.shift)
+        executor.load_address(backend.SCRATCH1, CAUGHT, 0)
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH0)
+        executor.load(backend.ERROR, backend.SCRATCH1, 0)
+        executor.load(backend.VALUE, backend.STACK, words.bytes)
+        executor.call("rt_string_add")
+        executor.store(backend.VALUE, backend.STACK, words.bytes)
+        executor.load(backend.SCRATCH0, backend.STACK, 0)
+        executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.shift)
+        executor.load_address(backend.SCRATCH1, CAUGHT_LINES, 0)
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH0)
+        executor.load(backend.SCRATCH1, backend.SCRATCH1, 0)
+        executor.branch_zero(backend.SCRATCH1, ".L_trail_text_no_line")
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes * 2)
+        add_label(billet, "rt_colon_text")
+        executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.call("rt_number_text")
+        executor.move(backend.ERROR, backend.VALUE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes)
+        executor.call("rt_string_add")
+        executor.store(backend.VALUE, backend.STACK, words.bytes)
+        executor.label(".L_trail_text_no_line")
+        cell_kit.word_bump(executor, backend.SCRATCH0, backend.STACK, 0, 1)
+        executor.jump(".L_trail_text_next")
+        executor.label(".L_trail_text_end")
+        executor.load(backend.VALUE, backend.STACK, words.bytes)
+        executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill append_bss(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.align(backend.BSS, words.bytes)
+        executor.data_label(backend.BSS, TRAIL)
+        executor.reserve(wide_kit.from_number(words.bytes * TRAIL_SIZE))
+        executor.data_label(backend.BSS, TRAIL_LINES)
+        executor.reserve(wide_kit.from_number(words.bytes * TRAIL_SIZE))
+        executor.data_label(backend.BSS, TRAIL_COUNT)
+        executor.reserve(wide_kit.from_number(words.bytes))
+        executor.data_label(backend.BSS, CAUGHT)
+        executor.reserve(wide_kit.from_number(words.bytes * TRAIL_SIZE))
+        executor.data_label(backend.BSS, CAUGHT_LINES)
+        executor.reserve(wide_kit.from_number(words.bytes * TRAIL_SIZE))
+        executor.data_label(backend.BSS, CAUGHT_COUNT)
+        executor.reserve(wide_kit.from_number(words.bytes))
+        out none
+    }
+}
