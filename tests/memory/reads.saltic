@@ -1,0 +1,126 @@
+-- reads — чтение многих разных файлов подряд (как экран «saltic» Полигона: все
+-- исходники языка по очереди). Брошенный текст файла должен умирать на каждом
+-- шаге drum: куча после цикла возвращается к уровню до него, а по ходу не растёт.
+-- Нашлось 30.11.2026: 755 файлов (3,9 МБ текста) съедали кучу 1 ГБ.
+--
+-- Reads { paths } — paths — пути .saltic из soul/seed (git ls-files)
+--     listed() -> пути; walk(step) -> байт прочитано, каждые step файлов — метрики
+--     «занято» (регионы, mem.heap 0) и «хранилище» (страницы, mem.heap 1) по ходу
+--     folder() -> имя ошибки file.read на папке (норма — File; было: ext4 отдаёт размер
+--     папки 2^63 − 1, и чтение просило столько памяти);
+--     only_read() -> байт — в теле только file.read; only_names() -> байт — только
+--     склейка пути, без чтения
+-- CASES — случаи; program(chosen) — один случай, "" — все, "список" — имена случаев
+-- Reads — хозяин навыков файла; program() создаёт его и зовёт через него
+
+use io
+use io.file
+use core.str
+use core.group
+use core.process
+use craft.mantis
+use tests.memory.meter
+
+CASES = ["папка вместо файла", "только чтение", "без чтения", "разные файлы подряд"]
+ROOT = "soul/seed"
+
+Reads = Box {
+    meter_ops = Meter {},
+    paths = []
+
+    skill listed() {
+        @found = process.capture(["git", "ls-files", "*.saltic"], ROOT, [])
+        paths = str.lines(found.output)
+        out group.count(paths)
+    }
+
+    skill walk(step) {
+        @total = 0
+        drum (paths) {
+            @path = group.get(paths, beat)
+            @text = file.read("{ROOT}/{path}")
+            total = total + str.bytes(text)
+            (beat % step == 0) {
+                @now = meter_ops.used()
+                @kept = meter_ops.escapes()
+                meter_ops.metric("чтение, после {beat} файлов: занято", now)
+                meter_ops.metric("чтение, после {beat} файлов: хранилище", kept)
+            }
+        }
+        out total
+    }
+
+    skill only_read() {
+        @total = 0
+        drum (paths) {
+            @path = group.get(paths, beat)
+            @text = file.read("{ROOT}/{path}")
+            total = total + str.bytes(text)
+        }
+        out total
+    }
+
+    skill only_names() {
+        @total = 0
+        drum (paths) {
+            @path = group.get(paths, beat)
+            @name = "{ROOT}/{path}"
+            total = total + str.bytes(name)
+        }
+        out total
+    }
+
+    skill folder() {
+        @text = file.read("{ROOT}/") rescue |err| {
+            out "{err}"
+        }
+        @read = str.bytes(text)
+        out "прочитано {read} байт"
+    }
+
+    skill run(exam, name) {
+        (name == "папка вместо файла") {
+            exam.equal(name, folder(), "File")
+        }
+        (name == "только чтение") {
+            listed()
+            exam.confirms("{name}: прочитано больше 0,5 МБ", (only_read() > 500000))
+        }
+        (name == "без чтения") {
+            listed()
+            exam.confirms("{name}: пути склеены", (only_names() > 1000))
+        }
+        (name == "разные файлы подряд") {
+            @many = listed()
+            exam.confirms("{name}: файлов больше сотни", (many > 100))
+            @read = walk(20)
+            exam.confirms("{name}: прочитано больше 0,5 МБ", (read > 500000))
+        }
+        out none
+    }
+}
+
+program(chosen) {
+    @meter_ops = Meter {}
+    @trial = Reads {}
+    @exam = Mantis {}
+    @cases = CASES
+    (chosen == "список") {
+        out meter_ops.list(CASES)
+    }
+    ((chosen == "") == no) {
+        cases = [chosen]
+    }
+    drum (cases) {
+        @name = group.get(cases, beat)
+        @used = meter_ops.used()
+        trial.run(exam, name) rescue |err| {
+            meter_ops.metric("чтение, {name}: ошибка", "{err} · {err.where}")
+            exam.equal("{name}: без ошибки", "{err}", "без ошибки")
+        }
+        @left = meter_ops.used() - used
+        exam.equal("{name}: куча вернулась к прежней", left, 0)
+        meter_ops.metric("чтение, {name}: осталось в куче после выхода, байт", left)
+    }
+    out exam.done()
+}
