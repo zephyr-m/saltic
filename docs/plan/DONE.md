@@ -1,8 +1,8 @@
 # Сделано
 
 Сделанные пункты [PLAN.md](PLAN.md) с вечера 28.11.2026; открытое — в PLAN.md. Всё сделанное
-раньше (3.11–28.11.2026) — в архиве: [DONE-2026-11-28](../../.archive/docs/plan/DONE-2026-11-28.md),
-ответы на вопросы Q-001…Q-050 — [ANSWERS-2026-11-28](../../.archive/docs/plan/ANSWERS-2026-11-28.md).
+раньше (3.11–28.11.2026) — в архиве: [DONE-2026-11-28](../../../saltic-archive/saltic/docs/plan/DONE-2026-11-28.md),
+ответы на вопросы Q-001…Q-050 — [ANSWERS-2026-11-28](../../../saltic-archive/saltic/docs/plan/ANSWERS-2026-11-28.md).
 
 ## 30.11.2026
 - [x] `str.lines` без пустого хвоста — **сделано 30.11.2026** (агент): `"a\nb\n"` → [a, b],
@@ -38,7 +38,7 @@
   комнаты — потом. Эталоны machines/proof: байты Box (1484 → 1648; `rt_box_set` прежний,
   сдвиг на `rt_box_lift`), метки рантайма 997 → 999.
 - [x] Тесты на `mantis` — **сделано 29.11.2026**: библиотека проверок перенесена из реестра
-  в язык (`soul/craft/mantis.saltic`), `craft.testing` — в `.archive`; 1912 вызовов в
+  в язык (`soul/craft/mantis.saltic`), `craft.testing` — в `saltic-archive/saltic`; 1912 вызовов в
   ~100 файлах (`tests/`, канон, `seed/proof`, `machines/proof`, `workbench/check`):
   `exam.equal / confirms / denies / done / scratch`, набор не присваивается обратно.
   Формат строк прежний — эталоны не тронуты.
@@ -68,7 +68,7 @@
 - [x] Два уровня проверок: `tests/` → канон — **сделано 28.11.2026**: возможности языка
   переехали в канон по СОП, у каждого свой вход и эталон в `checks/expected/`:
   `turns/` (always, 11 проверок), `buffers/` (core.bytes, 30), `tables/` (core.dict, 24),
-  `trees/` (большие группы, 51); старые — в `.archive/tests/`. В `tests/` остались
+  `trees/` (большие группы, 51); старые — в `saltic-archive/saltic/tests/`. В `tests/` остались
   испытания, а не эталон: память рантайма, кодировщики, платформа, библиотеки, обвязка.
   Не вызываются из исходника только 6 внутренних сторожей компилятора (`missing_label`,
   `encoding_failed`, `unresolved_call`, `near_calls_failed`, `unexpected_token`,
@@ -148,8 +148,8 @@
   старый компилятор проваливает 2). По пути — ошибка ассемблера x86-64: sub от стека
   был сложением.
 - [x] Находки аудита Fable 14.11 — **закрыты все** (П-1…П-10, Н-1…Н-14): отчёт —
-  [.archive/docs/language/AUDIT-FABLE-2026-11-14.md](../../.archive/docs/language/AUDIT-FABLE-2026-11-14.md),
-  пункты — в архиве [DONE-2026-11-28](../../.archive/docs/plan/DONE-2026-11-28.md).
+  [saltic-archive/saltic/docs/language/AUDIT-FABLE-2026-11-14.md](../../../saltic-archive/saltic/docs/language/AUDIT-FABLE-2026-11-14.md),
+  пункты — в архиве [DONE-2026-11-28](../../../saltic-archive/saltic/docs/plan/DONE-2026-11-28.md).
 - [x] Профилировщик — **сделано 28.11.2026** (решение автора: «он нужен сейчас»): сборка с
   SALTIC_PROFILE=1 (x86-64 Linux), таймер ядра раз в 1 мс шлёт SIGPROF, тик — метке, где
   была программа (навык saltic_… или процедура рантайма rt_…); отчёт после выхода —

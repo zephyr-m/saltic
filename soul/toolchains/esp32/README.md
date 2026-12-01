@@ -22,4 +22,4 @@ GPIO, IO_MUX, I2C и RTC — только по адресам AHB (`0x6000_xxxx`
 - **Бэкенд:** Xtensa LX6 — `soul/seed/compiler/gorn/backend/`.
 - **Зачем:** Wi-Fi и камера за $5–10; ESP32 автора может оказаться WROVER.
 - **Документация:** ESP32 Technical Reference Manual (Espressif).
-- **Подробно:** `.archive/docs/PLAN-1.md, раздел «Железо и бэкенды»`; одна ОС на всё железо — `docs/os/OS-core.md`.
+- **Подробно:** `saltic-archive/saltic/docs/PLAN-1.md, раздел «Железо и бэкенды»`; одна ОС на всё железо — `docs/os/OS-core.md`.

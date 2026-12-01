@@ -3,14 +3,14 @@
 Что узнали, прежде чем делать: замеры, подсчёты, прогнозы строк, риски.
 Решений здесь нет — они в [PLAN.md](PLAN.md), а то, что ждёт автора, — в
 [QUESTIONS.md](QUESTIONS.md). Большие отчёты агентов лежат в
-[.archive/docs/fable/](../../.archive/docs/fable/); здесь — короткие разведки и
+[saltic-archive/saltic/docs/fable/](../../../saltic-archive/saltic/docs/fable/); здесь — короткие разведки и
 указатели на большие.
 Новая разведка — сверху. Сделанные разведки уходят в
-[.archive/docs/RECON-done.md](../../.archive/docs/RECON-done.md).
+[saltic-archive/saltic/docs/RECON-done.md](../../../saltic-archive/saltic/docs/RECON-done.md).
 
 ## `beat` — всегда номер — 04.11.2026
 
-Подробно — в [PLAN-1](../../.archive/docs/PLAN-1.md), пункт «`beat` (аудит, А5)». Коротко:
+Подробно — в [PLAN-1](../../../saltic-archive/saltic/docs/PLAN-1.md), пункт «`beat` (аудит, А5)». Коротко:
 временный зонд в чекере, 252 цикла, 23 точно с `beat`-элементом, 190 под
 вопросом, прогноз 300–400 строк, идея — ловушка в рантайме перед
 переключением. Отложено автором.
@@ -65,11 +65,11 @@ Intel.
 Все — в архиве; несделанное из аудитов перенесено в чек-лист
 [PLAN.md](PLAN.md) (06.11.2026; сделанное оттуда — в [DONE.md](DONE.md)):
 
-- [2026-11-07-xtensa.md](../../.archive/docs/fable/2026-11-07-xtensa.md) — Xtensa LX6, ESP32: команды, образ, платформа, оракулы
-- [2026-11-03-64bit.md](../../.archive/docs/fable/2026-11-03-64bit.md) — 64-битные числа, три пути
-- [2026-11-03-audit.md](../../.archive/docs/fable/2026-11-03-audit.md), [2026-11-02-audit.md](../../.archive/docs/fable/2026-11-02-audit.md) — аудиты языка
+- [2026-11-07-xtensa.md](../../../saltic-archive/saltic/docs/fable/2026-11-07-xtensa.md) — Xtensa LX6, ESP32: команды, образ, платформа, оракулы
+- [2026-11-03-64bit.md](../../../saltic-archive/saltic/docs/fable/2026-11-03-64bit.md) — 64-битные числа, три пути
+- [2026-11-03-audit.md](../../../saltic-archive/saltic/docs/fable/2026-11-03-audit.md), [2026-11-02-audit.md](../../../saltic-archive/saltic/docs/fable/2026-11-02-audit.md) — аудиты языка
 
-- [2026-11-04-native-x86.md](../../.archive/docs/fable/2026-11-04-native-x86.md) — родной x86-64
-- [2026-11-03-x86-executor.md](../../.archive/docs/fable/2026-11-03-x86-executor.md), [2026-11-03-x86.md](../../.archive/docs/fable/2026-11-03-x86.md) — исполнитель и порт x86
-- [2026-11-03-platforms.md](../../.archive/docs/fable/2026-11-03-platforms.md) — договор платформы
-- [2026-11-03-contract.md](../../.archive/docs/fable/2026-11-03-contract.md), [2026-11-03-runtime.md](../../.archive/docs/fable/2026-11-03-runtime.md) — договор машины, рантайм на договоре
+- [2026-11-04-native-x86.md](../../../saltic-archive/saltic/docs/fable/2026-11-04-native-x86.md) — родной x86-64
+- [2026-11-03-x86-executor.md](../../../saltic-archive/saltic/docs/fable/2026-11-03-x86-executor.md), [2026-11-03-x86.md](../../../saltic-archive/saltic/docs/fable/2026-11-03-x86.md) — исполнитель и порт x86
+- [2026-11-03-platforms.md](../../../saltic-archive/saltic/docs/fable/2026-11-03-platforms.md) — договор платформы
+- [2026-11-03-contract.md](../../../saltic-archive/saltic/docs/fable/2026-11-03-contract.md), [2026-11-03-runtime.md](../../../saltic-archive/saltic/docs/fable/2026-11-03-runtime.md) — договор машины, рантайм на договоре

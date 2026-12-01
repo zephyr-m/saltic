@@ -21,7 +21,7 @@ rv32i берёт его как есть (решение автора 22.11.2026)
 «вызови навык», «перейди, если ноль» — методами исполнителя по договору `compiler.gorn.backend`
 (`../../main.saltic`). `Executor` отсюда переводит роли в регистры и зовёт
 `assembler.emit_op` / `machine.layout`. Машинный код программ от этого не
-изменился ни на байт (`.archive/docs/fable/2026-11-03-contract.md`).
+изменился ни на байт (`saltic-archive/saltic/docs/fable/2026-11-03-contract.md`).
 
 **Рантайм на договоре (шаг 3, 04.11.2026).** `runtime/*` тоже говорит
 только ролями и операциями договора (`executor.load`, `executor.syscall`,
@@ -34,13 +34,13 @@ rv32i берёт его как есть (решение автора 22.11.2026)
 прыгает `fixed`); провалы меток (`rt_string_upper → rt_string_case`,
 `rt_fixed_mem_load32 → load`, `store32 → store`) — внутри одного навыка.
 Машинный код не изменился, кроме двадцати пересылок `add rd, rs, x0 →
-addi rd, rs, 0` (`.archive/docs/fable/2026-11-03-runtime.md`). С 22.11.2026 рантайм
+addi rd, rs, 0` (`saltic-archive/saltic/docs/fable/2026-11-03-runtime.md`). С 22.11.2026 рантайм
 и буфер байтов — общие: `backend/runtime/` и `backend/buffer` (решение автора). Thumb-2, Xtensa и ARM64 получают codegen и рантайм бесплатно,
 им нужны только исполнитель, образ и платформа.
 
 `layout` (теперь `backend/layout`) берут и другие исполнители
 (родной x86-64, RV64). Перевод RV32I → x86-64 — на пенсии с 06.11.2026
-(`.archive/x86_64_translation/`).
+(`saltic-archive/saltic/x86_64_translation/`).
 
 RV32I останется бэкендом и после того, как перестанет быть центром
 (машина-максимум, эпоха 5): RP2350 на ядрах Hazard3, дальше — RV64.

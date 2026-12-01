@@ -160,7 +160,7 @@ qemu-riscv64 -B 0x100000000 ./hello
 
 - [docs/plan/PLAN.md](docs/plan/PLAN.md) — единственный план: остатки языка и
   то, что после первого свистка; сделанное — [docs/plan/DONE.md](docs/plan/DONE.md);
-  прежние планы — в `.archive/docs/plan/`; вопросы и ответы автора —
+  прежние планы — в `saltic-archive/saltic/docs/plan/`; вопросы и ответы автора —
   [QUESTIONS](docs/plan/QUESTIONS.md), [ANSWERS](docs/plan/ANSWERS.md);
 - [docs/laws/](docs/laws/) — законы: [принципы](docs/laws/PRINCIPLES.md),
   [миссия](docs/laws/MISSION.md), [откуда](docs/laws/ORIGIN.md),
@@ -173,7 +173,7 @@ qemu-riscv64 -B 0x100000000 ./hello
   и [AGENTS.md](AGENTS.md) — правила для агентов;
   [docs/process/FOOTBALL.md](docs/process/FOOTBALL.md) — версия как счёт матча;
 - [CHANGELOG.md](CHANGELOG.md) — история релизов, [VERSION](VERSION) — номер;
-- [.archive/docs/](.archive/docs/) — прежние документы и летопись по дням.
+- [saltic-archive/saltic/docs/](../saltic-archive/saltic/docs/) — прежние документы и летопись по дням.
 
 ## Релиз
 
@@ -206,4 +206,4 @@ GitHub Actions сверит тег с `VERSION`, возьмёт описание
 Saltic — открытое программное обеспечение по лицензии
 [Apache License 2.0](LICENSE) (с 11.11.2026). Юридически действует
 английский текст; [краткое изложение по-русски](LICENSE.ru) — для удобства.
-Прежняя закрытая лицензия — в `.archive/legal/`.
+Прежняя закрытая лицензия — в `saltic-archive/saltic/legal/`.

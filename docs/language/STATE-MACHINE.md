@@ -6,8 +6,8 @@ Box, состояние = комната на своих полках, вход 
 стрелкой, встроенное `END`, `ForbiddenStep`, правила чекера; внедрён в
 компилятор (`Build`, `Settle`, `Forge`) и канон — там, где у кода настоящие
 состояния (решение автора: «автомат ради автомата не нужен»). Подробности —
-[MEMORY-IDEAL](MEMORY-IDEAL.md), архив [«Память комнатами»](../../.archive/docs/plan/PLAN-MEMORY-ROOMS.md)
-и [«Внедрение machine»](../../.archive/docs/plan/PLAN-MACHINE-ADOPTION.md).
+[MEMORY-IDEAL](MEMORY-IDEAL.md), архив [«Память комнатами»](../../../saltic-archive/saltic/docs/plan/PLAN-MEMORY-ROOMS.md)
+и [«Внедрение machine»](../../../saltic-archive/saltic/docs/plan/PLAN-MACHINE-ADOPTION.md).
 Открыто — автомат кодогена (ниже, «Как именно — открыто») и метроном
 (`docs/language/METRONOME.md`): метроном встаёт на переходы автомата. Хвосты —
 [PLAN](../plan/PLAN.md), раздел 1.
@@ -15,7 +15,7 @@ Box, состояние = комната на своих полках, вход 
 ## Два уровня
 
 1. **Слово `machine`** — 16-е ключевое слово (решение автора 03.11.2026,
-   `.archive/docs/PLAN-1.md`, «До заморозки синтаксиса»). Явная машина, каждое
+   `saltic-archive/saltic/docs/PLAN-1.md`, «До заморозки синтаксиса»). Явная машина, каждое
    событие само становится её навыком:
    ```
    Door = machine {

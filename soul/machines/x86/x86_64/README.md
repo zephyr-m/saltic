@@ -5,7 +5,7 @@
 `../../main.saltic`) и `write(path, machine)` — ELF64 для Linux. Цель
 `toolchain` — `x86_64` и `x86_64-uefi` (с 04.11.2026; старые имена `x86_64-native`
 и `x86_64-uefi-native` убраны 07.11.2026). Перевод RV32I → x86-64, бывший
-оракулом, — на пенсии с 06.11.2026 (`.archive/x86_64_translation/`).
+оракулом, — на пенсии с 06.11.2026 (`saltic-archive/saltic/x86_64_translation/`).
 
 - **Как устроен:** код x86-64 строится прямо из договора машины, без RV32I
   посередине: 14 ролей живут в регистрах, переходы — `rel32`, вызовы —
@@ -41,4 +41,4 @@ ebp, `HEAP_TOP` r15d, `REGION_MARK` r12d, `ESCAPE_MARK` r13d, `STACK` rsp;
 UEFI — `pe` (PE32+) и `uefi` (вход и вызовы прошивки). Не сделано: `rel8`,
 символы в ELF64.
 Документация: Intel 64 and IA-32 SDM, AMD64 APM; `docs/plan/PLAN.md`;
-отчёт `.archive/docs/fable/2026-11-04-native-x86.md`.
+отчёт `saltic-archive/saltic/docs/fable/2026-11-04-native-x86.md`.
