@@ -50,9 +50,9 @@ machine»; сами они — в [`saltic-archive/saltic/docs/plan/`](../../../
 
 - [ ] `rescue` не ловит отказ памяти в своём же навыке: `rt_out_of_memory` выходит из
   навыка мимо его rescue. Сначала прочитать выход навыка, прийти с цифрой (~50, неточно).
-- [ ] Эталон байтов `rt_alloc` (`machines/proof/runtime_bytes/tr_memory`): метка
+- [x] ~~Эталон байтов `rt_alloc` (`machines/proof/runtime_bytes/tr_memory`): метка
   `.L_out_of_memory_named` добавлена, байты — сверить по командам (сравнение с квотой, два
-  выхода) и обновить; гоняет только глобальная.
+  выхода) и обновить; гоняет только глобальная.~~ Эталоны байтов убраны в архив (2026-12-02).
 - [ ] Дети процесса наследуют открытые соединения родителя: Полигон позвал `adb devices`,
   сервер adb ушёл в фон с сокетом Wayland — окно «не отвечает» после смерти программы.
   Linux-адаптер: дескрипторы с `O_CLOEXEC` / закрывать у ребёнка лишнее.
@@ -96,7 +96,7 @@ machine»; сами они — в [`saltic-archive/saltic/docs/plan/`](../../../
 - [ ] `soul/machines/x86/x86_64/` — одно слово (~40 строк) — **решение**
 - [ ] `soul/platforms/qemu_virt/`, `soul/toolchains/qemu_virt/` (~15) — **решение**
 - [ ] `soul/craft/protocols/data/json_rpc/` — ребёнок `json`? (~70) — **решение**
-- [ ] `soul/machines/proof/runtime_bytes/` и 9 файлов `tr_*` (~55) — **решение**
+- [x] `soul/machines/proof/runtime_bytes/` и 9 файлов `tr_*` — решено: в saltic-archive, байты — не тест (2026-12-02)
 - [ ] `runtime/raw_memory.saltic`, `runtime/value_text.saltic` (~10) — **решение**
 - [ ] `toolchains/saltic/checks/uefi_hello.saltic`, `workbench/acer/snippets/cores_run.saltic` (~6) — **решение**
 - [ ] `workbench/check/rva23/__pycache__` — мусор вне git, удалить
