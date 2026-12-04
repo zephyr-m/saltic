@@ -69,7 +69,7 @@ quick: _dirs (tarantul "get")
     bootstrap/saltic workbench/check/limits/main.saltic .cache/build/workbench/limits 536870912 x86_64
     .cache/build/workbench/limits
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
-    SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process native jtml ttf events mrpc memory-depth memory-width memory-tangle memory-breaks memory-quota memory-impostor memory-cycles memory-floors memory-owner memory-edges memory-stack memory-reads"
+    SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process mantis native jtml ttf events mrpc memory-depth memory-width memory-tangle memory-breaks memory-quota memory-impostor memory-cycles memory-floors memory-owner memory-edges memory-stack memory-reads"
 
 rv64: _dirs
     bootstrap/saltic bootstrap/refresh-qemu.saltic .cache/build/workbench/refresh-qemu 536870912 x86_64
