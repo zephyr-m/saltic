@@ -31,120 +31,14 @@ jobs:
             --data-urlencode "text=🕷 Saltic ${GITHUB_REF_NAME}: релиз пошёл
           ${RUN_URL}" | grep -o '"ok":[a-z]*\|"description":"[^"]*"' || true
 
-  verify:
-    name: Verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    steps:
-      - name: Check out the release tag
-        uses: actions/checkout@v6.0.2
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
-
-      - name: Validate release tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(tr -d '\r\n' < VERSION)"
-          tag="${GITHUB_REF_NAME}"
-          test "${tag}" = "v${version//:/.}"
-          git cat-file -e "${tag}^{tag}"
-          grep -q "^## ${version} — " CHANGELOG.md
-
-      - name: Espressif Xtensa toolchain — GNU as for the esp32 branch (no board in CI)
-        run: >-
-          mkdir -p ~/tools/xtensa
-          && curl -sSfL https://github.com/espressif/crosstool-NG/releases/download/esp-16.1.0_20260609/xtensa-esp-elf-16.1.0_20260609-x86_64-linux-gnu.tar.gz
-          | tar -xz -C ~/tools/xtensa
-
-      - name: Packages — tarantul brings the registry into tarantul/ (not in git)
-        # tarantul.json берёт реестр по SSH, ключа у CI нет: тот же публичный
-        # репозиторий — по https
-        run: >-
-          git config --global url."https://github.com/".insteadOf "git@github.com:"
-          && mkdir -p .cache/build/workbench
-          && bootstrap/saltic workbench/tarantul/main.saltic .cache/build/workbench/tarantul 268435456 x86_64
-          && .cache/build/workbench/tarantul get
-
-      - name: Global check — self-build, every test, host and platform at once
-        run: >-
-          mkdir -p .cache/build/workbench
-          && bootstrap/saltic workbench/check/global-check.saltic .cache/build/workbench/global-check 536870912 x86_64
-          && chmod +x .cache/build/workbench/global-check
-          && .cache/build/workbench/global-check
-
-      - name: Check the committed compiler is the fixed point
-        # сверяются сами компиляторы; паспорта (.txt) меняет самосборка на RV64 —
-        # время и процессор машины CI, байты компилятора от этого не зависят
-        run: |
-          git status --porcelain -- bootstrap/
-          test -z "$(git status --porcelain -- bootstrap/ | grep -v '\.txt$' || true)"
-
-  arm64-compiler:
-    name: ARM64 compiler
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    steps:
-      - name: Check out the release tag
-        uses: actions/checkout@v6.0.2
-        with:
-          persist-credentials: false
-
-      - name: Build the ARM64 compiler with the shelf compiler
-        run: >-
-          mkdir -p .cache/arm64
-          && bootstrap/saltic soul/toolchains/saltic/main.saltic .cache/arm64/saltic 536870912 arm64
-
-      - name: Hand the compiler to the ARM64 runner
-        uses: actions/upload-artifact@v4.6.2
-        with:
-          name: saltic-arm64
-          path: .cache/arm64/saltic
-
-  arm64:
-    name: ARM64 native
-    needs: arm64-compiler
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 360
-    steps:
-      - name: Check out the release tag
-        uses: actions/checkout@v6.0.2
-        with:
-          persist-credentials: false
-
-      - name: Take the ARM64 compiler
-        uses: actions/download-artifact@v4.3.0
-        with:
-          name: saltic-arm64
-          path: .cache/arm64
-
-      - name: Canon, edges and self-build on a real ARM64
-        # без эмулятора: канон и граничные случаи — те же эталоны, что у всех целей;
-        # компилятор собирает сам себя под ARM64 — байты те же, что у собранного на x86-64
-        shell: bash
-        run: |
-          set -euo pipefail
-          work=.cache/arm64
-          saltic="${work}/saltic"
-          chmod +x "${saltic}"
-          "${saltic}" soul/canonical/main.saltic "${work}/canonical" 67108864 arm64
-          cp tests/fixtures/input.txt "${work}/input.txt"
-          "${work}/canonical" "${work}/input.txt" "${work}/output.txt" > "${work}/stdout.txt"
-          cmp soul/canonical/checks/expected/output.txt "${work}/stdout.txt"
-          test "$(tr -d '[:space:]' < "${work}/output.txt")" = "pip:0"
-          "${saltic}" soul/canonical/edges/main.saltic "${work}/edges" 536870912 arm64
-          "${work}/edges" > "${work}/edges.txt"
-          cmp soul/canonical/checks/expected/edges.txt "${work}/edges.txt"
-          "${saltic}" soul/toolchains/saltic/main.saltic "${work}/saltic-again" 536870912 arm64
-          cmp "${saltic}" "${work}/saltic-again"
+  check:
+    name: Check — x86-64 и ARM64 (check.yml)
+    uses: ./.github/workflows/check.yml
+    secrets: inherit
 
   publish:
     name: Publish
-    needs: [verify, arm64]
+    needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -218,7 +112,7 @@ jobs:
 
   notify-finish:
     name: Notify finish
-    needs: [verify, arm64, publish]
+    needs: [check, publish]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -227,8 +121,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          VERIFY: ${{ needs.verify.result }}
-          ARM64: ${{ needs.arm64.result }}
+          CHECK: ${{ needs.check.result }}
           PUBLISH: ${{ needs.publish.result }}
         run: |
           token="$(tr -d '[:space:]' <<< "${TELEGRAM_BOT_TOKEN}")"
@@ -239,10 +132,8 @@ jobs:
           fi
           if [[ "${PUBLISH}" == "success" ]]; then
             status="✅ опубликован"
-          elif [[ "${VERIFY}" != "success" ]]; then
-            status="❌ проверка: ${VERIFY}"
-          elif [[ "${ARM64}" != "success" ]]; then
-            status="❌ arm64: ${ARM64}"
+          elif [[ "${CHECK}" != "success" ]]; then
+            status="❌ проверка (x86-64 или ARM64): ${CHECK}"
           else
             status="❌ публикация: ${PUBLISH}"
           fi
