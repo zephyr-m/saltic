@@ -8,6 +8,12 @@
 -- Аргументы в VALUE, ERROR, ARG2, ARG3. Результат — число с тегом (0 и выше).
 -- send и place на 4-байтном слове — NotSupported: msghdr и lseek+write
 -- собраны для слова в 8 байт.
+-- poll(fd, ms) -> yes/no (rt_platform_socket_poll, emit_poll): ppoll на один
+-- pollfd { fd, POLLIN } с timespec из ms — оба в кадре на стеке [pollfd 8 байт,
+-- timespec 2 × 8, …, ra]; секунды — вычитанием по 1000 (на rv32i деления нет),
+-- наносекунды — остаток × 1000 × 1000 сдвигами (thousand). Ответ ядра 1 — yes
+-- (POLLIN, POLLHUP или POLLERR: read сразу скажет, что там), 0 и EINTR — no,
+-- POLLNVAL (дескриптор не открыт) — Socket (как EBADF), ms < 0 — Socket (EINVAL).
 --
 -- append(billet) — все метки; emit_failed — rt_platform_socket_failed(VALUE −errno)
 
@@ -15,6 +21,7 @@ use core.group
 use compiler.contract.abi
 use core.system
 use compiler.gorn.backend
+use compiler.gorn.platform
 use compiler.gorn.backend.runtime.tails
 
 SEEK_SET = 0
@@ -34,6 +41,19 @@ CMSG_LEN = 72
 CMSG_LEVEL = 80
 CMSG_TYPE = 84
 CMSG_FD = 88
+
+POLL_FRAME_BYTES = 32
+POLL_EVENTS = 4
+POLL_RETURNED = 6
+POLL_TIMESPEC = 8
+POLL_TIMESPEC_BYTES = 16
+POLL_NANOSECONDS = 16
+POLL_IN = 1
+POLL_INVALID = 32
+MILLISECONDS = 1000
+INTERRUPTED = 4
+BAD_DESCRIPTOR = 9
+INVALID = 22
 
 WOULD_BLOCK = 11
 BROKEN_PIPE = 32
@@ -336,8 +356,78 @@ Socket = Box {
         out none
     }
 
+    skill thousand(billet, register) {
+        @executor = billet.executor
+        executor.shift_left(backend.SCRATCH3, register, 10)
+        executor.shift_left(backend.SCRATCH4, register, 4)
+        executor.sub(backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH4)
+        executor.shift_left(backend.SCRATCH4, register, 3)
+        executor.sub(register, backend.SCRATCH3, backend.SCRATCH4)
+        out none
+    }
+
+    skill emit_poll(billet) {
+        @endings = Tails {}
+        @executor = billet.executor
+        @words = billet.words
+        @frame = POLL_FRAME_BYTES / words.bytes
+        executor.label(platform.SOCKET_POLL)
+        enter(billet, frame)
+        number(billet, backend.SCRATCH0, backend.VALUE)
+        executor.store32(backend.SCRATCH0, backend.STACK, 0)
+        executor.load_immediate(backend.SCRATCH1, POLL_IN)
+        executor.store_half(backend.SCRATCH1, backend.STACK, POLL_EVENTS)
+        executor.load_immediate(backend.SCRATCH1, 0)
+        executor.store_half(backend.SCRATCH1, backend.STACK, POLL_RETURNED)
+        number(billet, backend.SCRATCH0, backend.ERROR)
+        executor.load_immediate(backend.VALUE, -INVALID)
+        executor.branch_negative(backend.SCRATCH0, ".L_socket_poll_done")
+        executor.load_immediate(backend.SCRATCH2, 0)
+        executor.load_immediate(backend.SCRATCH1, MILLISECONDS)
+        executor.label(".L_socket_poll_second")
+        executor.branch_less(backend.SCRATCH0, backend.SCRATCH1, ".L_socket_poll_split")
+        executor.sub(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
+        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.jump(".L_socket_poll_second")
+        executor.label(".L_socket_poll_split")
+        thousand(billet, backend.SCRATCH0)
+        thousand(billet, backend.SCRATCH0)
+        drum (POLL_TIMESPEC_BYTES / words.bytes) {
+            executor.store_zero(backend.STACK, POLL_TIMESPEC + words.bytes * beat)
+        }
+        executor.store(backend.SCRATCH2, backend.STACK, POLL_TIMESPEC)
+        executor.store(backend.SCRATCH0, backend.STACK, POLL_NANOSECONDS)
+        executor.move(backend.VALUE, backend.STACK)
+        executor.load_immediate(backend.ERROR, 1)
+        executor.add_immediate(backend.ARG2, backend.STACK, POLL_TIMESPEC)
+        executor.load_immediate(backend.ARG3, 0)
+        executor.load_immediate(backend.ARG4, 0)
+        executor.syscall(system.SYSCALL_PPOLL)
+        executor.load_immediate(backend.SCRATCH0, -INTERRUPTED)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH0, ".L_socket_poll_no")
+        executor.branch_negative(backend.VALUE, ".L_socket_poll_done")
+        executor.branch_zero(backend.VALUE, ".L_socket_poll_no")
+        executor.load_half(backend.SCRATCH0, backend.STACK, POLL_RETURNED)
+        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, POLL_INVALID)
+        executor.load_immediate(backend.VALUE, -BAD_DESCRIPTOR)
+        executor.branch_nonzero(backend.SCRATCH0, ".L_socket_poll_done")
+        executor.load_immediate(backend.VALUE, abi.YES)
+        executor.jump(".L_socket_poll_done")
+        executor.label(".L_socket_poll_no")
+        executor.load_immediate(backend.VALUE, abi.NO)
+        executor.label(".L_socket_poll_done")
+        executor.load(backend.RETURN, backend.STACK, words.bytes * (frame - 1))
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * frame)
+        executor.branch_negative(backend.VALUE, ".L_socket_poll_failed")
+        endings.succeeded(billet)
+        executor.label(".L_socket_poll_failed")
+        executor.jump("rt_platform_socket_failed")
+        out none
+    }
+
     skill append(billet) {
         emit_failed(billet)
+        emit_poll(billet)
         emit_open(billet)
         emit_connect(billet)
         emit_write(billet)
