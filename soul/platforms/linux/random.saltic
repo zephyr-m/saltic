@@ -1,0 +1,68 @@
+-- random — случайные байты ядра Linux для core.process.random:
+-- rt_platform_process_random (VALUE = буфер core.bytes) -> число байт буфера.
+-- getrandom(адрес, осталось, флаги 0) в цикле, пока буфер не заполнен целиком
+-- (ядро вправе отдать меньше просимого); EINTR — повтор, ENOSYS — ядро без
+-- getrandom — ERROR_NOT_SUPPORTED, прочий отказ — ERROR_RANDOM; пустой буфер —
+-- 0 без вызова ядра. Кадр — у ребёнка process (enter, finish_process, failure):
+-- [курсор, осталось, всего, ra].
+--
+-- Random { calls } — append(billet) с меткой rt_platform_process_random
+
+use core.system
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.platform
+use platforms.linux.process
+
+INTERRUPTED = 4
+NO_CALL = 38
+FRAME = 4
+CURSOR = 0
+LEFT = 1
+TOTAL = 2
+MORE = ".L_random_more"
+DONE = ".L_random_done"
+MISSING = ".L_random_missing"
+FAILED = ".L_random_failed"
+
+Random = Box {
+    calls = Process {}
+
+    skill append(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(platform.PROCESS_RANDOM)
+        calls.enter(billet, FRAME)
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes * LEFT)
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes * TOTAL)
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, words.payload + words.string_data)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes * CURSOR)
+        executor.label(MORE)
+        executor.load(backend.ERROR, backend.STACK, words.bytes * LEFT)
+        executor.branch_zero(backend.ERROR, DONE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * CURSOR)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.syscall(system.SYSCALL_GETRANDOM)
+        executor.load_immediate(backend.SCRATCH0, -INTERRUPTED)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH0, MORE)
+        executor.load_immediate(backend.SCRATCH0, -NO_CALL)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH0, MISSING)
+        executor.branch_negative(backend.VALUE, FAILED)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * CURSOR)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes * CURSOR)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * LEFT)
+        executor.sub(backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes * LEFT)
+        executor.jump(MORE)
+        executor.label(DONE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * TOTAL)
+        calls.tag_number(billet)
+        calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
+        calls.failure(billet, MISSING, FRAME, abi.ERROR_NOT_SUPPORTED)
+        calls.failure(billet, FAILED, FRAME, abi.ERROR_RANDOM)
+        out none
+    }
+}
