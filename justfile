@@ -19,7 +19,7 @@ bootstrap-refresh source="soul/toolchains/saltic/main.saltic": _dirs
 # самосборка RV64 и ARM64); быстрая без виртуалок — just quick. В nix develop — один раз на
 # всю проверку: девять входов разом портили .git/index на незакоммиченном дереве.
 global-check: _dirs (tarantul "get")
-    bootstrap/saltic workbench/check/global-check.saltic .cache/build/workbench/global-check 536870912 x86_64
+    bootstrap/saltic workbench/check/global/main.saltic .cache/build/workbench/global-check 536870912 x86_64
     nix --extra-experimental-features "nix-command flakes" develop --command env SALTIC_FOREIGN=1 .cache/build/workbench/global-check
 
 # Сервер MCP saltic_* для агента (.mcp.json): собирает lens и mcp с полки, потом
@@ -40,7 +40,7 @@ profile file *args: _dirs (tarantul "get")
     sort -rn .cache/build/workbench/profile.txt | head -30
 
 bench: _dirs
-    bootstrap/saltic workbench/bench.saltic .cache/build/workbench/bench-run 268435456 x86_64
+    bootstrap/saltic workbench/check/speed/bench.saltic .cache/build/workbench/bench-run 268435456 x86_64
     .cache/build/workbench/bench-run
 
 # Реестр адаптеров (registry/adapters/adapters.txt): паспорт, код через lens,
@@ -49,11 +49,11 @@ bench: _dirs
 # сверяется его рабочая копия, по умолчанию ../saltic-registry.
 registry folder="../saltic-registry": _dirs
     bootstrap/saltic workbench/agent/lens/main.saltic .cache/build/workbench/lens.part 1073741824 x86_64  && mv .cache/build/workbench/lens.part .cache/build/workbench/lens
-    bootstrap/saltic workbench/registry.saltic .cache/build/workbench/registry 268435456 x86_64
+    bootstrap/saltic workbench/check/registry.saltic .cache/build/workbench/registry 268435456 x86_64
     cd "$1" && SALTIC_HOME="{{justfile_directory()}}" "{{justfile_directory()}}/.cache/build/workbench/registry"
 
 pace: _dirs
-    bootstrap/saltic workbench/check/pace.saltic .cache/build/workbench/pace 536870912 x86_64
+    bootstrap/saltic workbench/check/speed/pace.saltic .cache/build/workbench/pace 536870912 x86_64
     .cache/build/workbench/pace
 
 limits: _dirs
@@ -84,11 +84,11 @@ release-draft base="": _dirs
     .cache/build/workbench/release-draft "$1"
 
 same-source: _dirs (tarantul "get")
-    bootstrap/saltic workbench/check/same-source.saltic .cache/build/workbench/same-source-check 536870912 x86_64
+    bootstrap/saltic workbench/check/same/same-source.saltic .cache/build/workbench/same-source-check 536870912 x86_64
     .cache/build/workbench/same-source-check
 
 x86-golden mode="": _dirs
-    bootstrap/saltic workbench/check/x86-encoder-golden.saltic .cache/build/workbench/x86-encoder-golden 536870912 x86_64
+    bootstrap/saltic workbench/check/golden/x86-encoder-golden.saltic .cache/build/workbench/x86-encoder-golden 536870912 x86_64
     .cache/build/workbench/x86-encoder-golden "$1"
 
 # Пакеты проекта (tarantul.json, замок tarantul.lock) в tarantul/: `just tarantul` — привезти,
@@ -108,15 +108,15 @@ esp32: _dirs (tarantul "get")
 # свой файл).
 entries: _dirs (tarantul "get")
     bootstrap/saltic workbench/agent/lens/main.saltic .cache/build/workbench/lens.part 1073741824 x86_64 && mv .cache/build/workbench/lens.part .cache/build/workbench/lens
-    bootstrap/saltic workbench/check/entries.saltic .cache/build/workbench/entries-check 268435456 x86_64
+    bootstrap/saltic workbench/check/global/entries.saltic .cache/build/workbench/entries-check 268435456 x86_64
     .cache/build/workbench/entries-check
 
 arm64-golden mode="": _dirs
-    bootstrap/saltic workbench/check/arm64-encoder-golden.saltic .cache/build/workbench/arm64-encoder-golden 536870912 x86_64
+    bootstrap/saltic workbench/check/golden/arm64-encoder-golden.saltic .cache/build/workbench/arm64-encoder-golden 536870912 x86_64
     .cache/build/workbench/arm64-encoder-golden "$1"
 
 same *sources: _dirs
-    bootstrap/saltic workbench/check/same.saltic .cache/build/workbench/same-check 536870912 x86_64
+    bootstrap/saltic workbench/check/same/main.saltic .cache/build/workbench/same-check 536870912 x86_64
     .cache/build/workbench/same-check "$*"
 
 # Родной x86_64 без SALTIC_FOREIGN — без Nix shell; чужие хосты — в нём (qemu).

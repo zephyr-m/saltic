@@ -4,7 +4,7 @@
 Зэф, github.com/zephyr-m/mRpc, `SPEC.md`). Решение автора 04.11.2026:
 дописать в спецификацию; пока раздел живёт здесь, перенос — пункт в
 [PLAN.md](../plan/PLAN.md), «После первого свистка → Инструменты». Реализация в Saltic: `soul/craft/protocols/mrpc/main.saltic`
-(агент Acer и программы с сетью), мост `workbench/acer/mrpc_bridge.py`.
+(агент Acer и программы с сетью), мост `workbench/hosts/acer/mrpc_bridge.py`.
 
 Ключевые слова MUST / SHOULD / MAY — по RFC 2119, как во всей спецификации.
 

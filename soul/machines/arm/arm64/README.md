@@ -32,7 +32,7 @@
 | Переходы, вызовы, адреса меток (adrp + add), правки `Fixups`, вызов ядра | `control` |
 | Linux: вход `arm64_start` (x28 = sp, прыжок на `_start`) | `platform` |
 | ELF64 AArch64 — общий с RV64 | `../../linker/elf64.saltic` |
-| Эталоны кодировщика и сверка с GNU as | `tests/arm64-encoder.saltic`, `workbench/check/arm64-encoder-golden.saltic` |
+| Эталоны кодировщика и сверка с GNU as | `tests/arm64-encoder.saltic`, `workbench/check/golden/arm64-encoder-golden.saltic` |
 
 Роли (решение автора 12.11.2026): `VALUE`, `ERROR`, `ARG2…ARG7` — x0…x7,
 `SCRATCH0…SCRATCH5` — x9…x14, `HEAP_TOP`, `ESCAPE_BOTTOM`, `REGION_MARK`,

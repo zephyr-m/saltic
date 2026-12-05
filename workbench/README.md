@@ -51,6 +51,6 @@ workbench/
 | `registry.saltic` | `just registry`: реестр адаптеров `registry/adapters/adapters.txt` — паспорт и его поля, `lens check` кода, эффекты и идентификаторы против кода; индекс — `registry/adapters/index.json`. Устройство — `registry/adapters/README.md` |
 | `release-draft.saltic` | `just release-draft [F:B:C]`: черновик релиза по Football Versioning — коммиты с последнего тега по префиксам, счёт и раздел CHANGELOG в `.cache/build/release-draft.md` |
 | `stamp.saltic` | Время `[ЧЧ:ММ:СС]` у каждой строки вывода скриптов; провал команды — код 1 и «ошибка: StampedFailed» |
-| `kit.saltic` | Общее у проверок, `bootstrap/` и `tests/`: строка со временем, запуск, сравнение файлов по байтам, сортировка, хвост журнала. `use workbench.kit` |
+| `kit.saltic` | Общее у проверок, `bootstrap/` и `tests/`: строка со временем, запуск, сравнение файлов по байтам, сортировка, хвост журнала. `use workbench.check.kit` |
 
 Тяжёлые проверки (`global-check`, `same`, `same-source`) запускает автор.
