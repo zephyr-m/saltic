@@ -18,19 +18,16 @@
 -- program() — цикл запросов
 -- answer(line) -> строка ответа или "" (уведомление, не JSON)
 -- Внутри: tools — список инструментов; call(name, args) -> [текст, ошибка];
---     words(item, name) -> строка аргумента; plain(text) — json.Text в UTF-8;
---     build(args), problems(output) — сборка; reply / failure — обёртки JSON-RPC
--- Mcp — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
+--     протокол (разбор, initialize, tools/list, ответы) — craft.protocols.mcp (wire);
+--     build(args), problems(output) — сборка
+-- LensServer — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
 
 use io
 use io.file
 use core.str
 use core.group
 use core.process
-use craft.protocols.data.json
-use craft.protocols.data.json.value
-use craft.protocols.data.json.reader
-use craft.protocols.data.json.writer
+use craft.protocols.mcp
 use workbench.agent.mcp.edit
 use workbench.agent.mcp.run
 
@@ -41,18 +38,14 @@ COMPILER = "bootstrap/saltic"
 LENS = ".cache/build/workbench/lens"
 BUILD_HEAP = "67108864"
 TARGETS = ["x86_64", "x86_64-uefi", "rv64", "rv32i"]
-VERSION = "2025-06-18"
-NO_METHOD = -32601
 
 Reading = Box {
     ended = no
 }
-Mcp = Box {
+LensServer = Box {
     edit_ops = Edit {},
     run_ops = Run {},
-    reader_ops = Reader {},
-    value_ops = Value {},
-    writer_ops = Writer {}
+    wire = Mcp {}
 
     skill lens(command, subject) {
         @done = process.capture([LENS, command, subject], "", [])
@@ -63,71 +56,18 @@ Mcp = Box {
         out text
     }
 
-    skill plain(text) {
-        @made = ""
-        drum (text.units) {
-            @unit = group.get(text.units, beat)
-            (unit < 128) {
-                made = str.concat(made, str.from_byte(unit))
-            }
-            (unit >= 128) {
-                (unit < 2048) {
-                    made = str.concat(made, str.concat(str.from_byte(192 + unit / 64), str.from_byte(128 + unit % 64)))
-                }
-                (unit >= 2048) {
-                    (unit < 65536) {
-                        made = str.concat(made, str.concat(str.from_byte(224 + unit / 4096), str.concat(str.from_byte(128 + unit / 64 % 64), str.from_byte(128 + unit % 64))))
-                    }
-                    (unit >= 65536) {
-                        made = str.concat(made, str.concat(str.concat(str.from_byte(240 + unit / 262144), str.from_byte(128 + unit / 4096 % 64)), str.concat(str.from_byte(128 + unit / 64 % 64), str.from_byte(128 + unit % 64))))
-                    }
-                }
-            }
-        }
-        out made
-    }
-
-    skill words(item, name) {
-        @found = value_ops.get(item, name)
-        (found.found == no) {
-            out ""
-        }
-        (value_ops.is_kind(found.value, json.JsonKind.STRING) == no) {
-            out ""
-        }
-        out plain(found.value.string)
-    }
-
-    skill shape(names, required) {
-        @properties = []
-        drum (names) {
-            @name = group.get(names, beat)
-            properties = group.add(properties, value_ops.field(name, value_ops.object([value_ops.field("type", value_ops.string("string"))])))
-        }
-        @must = []
-        drum (required) {
-            @entry = group.get(required, beat)
-            must = group.add(must, value_ops.string(entry))
-        }
-        out value_ops.object([value_ops.field("type", value_ops.string("object")), value_ops.field("properties", value_ops.object(properties)), value_ops.field("required", value_ops.array(must))])
-    }
-
-    skill tool(name, about, shaped) {
-        out value_ops.object([value_ops.field("name", value_ops.string(name)), value_ops.field("description", value_ops.string(about)), value_ops.field("inputSchema", shaped)])
-    }
-
     skill tools() {
-        out value_ops.array([
-            tool("saltic_check", "Проверить Saltic без сборки (разбор и чекер, числа 61-битные): file — путь от корня репозитория или code — текст программы. Ответ: «ok» или строки «код|строка|столбец|текст».", shape(["file", "code"], [])),
-            tool("saltic_api", "Публичное лицо модуля: шапка (по канону в ней описан модуль) и все skill, Box и константы верхнего уровня. module — путь к файлу или имя через точки (core.group, os.screen.graphics).", shape(["module"], ["module"])),
-            tool("saltic_find", "Где определено имя (skill, Box, константа) и где встречается вызовом или полем, по *.saltic из git (кроме .archive).", shape(["name"], ["name"])),
-            tool("saltic_map", "Карта проекта по уровням — начинать поиск с неё, а не с чтения исходников: path — папка (registry, registry/libraries, registry/libraries/tls13, soul/seed, soft …; registry и soft ищутся и в соседних репозиториях). Ответ: строка на ребёнка — пакет (назначение из паспорта, сколько модулей, кого берёт), папка (сколько модулей, назначение её main) или модуль (хозяин, сколько навыков, первая строка шапки). Дальше — saltic_api на нужный модуль.", shape(["path"], ["path"])),
-            tool("saltic_build", "Собрать файл компилятором с полки: target — x86_64, x86_64-uefi, rv64, rv32i; output — куда (по умолчанию .cache/build/lens/<имя>); heap — куча в байтах. Ответ: путь собранного или ошибки списком.", shape(["file", "target", "output", "heap"], ["file", "target"])),
-            tool("saltic_edit", "Правка файла с проверкой: old — кусок, который встречается ровно раз, заменяется на new; old пусто — файл целиком становится new. После записи — проверка lens (разбор, чекер, лимиты канона) в ответе. Не откатывает.", shape(["file", "old", "new"], ["file", "new"])),
-            tool("saltic_rename", "Переименовать имя целиком (не часть другого слова) во всех *.saltic из git, кроме .archive, вместе с комментариями; каждый тронутый файл проверяется.", shape(["old", "new"], ["old", "new"])),
-            tool("saltic_run", "Собрать файл под Linux x86-64 и запустить (не дольше 20 с): input — что подать на ввод, heap — куча. Ответ: вывод и код выхода или ошибки сборки.", shape(["file", "input", "heap"], ["file"])),
-            tool("saltic_test", "Прогнать tests/<name>.saltic под Linux x86-64: сверка с tests/expected/<name>.txt, если он есть, иначе провалы [FAIL] и итог.", shape(["name"], ["name"]))
-        ])
+        out [
+            wire.tool("saltic_check", "Проверить Saltic без сборки (разбор и чекер, числа 61-битные): file — путь от корня репозитория или code — текст программы. Ответ: «ok» или строки «код|строка|столбец|текст».", wire.shape(["file", "code"], [])),
+            wire.tool("saltic_api", "Публичное лицо модуля: шапка (по канону в ней описан модуль) и все skill, Box и константы верхнего уровня. module — путь к файлу или имя через точки (core.group, os.screen.graphics).", wire.shape(["module"], ["module"])),
+            wire.tool("saltic_find", "Где определено имя (skill, Box, константа) и где встречается вызовом или полем, по *.saltic из git (кроме .archive).", wire.shape(["name"], ["name"])),
+            wire.tool("saltic_map", "Карта проекта по уровням — начинать поиск с неё, а не с чтения исходников: path — папка (registry, registry/libraries, registry/libraries/tls13, soul/seed, soft …; registry и soft ищутся и в соседних репозиториях). Ответ: строка на ребёнка — пакет (назначение из паспорта, сколько модулей, кого берёт), папка (сколько модулей, назначение её main) или модуль (хозяин, сколько навыков, первая строка шапки). Дальше — saltic_api на нужный модуль.", wire.shape(["path"], ["path"])),
+            wire.tool("saltic_build", "Собрать файл компилятором с полки: target — x86_64, x86_64-uefi, rv64, rv32i; output — куда (по умолчанию .cache/build/lens/<имя>); heap — куча в байтах. Ответ: путь собранного или ошибки списком.", wire.shape(["file", "target", "output", "heap"], ["file", "target"])),
+            wire.tool("saltic_edit", "Правка файла с проверкой: old — кусок, который встречается ровно раз, заменяется на new; old пусто — файл целиком становится new. После записи — проверка lens (разбор, чекер, лимиты канона) в ответе. Не откатывает.", wire.shape(["file", "old", "new"], ["file", "new"])),
+            wire.tool("saltic_rename", "Переименовать имя целиком (не часть другого слова) во всех *.saltic из git, кроме .archive, вместе с комментариями; каждый тронутый файл проверяется.", wire.shape(["old", "new"], ["old", "new"])),
+            wire.tool("saltic_run", "Собрать файл под Linux x86-64 и запустить (не дольше 20 с): input — что подать на ввод, heap — куча. Ответ: вывод и код выхода или ошибки сборки.", wire.shape(["file", "input", "heap"], ["file"])),
+            wire.tool("saltic_test", "Прогнать tests/<name>.saltic под Linux x86-64: сверка с tests/expected/<name>.txt, если он есть, иначе провалы [FAIL] и итог.", wire.shape(["name"], ["name"]))
+        ]
     }
 
     skill problems(output) {
@@ -150,8 +90,8 @@ Mcp = Box {
     }
 
     skill build(args) {
-        @source = words(args, "file")
-        @target = words(args, "target")
+        @source = wire.words(args, "file")
+        @target = wire.words(args, "target")
         (group.contains(TARGETS, target) == no) {
             @listed = str.join(TARGETS, ", ")
             out ["цель — одна из {listed}", yes]
@@ -162,11 +102,11 @@ Mcp = Box {
         (target == "x86_64-uefi") {
             name = "{name}.efi"
         }
-        @output = words(args, "output")
+        @output = wire.words(args, "output")
         (str.bytes(output) == 0) {
             output = "{BUILT}/{name}"
         }
-        @heap = words(args, "heap")
+        @heap = wire.words(args, "heap")
         (str.bytes(heap) == 0) {
             heap = BUILD_HEAP
         }
@@ -188,8 +128,8 @@ Mcp = Box {
     skill call(name, args) {
         pick {
             (name == "saltic_check") {
-                @path = words(args, "file")
-                @code = words(args, "code")
+                @path = wire.words(args, "file")
+                @code = wire.words(args, "code")
                 (str.bytes(code) > 0) {
                     process.run(["mkdir", "-p", WORK], "", [])
                     file.write(SNIPPET, code)
@@ -202,93 +142,62 @@ Mcp = Box {
                 out [text, ((text == "ok") == no)]
             }
             (name == "saltic_api") {
-                @text = lens("api", words(args, "module"))
+                @text = lens("api", wire.words(args, "module"))
                 out [text, (str.starts_with(text, "модуль не найден") == yes)]
             }
             (name == "saltic_find") {
-                out [lens("find", words(args, "name")), no]
+                out [lens("find", wire.words(args, "name")), no]
             }
             (name == "saltic_map") {
-                @text = lens("map", words(args, "path"))
+                @text = lens("map", wire.words(args, "path"))
                 out [text, (str.starts_with(text, "нет папки") == yes)]
             }
             (name == "saltic_build") {
                 out build(args)
             }
             (name == "saltic_edit") {
-                out edit_ops.apply(words(args, "file"), words(args, "old"), words(args, "new"))
+                out edit_ops.apply(wire.words(args, "file"), wire.words(args, "old"), wire.words(args, "new"))
             }
             (name == "saltic_rename") {
-                out edit_ops.rename(words(args, "old"), words(args, "new"))
+                out edit_ops.rename(wire.words(args, "old"), wire.words(args, "new"))
             }
             (name == "saltic_run") {
-                out run_ops.launch(words(args, "file"), words(args, "input"), words(args, "heap"))
+                out run_ops.launch(wire.words(args, "file"), wire.words(args, "input"), wire.words(args, "heap"))
             }
             (name == "saltic_test") {
-                out run_ops.test(words(args, "name"))
+                out run_ops.test(wire.words(args, "name"))
             }
         }
         out ["нет инструмента {name}", yes]
     }
 
-    skill reply(id, result) {
-        out writer_ops.encode(value_ops.object([value_ops.field("jsonrpc", value_ops.string("2.0")), value_ops.field("id", id), value_ops.field("result", result)]))
-    }
-
-    skill mcp_failure(id, code, message) {
-        @problem = value_ops.object([value_ops.field("code", value_ops.number(code)), value_ops.field("message", value_ops.string(message))])
-        out writer_ops.encode(value_ops.object([value_ops.field("jsonrpc", value_ops.string("2.0")), value_ops.field("id", id), value_ops.field("error", problem)]))
-    }
 
     skill answer(line) {
-        @read = reader_ops.parse(line)
-        (read.ok == no) {
+        @asked = wire.request_of(line)
+        (((asked.ok == yes) ○ (asked.has_id == yes)) == no) {
             out ""
         }
-        @request = read.value
-        @id = value_ops.get(request, "id")
-        (id.found == no) {
-            out ""
-        }
-        @method = words(request, "method")
-        @params = value_ops.get(request, "params")
         pick {
-            (method == "initialize") {
-                @version = VERSION
-                (params.found == yes) {
-                    @asked = words(params.value, "protocolVersion")
-                    (str.bytes(asked) > 0) {
-                        version = asked
-                    }
-                }
-                out reply(id.value, value_ops.object([value_ops.field("protocolVersion", value_ops.string(version)), value_ops.field("capabilities", value_ops.object([value_ops.field("tools", value_ops.object([]))])), value_ops.field("serverInfo", value_ops.object([value_ops.field("name", value_ops.string("saltic-lens")), value_ops.field("version", value_ops.string("2.0"))]))]))
+            (asked.method == "initialize") {
+                out wire.initialized(asked, "saltic-lens", "2.0")
             }
-            (method == "ping") {
-                out reply(id.value, value_ops.object([]))
+            (asked.method == "ping") {
+                out wire.pong(asked)
             }
-            (method == "tools/list") {
-                out reply(id.value, value_ops.object([value_ops.field("tools", tools())]))
+            (asked.method == "tools/list") {
+                out wire.listed(asked, tools())
             }
-            (method == "tools/call") {
-                (params.found == no) {
-                    out mcp_failure(id.value, NO_METHOD, "нет params")
-                }
-                @args = value_ops.get(params.value, "arguments")
-                @given = value_ops.object([])
-                (args.found == yes) {
-                    given = args.value
-                }
-                @done = call(words(params.value, "name"), given)
-                @content = value_ops.array([value_ops.object([value_ops.field("type", value_ops.string("text")), value_ops.field("text", value_ops.string(group.get(done, 0)))])])
-                out reply(id.value, value_ops.object([value_ops.field("content", content), value_ops.field("isError", value_ops.answer_value(group.get(done, 1)))]))
+            (asked.method == "tools/call") {
+                @done = call(asked.tool, asked.arguments)
+                out wire.called(asked, group.get(done, 0), group.get(done, 1))
             }
         }
-        out mcp_failure(id.value, NO_METHOD, "нет метода {method}")
+        out wire.refused(asked, mcp.NO_METHOD, "нет метода {asked.method}")
     }
 }
 
 program() {
-    @mcp_tool = Mcp {}
+    @mcp_tool = LensServer {}
     @reading = Reading {}
     always {
         @line = io.read_line() rescue |err| {

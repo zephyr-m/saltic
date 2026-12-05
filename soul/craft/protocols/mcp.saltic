@@ -1,0 +1,137 @@
+-- mcp — каркас MCP (Model Context Protocol) по stdio (решение автора 06.12.2026:
+-- один протокол на все серверы агентов — lens в языке, index в софте): строка
+-- JSON-RPC на вводе → McpRequest, ответы — строки JSON. Инструменты и их работа —
+-- у сервера; каркас только разбирает и собирает.
+--
+-- McpRequest { ok, method, id, has_id, params, has_params, tool, arguments } —
+--     разобранная строка; ok = no — не JSON; has_id = no — уведомление (без ответа)
+-- Mcp { reader_ops, value_ops, writer_ops, words_ops }
+--     request_of(line) -> McpRequest
+--     words(item, name) -> строка поля item или «»
+--     shape(names, required) -> inputSchema из строковых полей
+--     tool(name, about, shaped) -> описание инструмента
+--     initialized(request, name, version) -> ответ на initialize
+--     listed(request, tools) -> ответ на tools/list (tools — группа описаний tool)
+--     called(request, said, failed) -> ответ инструмента (текст said, isError = failed)
+--     pong(request) -> ответ на ping; refused(request, code, message) -> ошибка
+-- Внутри: reply(request, result) -> строка ответа
+-- VERSION — версия протокола по умолчанию; NO_METHOD — код «нет метода»
+
+use core.str
+use core.group
+use craft.protocols.data.json
+use craft.protocols.data.json.value
+use craft.protocols.data.json.reader
+use craft.protocols.data.json.writer
+use craft.protocols.data.json.text
+
+VERSION = "2025-06-18"
+NO_METHOD = -32601
+
+McpRequest = Box {
+    ok = no,
+    method = "",
+    id = json.Value {},
+    has_id = no,
+    params = json.Value {},
+    has_params = no,
+    tool = "",
+    arguments = json.Value {}
+}
+
+Mcp = Box {
+    reader_ops = Reader {},
+    value_ops = Value {},
+    writer_ops = Writer {},
+    words_ops = Text {}
+
+    skill words(item, name) {
+        @found = value_ops.get(item, name)
+        (found.found == no) {
+            out ""
+        }
+        (value_ops.is_kind(found.value, json.JsonKind.STRING) == no) {
+            out ""
+        }
+        out words_ops.utf8(found.value.string)
+    }
+
+    skill request_of(line) {
+        @read = reader_ops.parse(line)
+        (read.ok == no) {
+            out McpRequest {}
+        }
+        @asked = read.value
+        @id = value_ops.get(asked, "id")
+        @params = value_ops.get(asked, "params")
+        @tool = ""
+        @arguments = value_ops.object([])
+        (params.found == yes) {
+            tool = words(params.value, "name")
+            @given = value_ops.get(params.value, "arguments")
+            (given.found == yes) {
+                arguments = given.value
+            }
+        }
+        out McpRequest {
+            ok = yes,
+            method = words(asked, "method"),
+            id = id.value,
+            has_id = id.found,
+            params = params.value,
+            has_params = params.found,
+            tool = tool,
+            arguments = arguments
+        }
+    }
+
+    skill shape(names, required) {
+        @properties = []
+        drum (names) {
+            @name = group.get(names, beat)
+            properties = group.add(properties, value_ops.field(name, value_ops.object([value_ops.field("type", value_ops.string("string"))])))
+        }
+        @must = []
+        drum (required) {
+            must = group.add(must, value_ops.string(group.get(required, beat)))
+        }
+        out value_ops.object([value_ops.field("type", value_ops.string("object")), value_ops.field("properties", value_ops.object(properties)), value_ops.field("required", value_ops.array(must))])
+    }
+
+    skill tool(name, about, shaped) {
+        out value_ops.object([value_ops.field("name", value_ops.string(name)), value_ops.field("description", value_ops.string(about)), value_ops.field("inputSchema", shaped)])
+    }
+
+    skill reply(request, result) {
+        out writer_ops.encode(value_ops.object([value_ops.field("jsonrpc", value_ops.string("2.0")), value_ops.field("id", request.id), value_ops.field("result", result)]))
+    }
+
+    skill initialized(request, name, version) {
+        @protocol = VERSION
+        (request.has_params == yes) {
+            @asked = words(request.params, "protocolVersion")
+            (str.bytes(asked) > 0) {
+                protocol = asked
+            }
+        }
+        out reply(request, value_ops.object([value_ops.field("protocolVersion", value_ops.string(protocol)), value_ops.field("capabilities", value_ops.object([value_ops.field("tools", value_ops.object([]))])), value_ops.field("serverInfo", value_ops.object([value_ops.field("name", value_ops.string(name)), value_ops.field("version", value_ops.string(version))]))]))
+    }
+
+    skill listed(request, tools) {
+        out reply(request, value_ops.object([value_ops.field("tools", value_ops.array(tools))]))
+    }
+
+    skill called(request, said, failed) {
+        @content = value_ops.array([value_ops.object([value_ops.field("type", value_ops.string("text")), value_ops.field("text", value_ops.string(said))])])
+        out reply(request, value_ops.object([value_ops.field("content", content), value_ops.field("isError", value_ops.answer_value(failed))]))
+    }
+
+    skill pong(request) {
+        out reply(request, value_ops.object([]))
+    }
+
+    skill refused(request, code, message) {
+        @problem = value_ops.object([value_ops.field("code", value_ops.number(code)), value_ops.field("message", value_ops.string(message))])
+        out writer_ops.encode(value_ops.object([value_ops.field("jsonrpc", value_ops.string("2.0")), value_ops.field("id", request.id), value_ops.field("error", problem)]))
+    }
+}
