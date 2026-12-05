@@ -1,0 +1,248 @@
+-- map — карта проекта по уровням (решение автора 05.12.2026): агенту не читать
+-- исходники, чтобы найти нужное. Один запрос — одна папка: строка на ребёнка.
+-- Пакет — папка с паспортом *.passport.json: имя, title паспорта, сколько
+-- модулей, от кого зависит (use registry.… и use tarantul.… в его файлах).
+-- Папка — сколько модулей внутри и первая строка шапки её main.saltic. Модуль
+-- (.saltic) — первая строка шапки, хозяин (Box с навыками верхнего уровня) и
+-- сколько навыков. Строится из того, что лежит на диске, — новое видно сразу,
+-- ничего регистрировать не надо; кэша нет: читается только одна папка.
+-- Пути — от корня языка; "registry…" и "soft…" ищутся и в соседних
+-- репозиториях (../saltic-registry, ../saltic-soft). Копии в tarantul/, .git,
+-- .cache, .archive и __pycache__ не показываются.
+--
+-- Map { order } — order — tarantul.stamp (сортировка имён)
+--     charted(path) -> строки карты; папки нет — строка «нет папки …»
+-- Внутри: folder_found(path) -> путь на диске или ""; listed_folder(path) -> yes,
+--     если папка читается; shortened(text) — до WIDE; child_line(folder, name) ->
+--     строка ребёнка; module_line(path, name) / folder_line / package_line;
+--     first_comment(text) -> первая строка шапки; passport_of(folder) -> имя
+--     паспорта или ""; passport_title(text) -> title паспорта; modules_count(folder) ->
+--     модулей в папке; needs(folder) -> пакеты из use; SKIPPED — что не показывать
+
+use io.file
+use core.str
+use core.group
+use workbench.tarantul.stamp
+
+SKIPPED = [".git", ".cache", ".archive", "__pycache__", "tarantul", "node_modules"]
+WIDE = 140
+NEIGHBOURS = ["../saltic-registry/", "../saltic-soft/"]
+
+Map = Box {
+    order = Stamp {}
+
+    skill listed_folder(path) {
+        file.list(path) rescue |err| {
+            out no
+        }
+        out yes
+    }
+
+    skill folder_found(path) {
+        (listed_folder(path) == yes) {
+            out path
+        }
+        drum (NEIGHBOURS) {
+            @near = group.get(NEIGHBOURS, beat)
+            @other = "{near}{path}"
+            (listed_folder(other) == yes) {
+                out other
+            }
+        }
+        out ""
+    }
+
+    skill charted(path) {
+        @folder = folder_found(path)
+        (folder == "") {
+            out ["нет папки {path}"]
+        }
+        @names = file.list(folder)
+        @lines = ["карта {folder}"]
+        @folders = []
+        @files = []
+        drum (names) {
+            @name = group.get(names, beat)
+            (group.contains(SKIPPED, name) == no) {
+                (str.ends_with(name, ".saltic") == yes) {
+                    files = group.add(files, name)
+                }
+                (str.contains(name, ".") == no) {
+                    folders = group.add(folders, name)
+                }
+            }
+        }
+        @kept = order.sorted(folders)
+        drum (kept) {
+            @line = child_line(folder, group.get(kept, beat))
+            (str.bytes(line) > 0) {
+                lines = group.add(lines, line)
+            }
+        }
+        @listed = order.sorted(files)
+        drum (listed) {
+            @name = group.get(listed, beat)
+            lines = group.add(lines, module_line("{folder}/{name}", name))
+        }
+        out lines
+    }
+
+    skill child_line(folder, name) {
+        @inside = "{folder}/{name}"
+        @passport = passport_of(inside)
+        (str.bytes(passport) > 0) {
+            out package_line(inside, name, passport)
+        }
+        out folder_line(inside, name)
+    }
+
+    skill shortened(text) {
+        (str.bytes(text) > WIDE) {
+            @edge = WIDE
+            drum (4) {
+                @code = str.byte(text, edge)
+                (((code >= 128) ○ (code < 192)) == yes) {
+                    edge = edge - 1
+                }
+            }
+            @cut = str.slice(text, 0, edge)
+            out "{cut}…"
+        }
+        out text
+    }
+
+    skill first_comment(text) {
+        @lines = str.lines(text)
+        (group.count(lines) == 0) {
+            out ""
+        }
+        @first = group.get(lines, 0)
+        (str.starts_with(first, "-- ") == no) {
+            out ""
+        }
+        out str.slice(first, 3, str.bytes(first))
+    }
+
+    skill module_line(path, name) {
+        @text = file.read(path) rescue |err| {
+            out "  {name} — не читается"
+        }
+        @owner = ""
+        @skills = 0
+        @lines = str.lines(text)
+        drum (lines) {
+            @line = group.get(lines, beat)
+            (((str.contains(line, " = Box \{") == yes) ○ (str.starts_with(line, " ") == no)) == yes) {
+                owner = group.get(str.split(line, " "), 0)
+            }
+            (str.starts_with(str.trimmed(line), "skill ") == yes) {
+                skills = skills + 1
+            }
+        }
+        @who = ""
+        (str.bytes(owner) > 0) {
+            who = " · {owner}"
+        }
+        @said = first_comment(text)
+        out shortened("  {name}{who} · навыков {skills} — {said}")
+    }
+
+    skill modules_count(folder) {
+        @names = file.list(folder) rescue |err| {
+            out 0
+        }
+        @count = 0
+        drum (names) {
+            @name = group.get(names, beat)
+            @module = ((str.ends_with(name, ".saltic") == yes) ○ ((name == "main.saltic") == no))
+            @nested = ((str.contains(name, ".") == no) ○ (group.contains(SKIPPED, name) == no))
+            ((module ○○ nested) == yes) {
+                count = count + 1
+            }
+        }
+        out count
+    }
+
+    skill folder_line(inside, name) {
+        @head = file.read("{inside}/main.saltic") rescue |err| {
+            ""
+        }
+        @said = first_comment(head)
+        (str.bytes(said) > 0) {
+            said = " — {said}"
+        }
+        @inner = modules_count(inside)
+        out shortened("  {name}/ · модулей {inner}{said}")
+    }
+
+    skill passport_of(folder) {
+        @names = file.list(folder) rescue |err| {
+            out ""
+        }
+        drum (names) {
+            @name = group.get(names, beat)
+            (str.ends_with(name, ".passport.json") == yes) {
+                out name
+            }
+        }
+        out ""
+    }
+
+    skill passport_title(text) {
+        @parts = str.split(text, "\"title\": \"")
+        (group.count(parts) < 2) {
+            out ""
+        }
+        @rest = group.get(parts, 1)
+        out group.get(str.split(rest, "\""), 0)
+    }
+
+    skill needs(folder) {
+        @found = []
+        @names = file.list(folder) rescue |err| {
+            out []
+        }
+        drum (names) {
+            @name = group.get(names, beat)
+            (str.ends_with(name, ".saltic") == yes) {
+                @text = file.read("{folder}/{name}") rescue |missing| {
+                    ""
+                }
+                @lines = str.lines(text)
+                drum (lines) {
+                    @line = group.get(lines, beat)
+                    @wanted = ""
+                    (str.starts_with(line, "use tarantul.") == yes) {
+                        wanted = group.get(str.split(str.slice(line, 13, str.bytes(line)), "."), 0)
+                    }
+                    (str.starts_with(line, "use registry.libraries.") == yes) {
+                        wanted = group.get(str.split(str.slice(line, 23, str.bytes(line)), "."), 0)
+                    }
+                    (((str.bytes(wanted) > 0) ○ (group.contains(found, wanted) == no)) == yes) {
+                        found = group.add(found, wanted)
+                    }
+                }
+            }
+        }
+        out found
+    }
+
+    skill package_line(inside, name, passport) {
+        @card = file.read("{inside}/{passport}") rescue |err| {
+            ""
+        }
+        @title = passport_title(card)
+        (str.starts_with(title, "{name} — ") == yes) {
+            @lead = str.bytes(name) + str.bytes(" — ")
+            title = str.slice(title, lead, str.bytes(title))
+        }
+        @wanted = group.without(needs(inside), name)
+        @uses = ""
+        (group.count(wanted) > 0) {
+            @joined = str.join(wanted, ", ")
+            uses = " · берёт {joined}"
+        }
+        @inner = modules_count(inside)
+        out shortened("  {name}/ · пакет · модулей {inner}{uses} — {title}")
+    }
+}
