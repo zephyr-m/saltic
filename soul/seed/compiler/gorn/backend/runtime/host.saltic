@@ -4,6 +4,11 @@
 -- file_read / file_write / wait / firmware / call.
 -- Каждый навык берёт книжку (billet) и ничего не отдаёт, определяя метку rt_* в коде.
 -- Команды — методами billet.executor (договор backend), регистры — его роли.
+-- Метки: rt_platform_* — platform.*; rt_cpu_wait/fence/firmware/call — из договора
+--     (labels.target(intrinsic.Kind.CPU_…)); rt_alloc — memory.ALLOC; rt_value_text —
+--     value_text.VALUE_TEXT; rt_crash_report — crash.CRASH_REPORT; свои (rt_show, rt_newline,
+--     rt_error_text, rt_error_name_…, rt_missing_args, …) — константы сверху; внутри навыка —
+--     billet.fresh_label. Тексты rt_*_text (кладёт main, а main берёт host) — строками (цикл).
 --
 -- emit_newline(billet) — rt_newline
 -- emit_missing_args(billet) — rt_missing_args(VALUE n): «нужно n аргументов», выход 64
@@ -23,6 +28,7 @@
 
 use core.str
 use compiler.contract.abi
+use compiler.contract.intrinsic
 use compiler.gorn.machine.wide
 use core.system
 use compiler.gorn.backend.runtime.terminal
@@ -33,27 +39,40 @@ use compiler.gorn.backend
 use compiler.gorn.platform
 use compiler.gorn.backend.runtime.tails
 use compiler.gorn.backend.runtime.crash
+use compiler.gorn.backend.runtime.memory
+use compiler.gorn.backend.runtime.value_text
 use compiler.gorn.backend.cell
 
 ENVIRONMENT_LABEL = "saltic_environment"
+NEWLINE = "rt_newline"
+SHOW = "rt_show"
+ERROR_TEXT = "rt_error_text"
+ERROR_NAME = "rt_error_name_"
+ERROR_REASON = "rt_error_reason"
+MISSING_ARGS = "rt_missing_args"
+START_FAILURE = "rt_start_failure"
+ENVIRONMENT_CAPTURE = "rt_environment_capture"
+FILE_BYTES_TEXT = "rt_file_bytes_text"
 
 Host = Box {
     endings = Tails {},
     console = Terminal {},
     crashes = Crash {},
     wide_kit = Wide {},
-    cell_kit = Cell {}
+    cell_kit = Cell {},
+    labels = Intrinsic {}
 
     skill emit_newline(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_newline")
-        crashes.out_fd(billet, ".L_newline_fd")
+        @fd = billet.fresh_label("newline_fd")
+        executor.label(NEWLINE)
+        crashes.out_fd(billet, fd)
         executor.load_address(backend.ERROR, "rt_newline_text", 0)
         executor.load_immediate(backend.ARG2, 1)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.call("rt_platform_write")
+        executor.call(platform.WRITE)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
         endings.succeeded(billet)
@@ -63,15 +82,15 @@ Host = Box {
     skill emit_missing_args(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_missing_args")
+        executor.label(MISSING_ARGS)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.store(backend.VALUE, backend.STACK, words.bytes * 2)
         emit_show_text(billet, "rt_need_text")
         executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
-        executor.call("rt_show")
+        executor.call(SHOW)
         emit_show_text(billet, "rt_arguments_text")
-        executor.call("rt_newline")
+        executor.call(NEWLINE)
         executor.load_immediate(backend.VALUE, system.EXIT_MISSING_ARGUMENTS)
         executor.jump(platform.EXIT)
         out none
@@ -80,7 +99,8 @@ Host = Box {
     skill emit_start_failure(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_start_failure")
+        @named = billet.fresh_label("start_failure_named")
+        executor.label(START_FAILURE)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
@@ -88,19 +108,19 @@ Host = Box {
         executor.store(backend.VALUE, backend.STACK, words.bytes * 2)
         emit_show_text(billet, "rt_failure_text")
         executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
-        executor.call("rt_show")
+        executor.call(SHOW)
         executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
-        executor.call("rt_error_reason")
+        executor.call(ERROR_REASON)
         executor.load_immediate(backend.SCRATCH1, abi.NONE)
-        executor.branch_equal(backend.VALUE, backend.SCRATCH1, ".L_start_failure_named")
+        executor.branch_equal(backend.VALUE, backend.SCRATCH1, named)
         executor.store(backend.VALUE, backend.STACK, words.bytes)
         emit_show_text(billet, "rt_dash_text")
         executor.load(backend.VALUE, backend.STACK, words.bytes)
-        executor.call("rt_show")
-        executor.label(".L_start_failure_named")
-        executor.call("rt_newline")
+        executor.call(SHOW)
+        executor.label(named)
+        executor.call(NEWLINE)
         executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
-        executor.call("rt_crash_report")
+        executor.call(crash.CRASH_REPORT)
         executor.load_immediate(backend.VALUE, EXIT_FAILURE)
         executor.jump(platform.EXIT)
         out none
@@ -110,30 +130,31 @@ Host = Box {
         @executor = billet.executor
         executor.load_address(backend.VALUE, label, 0)
         executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
-        executor.call("rt_show")
+        executor.call(SHOW)
         out none
     }
 
     skill emit_cpu_firmware(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_cpu_firmware")
+        @done = billet.fresh_label("cpu_firmware_done")
+        executor.label(labels.target(intrinsic.Kind.CPU_FIRMWARE))
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
         executor.call(platform.FIRMWARE)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
-        executor.branch_nonzero(backend.ERROR, ".L_cpu_firmware_done")
+        executor.branch_nonzero(backend.ERROR, done)
         executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
-        executor.label(".L_cpu_firmware_done")
+        executor.label(done)
         executor.ret()
         out none
     }
 
     skill emit_cpu_wait(billet) {
         @executor = billet.executor
-        executor.label("rt_cpu_wait")
+        executor.label(labels.target(intrinsic.Kind.CPU_WAIT))
         executor.jump(platform.WAIT)
         out none
     }
@@ -141,7 +162,7 @@ Host = Box {
     skill emit_environment_capture(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_environment_capture")
+        executor.label(ENVIRONMENT_CAPTURE)
         executor.load(backend.SCRATCH0, backend.VALUE, 0)
         executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, 2)
         executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.shift)
@@ -156,7 +177,7 @@ Host = Box {
 
     skill emit_cpu_fence(billet) {
         @executor = billet.executor
-        executor.label("rt_cpu_fence")
+        executor.label(labels.target(intrinsic.Kind.CPU_FENCE))
         executor.fence()
         executor.load_immediate(backend.VALUE, abi.NONE)
         endings.succeeded(billet)
@@ -166,14 +187,17 @@ Host = Box {
     skill emit_file_bytes_text(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_file_bytes_text")
+        @copy = billet.fresh_label("file_bytes_text_copy")
+        @ready = billet.fresh_label("file_bytes_text_ready")
+        @value_at = billet.fresh_label("file_bytes_text_value")
+        executor.label(FILE_BYTES_TEXT)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 8)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 7)
         executor.store(backend.VALUE, backend.STACK, words.bytes * 6)
         executor.store(backend.ERROR, backend.STACK, words.bytes * 5)
         executor.store(backend.ARG2, backend.STACK, words.bytes * 4)
         executor.add_immediate(backend.VALUE, backend.ERROR, words.string_data + 1)
-        executor.call("rt_alloc")
+        executor.call(memory.ALLOC)
         executor.load_immediate(backend.SCRATCH0, abi.OBJECT_KIND_STRING)
         executor.store32(backend.SCRATCH0, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
         executor.load(backend.SCRATCH1, backend.STACK, words.bytes * 5)
@@ -183,22 +207,22 @@ Host = Box {
         executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
         executor.load(backend.SCRATCH2, backend.STACK, words.bytes * 2)
         executor.load_immediate(backend.SCRATCH3, 0)
-        executor.label(".L_file_bytes_text_copy")
-        executor.branch_equal(backend.SCRATCH3, backend.SCRATCH1, ".L_file_bytes_text_ready")
+        executor.label(copy)
+        executor.branch_equal(backend.SCRATCH3, backend.SCRATCH1, ready)
         executor.shift_left(backend.SCRATCH4, backend.SCRATCH3, words.shift)
         executor.add(backend.SCRATCH4, backend.SCRATCH0, backend.SCRATCH4)
         executor.load(backend.SCRATCH5, backend.SCRATCH4, words.payload + words.group_items)
         executor.load(backend.ARG2, backend.STACK, words.bytes * 4)
-        executor.branch_zero(backend.ARG2, ".L_file_bytes_text_value")
+        executor.branch_zero(backend.ARG2, value_at)
         executor.and_immediate(backend.SCRATCH5, backend.SCRATCH5, abi.PAYLOAD_MASK)
         executor.load(backend.SCRATCH5, backend.SCRATCH5, words.payload + words.box_fields + words.box_field_value)
-        executor.label(".L_file_bytes_text_value")
+        executor.label(value_at)
         executor.shift_right_signed(backend.SCRATCH5, backend.SCRATCH5, abi.TAG_SHIFT)
         executor.add(backend.SCRATCH4, backend.SCRATCH2, backend.SCRATCH3)
         executor.store_byte(backend.SCRATCH5, backend.SCRATCH4, words.payload + words.string_data)
         executor.add_immediate(backend.SCRATCH3, backend.SCRATCH3, 1)
-        executor.jump(".L_file_bytes_text_copy")
-        executor.label(".L_file_bytes_text_ready")
+        executor.jump(copy)
+        executor.label(ready)
         executor.add(backend.SCRATCH0, backend.SCRATCH2, backend.SCRATCH1)
         executor.store_byte_zero(backend.SCRATCH0, words.payload + words.string_data)
         executor.or_immediate(backend.VALUE, backend.SCRATCH2, abi.TAG_STRING)
@@ -211,25 +235,27 @@ Host = Box {
     skill emit_show(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_show")
+        @show_string = billet.fresh_label("show_string")
+        @show_fd = billet.fresh_label("show_fd")
+        executor.label(SHOW)
         executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
         executor.load_immediate(backend.SCRATCH1, abi.TAG_STRING)
-        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_show_string")
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, show_string)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.call("rt_value_text")
-        executor.call("rt_show")
+        executor.call(value_text.VALUE_TEXT)
+        executor.call(SHOW)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
         endings.succeeded(billet)
-        executor.label(".L_show_string")
+        executor.label(show_string)
         executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
         executor.load(backend.ARG2, backend.SCRATCH0, words.payload)
         executor.add_immediate(backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
-        crashes.out_fd(billet, ".L_show_fd")
+        crashes.out_fd(billet, show_fd)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.call("rt_platform_write")
+        executor.call(platform.WRITE)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
         executor.load_immediate(backend.VALUE, abi.NONE)
@@ -284,17 +310,18 @@ Host = Box {
 
     skill emit_error_reason(billet) {
         @executor = billet.executor
-        executor.label("rt_error_reason")
+        executor.label(ERROR_REASON)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.VALUE, abi.TAG_SHIFT)
         drum (abi.SYSTEM_ERROR_NAMES) {
             @label = reason_label(beat)
             (str.bytes(label) > 0) {
+                @next = billet.fresh_label("error_reason")
                 executor.load_immediate(backend.SCRATCH1, beat)
-                executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH0, ".L_error_reason_{beat}")
+                executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH0, next)
                 executor.load_address(backend.VALUE, label, 0)
                 executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
                 endings.succeeded(billet)
-                executor.label(".L_error_reason_{beat}")
+                executor.label(next)
             }
         }
         executor.load_immediate(backend.VALUE, abi.NONE)
@@ -302,33 +329,35 @@ Host = Box {
         out none
     }
 
-    skill emit_error_case(billet, id, name) {
+    skill emit_error_case(billet, id, name, done) {
         @executor = billet.executor
-        @label = "rt_error_name_{id}"
+        @label = "{ERROR_NAME}{id}"
+        @after = billet.fresh_label("error_text_after")
         console.append_message(billet, label, name)
         executor.load_immediate(backend.SCRATCH1, id)
-        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_error_text_after_{id}")
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, after)
         executor.load_address(backend.VALUE, label, 0)
-        executor.jump(".L_error_text_done")
-        executor.label(".L_error_text_after_{id}")
+        executor.jump(done)
+        executor.label(after)
         out none
     }
 
     skill emit_error_text(billet) {
         @executor = billet.executor
-        executor.label("rt_error_text")
+        @done = billet.fresh_label("error_text_done")
+        executor.label(ERROR_TEXT)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.VALUE, abi.TAG_SHIFT)
         drum (abi.SYSTEM_ERROR_NAMES) {
             (beat > 0) {
-                emit_error_case(billet, beat, group.get(abi.SYSTEM_ERROR_NAMES, beat))
+                emit_error_case(billet, beat, group.get(abi.SYSTEM_ERROR_NAMES, beat), done)
             }
         }
         drum (billet.errors.items) {
             @item_2 = group.get(billet.errors.items, beat)
-            emit_error_case(billet, item_2.value, item_2.name)
+            emit_error_case(billet, item_2.value, item_2.name, done)
         }
         executor.load_address(backend.VALUE, "rt_unknown_text", 0)
-        executor.label(".L_error_text_done")
+        executor.label(done)
         executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
         endings.succeeded(billet)
         out none
@@ -337,7 +366,8 @@ Host = Box {
     skill emit_cpu_call(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_cpu_call")
+        @done = billet.fresh_label("cpu_call_done")
+        executor.label(labels.target(intrinsic.Kind.CPU_CALL))
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
@@ -345,11 +375,11 @@ Host = Box {
         executor.call(platform.CALL)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
-        executor.branch_nonzero(backend.ERROR, ".L_cpu_call_done")
+        executor.branch_nonzero(backend.ERROR, done)
         executor.shift_left(backend.VALUE, backend.VALUE, words.bits - 16)
         executor.shift_right_unsigned(backend.VALUE, backend.VALUE, words.bits - 16)
         executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
-        executor.label(".L_cpu_call_done")
+        executor.label(done)
         executor.ret()
         out none
     }

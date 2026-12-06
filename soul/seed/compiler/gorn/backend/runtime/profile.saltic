@@ -16,6 +16,9 @@
 --     emit_start / emit_profile_tick(billet, marks) / emit_profile_report(billet, marks) / emit_profile_data(billet, marks)
 -- SIGPROF, ITIMER_PROF, SET_TIMER (setitimer), SIGACTION — Linux; PROFILE_FLAGS — SA_SIGINFO и
 --     SA_RESTORER, SA_RESTART — битом 1 << RESTART_SHIFT (число целиком не влезает в обычное)
+-- Метки: rt_profile_start / tick / report — константы PROFILE_*; rt_profile_name_N —
+--     PROFILE_NAME + номер; rt_show — host.SHOW; локальные — billet.fresh_label. Строки
+--     "saltic_" и "rt_" — префиксы для сортировки меток, не метки.
 
 use core.str
 use core.group
@@ -23,6 +26,7 @@ use compiler.contract.abi
 use compiler.gorn.backend
 use compiler.gorn.backend.cell
 use compiler.gorn.backend.runtime.crash
+use compiler.gorn.backend.runtime.host
 use compiler.gorn.backend.layout
 use compiler.gorn.platform
 use compiler.gorn.machine.word
@@ -31,6 +35,10 @@ PROFILE_COUNTS = "rt_profile_counts"
 PROFILE_TIMER = "rt_profile_timer"
 PROFILE_ENTRY = "x86_profile_entry"
 PROFILE_RESTORER = "x86_profile_restorer"
+PROFILE_START = "rt_profile_start"
+PROFILE_TICK = "rt_profile_tick"
+PROFILE_REPORT = "rt_profile_report"
+PROFILE_NAME = "rt_profile_name_"
 PERIOD_MICROSECONDS = 1000
 SIGPROF = 27
 ITIMER_PROF = 2
@@ -66,7 +74,7 @@ Profile = Box {
 
     skill emit_profile_start(billet) {
         @executor = billet.executor
-        executor.label("rt_profile_start")
+        executor.label(PROFILE_START)
         executor.add_immediate(backend.STACK, backend.STACK, -48)
         executor.store(backend.RETURN, backend.STACK, 40)
         executor.load_address(backend.SCRATCH0, PROFILE_ENTRY, 0)
@@ -97,17 +105,18 @@ Profile = Box {
 
     skill emit_profile_tick(billet, marks) {
         @executor = billet.executor
-        executor.label("rt_profile_tick")
+        @found = billet.fresh_label("profile_found")
+        executor.label(PROFILE_TICK)
         executor.load_immediate(backend.SCRATCH1, group.count(marks))
         drum (marks) {
-            @next = ".L_profile_next_{beat}"
+            @next = billet.fresh_label("profile_next")
             executor.load_address(backend.SCRATCH0, group.get(marks, beat), 0)
             executor.branch_greater_equal_unsigned(backend.ERROR, backend.SCRATCH0, next)
-            executor.jump(".L_profile_found")
+            executor.jump(found)
             executor.label(next)
             executor.load_immediate(backend.SCRATCH1, beat)
         }
-        executor.label(".L_profile_found")
+        executor.label(found)
         executor.shift_left(backend.SCRATCH1, backend.SCRATCH1, billet.words.shift)
         executor.load_address(backend.SCRATCH0, PROFILE_COUNTS, 0)
         executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
@@ -121,21 +130,21 @@ Profile = Box {
     skill emit_profile_report(billet, marks) {
         @executor = billet.executor
         @w = billet.words.bytes
-        executor.label("rt_profile_report")
+        executor.label(PROFILE_REPORT)
         executor.add_immediate(backend.STACK, backend.STACK, -w * 2)
         executor.store(backend.RETURN, backend.STACK, w)
         executor.load_immediate(backend.SCRATCH1, STDERR)
         cell_kit.cell_store(executor, backend.SCRATCH1, backend.SCRATCH0, crash.OUT_FD)
         drum (marks) {
-            @skip = ".L_profile_quiet_{beat}"
+            @skip = billet.fresh_label("profile_quiet")
             executor.load_address(backend.SCRATCH0, PROFILE_COUNTS, 0)
             executor.load(backend.VALUE, backend.SCRATCH0, beat * w)
             executor.branch_zero(backend.VALUE, skip)
             executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
-            executor.call("rt_show")
+            executor.call(host.SHOW)
             @name = group.get(marks, beat)
             executor.load_immediate(backend.VALUE, STDERR)
-            executor.load_address(backend.ERROR, "rt_profile_name_{beat}", 0)
+            executor.load_address(backend.ERROR, "{PROFILE_NAME}{beat}", 0)
             executor.load_immediate(backend.ARG2, str.bytes(name) + 3)
             executor.call(platform.WRITE)
             executor.label(skip)
@@ -160,7 +169,7 @@ Profile = Box {
         }
         drum (marks) {
             @mark = group.get(marks, beat)
-            executor.data_label(backend.RODATA, "rt_profile_name_{beat}")
+            executor.data_label(backend.RODATA, "{PROFILE_NAME}{beat}")
             executor.data_text(backend.RODATA, "  {mark}\n")
         }
         out none

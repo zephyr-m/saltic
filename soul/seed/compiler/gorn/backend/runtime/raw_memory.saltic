@@ -2,6 +2,10 @@
 -- занятость кучи (чтение и запись по address — rt_fixed_mem_* в fixed; по
 -- парам [hi, lo] больше нет, Q-040). Каждый навык берёт книжку (billet) и ничего не отдаёт,
 -- определяя метку rt_mem_* в коде; команды — методами billet.executor.
+-- Метки: rt_mem_arena / rt_mem_heap — из договора (labels.target(intrinsic.Kind.MEM_*));
+--     saltic_heap_start — state.startup.HEAP_START; rt_abandoned_count — memory.walk
+--     (ABANDONED_COUNT_LABEL); saltic_arena — строкой (своей константы у state нет);
+--     локальные метки — billet.fresh_label.
 --
 -- emit_mem_arena(billet) — rt_mem_arena(VALUE half) -> hi или lo адреса saltic_arena
 -- emit_mem_heap(billet) — rt_mem_heap(VALUE piece) -> байт кучи: 0 — занято регионами
@@ -10,24 +14,29 @@
 --     квота (heap_bytes сборки)
 
 use compiler.contract.abi
+use compiler.contract.intrinsic
 use compiler.gorn.backend
 use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.memory.walk
+use compiler.gorn.state.startup
 use compiler.gorn.machine.wide
 use compiler.gorn.backend.cell
 
 RawMemory = Box {
     abi_ops = Abi {},
     endings = Tails {},
-    cell_kit = Cell {}
+    cell_kit = Cell {},
+    labels = Intrinsic {}
 
     skill emit_mem_arena(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_mem_arena")
+        @arena_low = billet.fresh_label("mem_arena_low")
+        executor.label(labels.target(intrinsic.Kind.MEM_ARENA))
         executor.load_address(backend.SCRATCH0, "saltic_arena", 0)
-        executor.branch_zero(backend.VALUE, ".L_mem_arena_low")
+        executor.branch_zero(backend.VALUE, arena_low)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.SCRATCH0, 16)
-        executor.label(".L_mem_arena_low")
+        executor.label(arena_low)
         executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.bits - 16)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.SCRATCH0, words.bits - 16)
         executor.shift_left(backend.VALUE, backend.SCRATCH0, abi.TAG_SHIFT)
@@ -38,8 +47,12 @@ RawMemory = Box {
     skill emit_mem_heap(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_mem_heap")
-        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, "saltic_heap_start")
+        @heap_used = billet.fresh_label("mem_heap_used")
+        @heap_store = billet.fresh_label("mem_heap_store")
+        @heap_quota = billet.fresh_label("mem_heap_quota")
+        @heap_done = billet.fresh_label("mem_heap_done")
+        executor.label(labels.target(intrinsic.Kind.MEM_HEAP))
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, startup.HEAP_START)
         pick {
             (words.bytes == 8) {
                 executor.load_wide(backend.SCRATCH1, billet.heap_bytes)
@@ -49,23 +62,23 @@ RawMemory = Box {
                 executor.load_word(backend.SCRATCH1, heap.narrow())
             }
         }
-        executor.branch_zero(backend.VALUE, ".L_mem_heap_used")
+        executor.branch_zero(backend.VALUE, heap_used)
         executor.load_immediate(backend.SCRATCH2, abi_ops.with_tag(1, abi.TAG_NUMBER))
-        executor.branch_equal(backend.VALUE, backend.SCRATCH2, ".L_mem_heap_store")
+        executor.branch_equal(backend.VALUE, backend.SCRATCH2, heap_store)
         executor.load_immediate(backend.SCRATCH2, abi_ops.with_tag(3, abi.TAG_NUMBER))
-        executor.branch_not_equal(backend.VALUE, backend.SCRATCH2, ".L_mem_heap_quota")
-        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, "rt_abandoned_count")
-        executor.jump(".L_mem_heap_done")
-        executor.label(".L_mem_heap_store")
+        executor.branch_not_equal(backend.VALUE, backend.SCRATCH2, heap_quota)
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, walk.ABANDONED_COUNT_LABEL)
+        executor.jump(heap_done)
+        executor.label(heap_store)
         executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
         executor.sub(backend.SCRATCH0, backend.SCRATCH0, backend.STORE_BOTTOM)
-        executor.jump(".L_mem_heap_done")
-        executor.label(".L_mem_heap_used")
+        executor.jump(heap_done)
+        executor.label(heap_used)
         executor.sub(backend.SCRATCH0, backend.HEAP_TOP, backend.SCRATCH0)
-        executor.jump(".L_mem_heap_done")
-        executor.label(".L_mem_heap_quota")
+        executor.jump(heap_done)
+        executor.label(heap_quota)
         executor.move(backend.SCRATCH0, backend.SCRATCH1)
-        executor.label(".L_mem_heap_done")
+        executor.label(heap_done)
         executor.shift_left(backend.VALUE, backend.SCRATCH0, abi.TAG_SHIFT)
         endings.succeeded(billet)
         out none
