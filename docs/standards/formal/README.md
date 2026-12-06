@@ -11,7 +11,7 @@
 Запуск (TLA+ — инструмент для нас, не кирпич Saltic; ставится через Nix):
 
 ```sh
-cd docs/formal
+cd docs/standards/formal
 nix-shell -p tlaplus --run "tlc -workers 4 memory.tla"
 ```
 

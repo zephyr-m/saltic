@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/mascot.jpg" alt="Saltic — паук-скакун, маскот языка" width="720">
+  <img src="docs/site/images/mascot.jpg" alt="Saltic — паук-скакун, маскот языка" width="720">
 </p>
 
 # Saltic
@@ -16,7 +16,7 @@ Saltic — системный язык, который собирает сам �
 Имя — от **Salticidae**, пауков-скакунов: маленьких, с лучшим зрением среди
 пауков, точных в прыжке. Латинское *saltare* — «прыгать» и «танцевать»,
 поэтому цикл в Saltic — барабан (`drum`), а шаг — удар (`beat`). Подробнее —
-[docs/laws/ORIGIN.md](docs/laws/ORIGIN.md).
+[docs/why/ORIGIN.md](docs/why/ORIGIN.md).
 
 Saltic делается одним автором для себя и своих агентов: автор принимает
 решения, агенты их исполняют. Один способ сделать каждую вещь, никаких тихих
@@ -162,23 +162,23 @@ qemu-riscv64 -B 0x100000000 ./hello
   то, что после первого свистка; сделанное — [docs/plan/DONE.md](docs/plan/DONE.md);
   прежние планы — в `saltic-archive/saltic/docs/plan/`; вопросы и ответы автора —
   [QUESTIONS](docs/plan/QUESTIONS.md), [ANSWERS](docs/plan/ANSWERS.md);
-- [docs/laws/](docs/laws/) — законы: [принципы](docs/laws/PRINCIPLES.md),
-  [миссия](docs/laws/MISSION.md), [откуда](docs/laws/ORIGIN.md),
-  [философия](docs/laws/PHILOSOPHY.md), [архитектура](docs/standards/biome/0010-architecture.md);
-- [docs/language/](docs/language/) — модель памяти, метроном, конечный автомат,
-  типы данных;
-- [docs/os/OS-core.md](docs/os/OS-core.md) — замысел ОС;
-  [docs/hardware/boards/](docs/hardware/boards/) — платы;
+- [docs/standards/](docs/standards/README.md) — **Законы биома** (SBL): законы и статьи, память, автомат, метроном, типы, архитектура, канон кода, протоколы; чужие стандарты; формальные модели;
+- [docs/why/](docs/why/) — почему: [принципы](docs/why/PRINCIPLES.md),
+  [миссия](docs/why/MISSION.md), [откуда](docs/why/ORIGIN.md),
+  [философия](docs/why/PHILOSOPHY.md);
+- [docs/ideas/](docs/ideas/) — замыслы: Логос, вид экосистемы, идеальная память, ОС, платы;
+- [docs/ideas/os/OS-core.md](docs/ideas/os/OS-core.md) — замысел ОС;
+  [docs/ideas/hardware/boards/](docs/ideas/hardware/boards/) — платы;
 - [docs/standards/biome/0011-code-canon.md](docs/standards/biome/0011-code-canon.md)
   и [AGENTS.md](AGENTS.md) — правила для агентов;
-  [docs/process/FOOTBALL.md](docs/process/FOOTBALL.md) — версия как счёт матча;
+  [docs/ideas/FOOTBALL.md](docs/ideas/FOOTBALL.md) — версия как счёт матча;
 - [CHANGELOG.md](CHANGELOG.md) — история релизов, [VERSION](VERSION) — номер;
 - [saltic-archive/saltic/docs/](../saltic-archive/saltic/docs/) — прежние документы и летопись по дням.
 
 ## Релиз
 
 1. `just release-draft` предложит счёт и черновик по префиксам коммитов;
-   проверить по [docs/process/FOOTBALL.md](docs/process/FOOTBALL.md) — фичи, баги и уборку —
+   проверить по [docs/ideas/FOOTBALL.md](docs/ideas/FOOTBALL.md) — фичи, баги и уборку —
    и записать счёт в `VERSION`, `README.md` и `CHANGELOG.md`.
 2. `just bootstrap-refresh` — компиляторы на полке получат имя новой версии и
    паспорта; потом `just global-check` (родной и чужие хосты, платформы).
