@@ -117,7 +117,7 @@ machine»; сами они — в [`saltic-archive/saltic/docs/plan/`](../../../
 - [ ] `soul/platforms/qemu_virt/`, `soul/toolchains/qemu_virt/` (~15) — **решение**
 - [ ] `soul/craft/protocols/data/json_rpc/` — ребёнок `json`? (~70) — **решение**
 - [ ] `runtime/raw_memory.saltic`, `runtime/value_text.saltic` (~10) — **решение**
-- [ ] `toolchains/saltic/checks/uefi_hello.saltic`, `workbench/hosts/acer/snippets/cores_run.saltic` (~6) — **решение**
+- [ ] `toolchains/saltic/checks/uefi_hello.saltic`, `saltic-soft/soft/development/acer/host/snippets/cores_run.saltic` (~6) — **решение**
 - [ ] `workbench/check/golden/rva23/__pycache__` — мусор вне git, удалить
 
 ## 4. Архитектор — прокачать настолько, насколько это вообще возможно (30.11.2026)

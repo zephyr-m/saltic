@@ -123,8 +123,8 @@ tests/  bootstrap/  formats/  docs/
 ```
 
 Библиотеки и адаптеры (графика, шрифты, ввод, UIEngine, драйверы, прошивка
-UEFI, окно Wayland) — в реестре; `just tarantul` привозит их в `tarantul/`,
-программы пишут `use tarantul.<пакет>.…`. Сами программы — в
+UEFI, окно Wayland) — в реестре. Язык пакетов не берёт (с 06.12.2026); программам их привозит
+tarantul (`workbench/tarantul` — инструмент языка), программы пишут `use tarantul.<пакет>.…`. Сами программы — в
 [saltic-soft](https://github.com/zephyr-m/saltic-soft), он берёт язык и полку отсюда (`SALTIC_HOME`).
 
 ## Быстрый старт

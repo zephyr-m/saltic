@@ -7,7 +7,7 @@ default:
 _dirs:
     mkdir -p .cache/build/workbench
 
-native file="soul/canonical/main.saltic" output="/tmp/saltic-native" *args: (tarantul "get")
+native file="soul/canonical/main.saltic" output="/tmp/saltic-native" *args: _dirs
     bootstrap/saltic "$1" "$2" 536870912 x86_64
     "$2" "${@:3}"
 
@@ -18,7 +18,7 @@ bootstrap-refresh source="soul/toolchains/saltic/main.saltic": _dirs
 # Вся проверка: родной хост и чужие под QEMU (тесты rv32i, rv64, arm64, платформы,
 # самосборка RV64 и ARM64); быстрая без виртуалок — just quick. В nix develop — один раз на
 # всю проверку: девять входов разом портили .git/index на незакоммиченном дереве.
-global-check: _dirs (tarantul "get")
+global-check: _dirs
     bootstrap/saltic workbench/check/global/main.saltic .cache/build/workbench/global-check 536870912 x86_64
     nix --extra-experimental-features "nix-command flakes" develop --command env SALTIC_FOREIGN=1 .cache/build/workbench/global-check
 
@@ -34,7 +34,7 @@ lens-serve: _dirs
 # (docs/numbers/benchmarks), итог — .cache/build/workbench/bench.md.
 # Профиль программы x86-64: сборка с SALTIC_PROFILE=1, запуск, метки по тикам (тик — 1 мс
 # процессорного времени), отчёт целиком — .cache/build/workbench/profile.txt
-profile file *args: _dirs (tarantul "get")
+profile file *args: _dirs
     SALTIC_PROFILE=1 bootstrap/saltic "$1" .cache/build/workbench/profiled 1073741824 x86_64
     .cache/build/workbench/profiled "${@:2}" 2> .cache/build/workbench/profile.txt
     sort -rn .cache/build/workbench/profile.txt | head -30
@@ -65,11 +65,11 @@ limits: _dirs
 # machine — в just global-check), весь набор ОС и лёгкие пытки памяти (forever, rooms,
 # fragment — только в global-check, ~17 с). Тестовые программы — x86-64 на этом ноутбуке,
 # без Nix shell: qemu и riscv-утилиты нужны только чужим хостам.
-quick: _dirs (tarantul "get")
+quick: _dirs
     bootstrap/saltic workbench/check/limits/main.saltic .cache/build/workbench/limits 536870912 x86_64
     .cache/build/workbench/limits
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
-    SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process mantis native jtml ttf events mrpc memory-depth memory-width memory-tangle memory-breaks memory-quota memory-impostor memory-cycles memory-floors memory-owner memory-edges memory-stack memory-reads"
+    SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process mantis native mrpc memory-depth memory-width memory-tangle memory-breaks memory-quota memory-impostor memory-cycles memory-floors memory-owner memory-edges memory-stack memory-reads"
 
 rv64: _dirs
     bootstrap/saltic bootstrap/refresh-qemu.saltic .cache/build/workbench/refresh-qemu 536870912 x86_64
@@ -83,7 +83,7 @@ release-draft base="": _dirs
     bootstrap/saltic workbench/release-draft.saltic .cache/build/workbench/release-draft 536870912 x86_64
     .cache/build/workbench/release-draft "$1"
 
-same-source: _dirs (tarantul "get")
+same-source: _dirs
     bootstrap/saltic workbench/check/same/same-source.saltic .cache/build/workbench/same-source-check 536870912 x86_64
     .cache/build/workbench/same-source-check
 
@@ -91,14 +91,7 @@ x86-golden mode="": _dirs
     bootstrap/saltic workbench/check/golden/x86-encoder-golden.saltic .cache/build/workbench/x86-encoder-golden 536870912 x86_64
     .cache/build/workbench/x86-encoder-golden "$1"
 
-# Пакеты проекта (tarantul.json, замок tarantul.lock) в tarantul/: `just tarantul` — привезти,
-# `just tarantul update` — версии каталога, `just tarantul list` — что есть,
-# `just tarantul check` — всё ли на месте
-tarantul command="get": _dirs
-    bootstrap/saltic workbench/tarantul/main.saltic .cache/build/workbench/tarantul 268435456 x86_64
-    .cache/build/workbench/tarantul "$1"
-
-esp32: _dirs (tarantul "get")
+esp32: _dirs
     bootstrap/saltic soul/toolchains/esp32/main.saltic .cache/build/workbench/esp32-toolchain 536870912 x86_64
     bootstrap/saltic workbench/check/esp32.saltic .cache/build/workbench/esp32 536870912 x86_64
     .cache/build/workbench/esp32
@@ -106,7 +99,7 @@ esp32: _dirs (tarantul "get")
 # Все входы проекта через lens (чекер без сборки), по 6 разом: печатает только
 # упавшие с причиной. Lens — с полки, через .part (работающий сервер MCP держит
 # свой файл).
-entries: _dirs (tarantul "get")
+entries: _dirs
     bootstrap/saltic workbench/agent/lens/main.saltic .cache/build/workbench/lens.part 1073741824 x86_64 && mv .cache/build/workbench/lens.part .cache/build/workbench/lens
     bootstrap/saltic workbench/check/global/entries.saltic .cache/build/workbench/entries-check 268435456 x86_64
     .cache/build/workbench/entries-check
@@ -120,7 +113,7 @@ same *sources: _dirs
     .cache/build/workbench/same-check "$*"
 
 # Родной x86_64 без SALTIC_FOREIGN — без Nix shell; чужие хосты — в нём (qemu).
-test case="all" host="x86_64": _dirs (tarantul "get")
+test case="all" host="x86_64": _dirs
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
     if [ "$2" = x86_64 ] && [ -z "${SALTIC_FOREIGN:-}" ]; then SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "$1"; else SALTIC_TEST_HOST="$2" nix --extra-experimental-features "nix-command flakes" develop --command .cache/build/workbench/tests "$1"; fi
 
