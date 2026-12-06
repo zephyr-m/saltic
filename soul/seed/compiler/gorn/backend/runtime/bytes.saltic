@@ -4,7 +4,10 @@
 -- жизнь, и запись в долгий Box его не копирует. Буфер, пришедший из региона
 -- (file.read_bytes), после переезда в хранилище читается и пишется по адресу
 -- переезда (бит FORWARDED).
--- Каждый навык берёт книжку (billet) и ничего не отдаёт, определяя метку rt_bytes_* в коде.
+-- Каждый навык берёт книжку (billet) и ничего не отдаёт, определяя метку в коде.
+-- Метки операций core.bytes и STR_BYTE — из договора (labels.target(intrinsic.Kind.…));
+-- чужая rt_store_cell / rt_abandoned_add — строкой (у хозяев константы нет); свои
+-- общие метки — константы модуля (BOUNDS, BAD_SIZE); внутри навыка — billet.fresh_label.
 --
 -- emit_bytes_new(billet) — rt_bytes_new(n) -> нулевой буфер; InvalidSize, если n < 0;
 --     MemoryExhausted
@@ -12,26 +15,34 @@
 --     ByteOutsideRange), rt_bytes_slice (BytesBounds) — копия в хранилище; get после
 --     проверки уходит в rt_string_byte
 -- Внутри: emit_bytes_index(billet, label) — метка, пересылка и проверка индекса;
---     emit_bytes_store(billet, prefix) — ячейка хранилища под VALUE байт и список брошенного
+--     emit_bytes_store(billet) — ячейка хранилища под VALUE байт и список брошенного
 
 use compiler.contract.abi
+use compiler.contract.intrinsic
 use compiler.gorn.memory.model
 use compiler.gorn.backend
 use compiler.gorn.backend.runtime.tails
 
-Bytes = Box {
-    endings = Tails {}
+BOUNDS = ".L_bytes_bounds"
+BAD_SIZE = ".L_bytes_size"
 
-    skill emit_bytes_store(billet, prefix) {
+Bytes = Box {
+    endings = Tails {},
+    labels = Intrinsic {}
+
+    skill emit_bytes_store(billet) {
         @executor = billet.executor
         @words = billet.words
+        @refused = billet.fresh_label("bytes_store_refused")
+        @clear = billet.fresh_label("bytes_store_clear")
+        @ready = billet.fresh_label("bytes_store_ready")
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.store(backend.VALUE, backend.STACK, words.bytes * 2)
         executor.add_immediate(backend.VALUE, backend.VALUE, words.payload + words.string_data + abi.OBJECT_ALIGNMENT)
         executor.and_immediate(backend.VALUE, backend.VALUE, -abi.OBJECT_ALIGNMENT)
         executor.call("rt_store_cell")
-        executor.branch_nonzero(backend.ERROR, "{prefix}_refused")
+        executor.branch_nonzero(backend.ERROR, refused)
         executor.load_immediate(backend.SCRATCH0, abi.OBJECT_KIND_STRING)
         executor.store32(backend.SCRATCH0, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
         executor.load(backend.SCRATCH1, backend.STACK, words.bytes * 2)
@@ -40,16 +51,16 @@ Bytes = Box {
         executor.store(backend.SCRATCH1, backend.VALUE, words.payload)
         executor.add_immediate(backend.SCRATCH2, backend.VALUE, words.payload + words.string_data)
         executor.add(backend.SCRATCH3, backend.SCRATCH2, backend.SCRATCH1)
-        executor.label("{prefix}_clear")
+        executor.label(clear)
         executor.store_byte_zero(backend.SCRATCH2, 0)
-        executor.branch_equal(backend.SCRATCH2, backend.SCRATCH3, "{prefix}_ready")
+        executor.branch_equal(backend.SCRATCH2, backend.SCRATCH3, ready)
         executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
-        executor.jump("{prefix}_clear")
-        executor.label("{prefix}_ready")
+        executor.jump(clear)
+        executor.label(ready)
         executor.store(backend.VALUE, backend.STACK, words.bytes * 2)
         executor.call("rt_abandoned_add")
         executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
-        executor.label("{prefix}_refused")
+        executor.label(refused)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
         out none
@@ -58,29 +69,31 @@ Bytes = Box {
     skill emit_bytes_new(billet) {
         @executor = billet.executor
         @words = billet.words
-        executor.label("rt_bytes_new")
+        @failed = billet.fresh_label("bytes_new_failed")
+        executor.label(labels.target(intrinsic.Kind.BYTES_NEW))
         executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
-        executor.branch_negative(backend.VALUE, ".L_bytes_size")
-        emit_bytes_store(billet, ".L_bytes_new")
-        executor.branch_nonzero(backend.ERROR, ".L_bytes_new_failed")
+        executor.branch_negative(backend.VALUE, BAD_SIZE)
+        emit_bytes_store(billet)
+        executor.branch_nonzero(backend.ERROR, failed)
         executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
         endings.succeeded(billet)
-        executor.label(".L_bytes_new_failed")
+        executor.label(failed)
         executor.load_immediate(backend.VALUE, 0)
         executor.ret()
         out none
     }
 
-    skill emit_bytes_resolve(billet, prefix) {
+    skill emit_bytes_resolve(billet) {
         @executor = billet.executor
+        @here = billet.fresh_label("bytes_here")
         executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
         executor.load(backend.SCRATCH1, backend.SCRATCH0, abi.OBJECT_HEADER_FLAGS_OFFSET)
         executor.and_immediate(backend.SCRATCH2, backend.SCRATCH1, model.FORWARDED)
-        executor.branch_zero(backend.SCRATCH2, "{prefix}_here")
+        executor.branch_zero(backend.SCRATCH2, here)
         executor.and_immediate(backend.SCRATCH0, backend.SCRATCH1, abi.PAYLOAD_MASK)
         executor.and_immediate(backend.VALUE, backend.VALUE, abi.TAG_MASK)
         executor.or(backend.VALUE, backend.VALUE, backend.SCRATCH0)
-        executor.label("{prefix}_here")
+        executor.label(here)
         out none
     }
 
@@ -88,63 +101,67 @@ Bytes = Box {
         @executor = billet.executor
         @words = billet.words
         executor.label(label)
-        emit_bytes_resolve(billet, label)
+        emit_bytes_resolve(billet)
         executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
         executor.shift_right_signed(backend.SCRATCH2, backend.ERROR, abi.TAG_SHIFT)
-        executor.branch_greater_equal_unsigned(backend.SCRATCH2, backend.SCRATCH1, ".L_bytes_bounds")
+        executor.branch_greater_equal_unsigned(backend.SCRATCH2, backend.SCRATCH1, BOUNDS)
         out none
     }
 
     skill emit_bytes_checked(billet) {
         @executor = billet.executor
         @words = billet.words
-        emit_bytes_index(billet, "rt_bytes_get")
-        executor.jump("rt_string_byte")
-        emit_bytes_index(billet, "rt_bytes_set")
+        @value = billet.fresh_label("bytes_value")
+        @slice_failed = billet.fresh_label("bytes_slice_failed")
+        @slice_copy = billet.fresh_label("bytes_slice_copy")
+        @slice_copied = billet.fresh_label("bytes_slice_copied")
+        emit_bytes_index(billet, labels.target(intrinsic.Kind.BYTES_GET))
+        executor.jump(labels.target(intrinsic.Kind.STR_BYTE))
+        emit_bytes_index(billet, labels.target(intrinsic.Kind.BYTES_SET))
         executor.shift_right_signed(backend.SCRATCH3, backend.ARG2, abi.TAG_SHIFT)
         executor.load_immediate(backend.SCRATCH4, 256)
-        executor.branch_greater_equal_unsigned(backend.SCRATCH3, backend.SCRATCH4, ".L_bytes_value")
+        executor.branch_greater_equal_unsigned(backend.SCRATCH3, backend.SCRATCH4, value)
         executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH2)
         executor.store_byte(backend.SCRATCH3, backend.SCRATCH0, words.payload + words.string_data)
         executor.load_immediate(backend.VALUE, abi.NONE)
         endings.succeeded(billet)
-        executor.label("rt_bytes_slice")
-        emit_bytes_resolve(billet, "rt_bytes_slice")
+        executor.label(labels.target(intrinsic.Kind.BYTES_SLICE))
+        emit_bytes_resolve(billet)
         executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
         executor.shift_right_signed(backend.SCRATCH2, backend.ERROR, abi.TAG_SHIFT)
         executor.shift_right_signed(backend.SCRATCH3, backend.ARG2, abi.TAG_SHIFT)
-        executor.branch_negative(backend.SCRATCH2, ".L_bytes_bounds")
-        executor.branch_less(backend.SCRATCH3, backend.SCRATCH2, ".L_bytes_bounds")
-        executor.branch_less(backend.SCRATCH1, backend.SCRATCH3, ".L_bytes_bounds")
+        executor.branch_negative(backend.SCRATCH2, BOUNDS)
+        executor.branch_less(backend.SCRATCH3, backend.SCRATCH2, BOUNDS)
+        executor.branch_less(backend.SCRATCH1, backend.SCRATCH3, BOUNDS)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH2)
         executor.store(backend.SCRATCH0, backend.STACK, words.bytes * 2)
         executor.sub(backend.VALUE, backend.SCRATCH3, backend.SCRATCH2)
         executor.store(backend.VALUE, backend.STACK, words.bytes)
-        emit_bytes_store(billet, ".L_bytes_slice")
-        executor.branch_nonzero(backend.ERROR, ".L_bytes_slice_failed")
+        emit_bytes_store(billet)
+        executor.branch_nonzero(backend.ERROR, slice_failed)
         executor.load(backend.SCRATCH0, backend.STACK, words.bytes * 2)
         executor.load(backend.SCRATCH1, backend.STACK, words.bytes)
         executor.add_immediate(backend.SCRATCH2, backend.VALUE, words.payload + words.string_data)
         executor.add(backend.SCRATCH1, backend.SCRATCH2, backend.SCRATCH1)
-        executor.label(".L_bytes_slice_copy")
-        executor.branch_equal(backend.SCRATCH2, backend.SCRATCH1, ".L_bytes_slice_copied")
+        executor.label(slice_copy)
+        executor.branch_equal(backend.SCRATCH2, backend.SCRATCH1, slice_copied)
         executor.load_byte(backend.SCRATCH3, backend.SCRATCH0, words.payload + words.string_data)
         executor.store_byte(backend.SCRATCH3, backend.SCRATCH2, 0)
         executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, 1)
         executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
-        executor.jump(".L_bytes_slice_copy")
-        executor.label(".L_bytes_slice_copied")
+        executor.jump(slice_copy)
+        executor.label(slice_copied)
         executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
         executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
-        executor.label(".L_bytes_slice_failed")
+        executor.label(slice_failed)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
         executor.ret()
-        endings.error_stub(billet, ".L_bytes_bounds", abi.ERROR_BYTES_BOUNDS)
-        endings.error_stub(billet, ".L_bytes_value", abi.ERROR_BYTE_OUTSIDE_RANGE)
-        endings.error_stub(billet, ".L_bytes_size", abi.ERROR_INVALID_SIZE)
+        endings.error_stub(billet, BOUNDS, abi.ERROR_BYTES_BOUNDS)
+        endings.error_stub(billet, value, abi.ERROR_BYTE_OUTSIDE_RANGE)
+        endings.error_stub(billet, BAD_SIZE, abi.ERROR_INVALID_SIZE)
         out none
     }
 }
