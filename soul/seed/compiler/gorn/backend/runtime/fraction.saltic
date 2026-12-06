@@ -13,29 +13,45 @@
 --     rt_fraction_from_bits — обратно (для хранилищ вроде core.matrix)
 -- rt_fraction_trunc / floor / ceil / round_bank / round_school(VALUE) -> число
 -- Внутри: round — округлить и пометить VALUE; whole_part(name) — начало перевода в целое
+-- Имена меток без голых строк: метки операций core.num / core.fraction — из договора
+-- (labels.target(intrinsic.Kind.<ВИД>)); свои метки модуля — константы ниже (ROUND,
+-- OVERFLOW, NEAR, ADD…); метки деления на ноль и переполнения целого — константы numbers
+-- (numbers.DIVISION_BY_ZERO, numbers.NUMBER_OVERFLOW); метки внутри навыка — billet.fresh_label.
 
 use compiler.contract.abi
+use compiler.contract.intrinsic
 use compiler.gorn.machine.wide
 use compiler.gorn.backend
 use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.numbers
 
 EXPONENT_SHIFT = 53
 EXPONENT_FULL = 2047
 WHOLE_LIMIT = 1082
 NEAR_BITS = "4472406533629990549"
 HALF_BITS = "4602678819172646912"
+ROUND = "rt_fraction_round"
+OVERFLOW = "rt_fraction_overflow"
+NEAR = "rt_fraction_near"
+ADD = "rt_fraction_add"
+SUB = "rt_fraction_sub"
+MUL = "rt_fraction_mul"
+DIV = "rt_fraction_div"
+LESS = "rt_fraction_less"
+GREATER = "rt_fraction_greater"
 
 Fraction = Box {
     endings = Tails {},
-    wide_kit = Wide {}
+    wide_kit = Wide {},
+    labels = Intrinsic {}
 
     skill round(billet) {
         @executor = billet.executor
-        executor.label("rt_fraction_round")
+        executor.label(ROUND)
         executor.load_immediate(backend.SCRATCH1, EXPONENT_FULL)
         executor.shift_left(backend.SCRATCH0, backend.VALUE, 1)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.SCRATCH0, EXPONENT_SHIFT)
-        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, "rt_fraction_overflow")
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, OVERFLOW)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.VALUE, abi.TAG_SHIFT)
         executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, 1)
         executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, 3)
@@ -43,10 +59,10 @@ Fraction = Box {
         executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
         executor.shift_left(backend.SCRATCH0, backend.VALUE, 1)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.SCRATCH0, EXPONENT_SHIFT)
-        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, "rt_fraction_overflow")
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, OVERFLOW)
         executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_FRACTION)
         endings.succeeded(billet)
-        endings.error_stub(billet, "rt_fraction_overflow", abi.ERROR_FRACTION_OVERFLOW)
+        endings.error_stub(billet, OVERFLOW, abi.ERROR_FRACTION_OVERFLOW)
         out none
     }
 
@@ -63,10 +79,10 @@ Fraction = Box {
         clear(billet)
         (op == backend.FRACTION_DIV) {
             executor.shift_left(backend.SCRATCH0, backend.ERROR, 1)
-            executor.jump_if_zero(backend.SCRATCH0, "rt_division_by_zero")
+            executor.jump_if_zero(backend.SCRATCH0, numbers.DIVISION_BY_ZERO)
         }
         executor.fraction(op, backend.VALUE, backend.VALUE, backend.ERROR)
-        executor.jump("rt_fraction_round")
+        executor.jump(ROUND)
         out none
     }
 
@@ -96,15 +112,16 @@ Fraction = Box {
 
     skill near(billet) {
         @executor = billet.executor
-        executor.label("rt_fraction_near")
+        @fraction_near_most = billet.fresh_label("fraction_near_most")
+        executor.label(NEAR)
         clear(billet)
         executor.fraction(backend.FRACTION_SUB, backend.SCRATCH2, backend.VALUE, backend.ERROR)
         absolute(billet, backend.SCRATCH2, backend.SCRATCH2)
         absolute(billet, backend.SCRATCH3, backend.VALUE)
         absolute(billet, backend.SCRATCH4, backend.ERROR)
-        executor.branch_greater_equal_unsigned(backend.SCRATCH3, backend.SCRATCH4, ".L_fraction_near_most")
+        executor.branch_greater_equal_unsigned(backend.SCRATCH3, backend.SCRATCH4, fraction_near_most)
         executor.move(backend.SCRATCH3, backend.SCRATCH4)
-        executor.label(".L_fraction_near_most")
+        executor.label(fraction_near_most)
         executor.load_wide(backend.SCRATCH4, wide_kit.from_decimal(NEAR_BITS))
         executor.fraction(backend.FRACTION_MUL, backend.SCRATCH3, backend.SCRATCH3, backend.SCRATCH4)
         executor.fraction(backend.FRACTION_LESS_EQUAL, backend.VALUE, backend.SCRATCH2, backend.SCRATCH3)
@@ -114,14 +131,15 @@ Fraction = Box {
 
     skill whole_part(billet, name) {
         @executor = billet.executor
+        @fits = billet.fresh_label("{name}_fits")
         executor.label(name)
         executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
         executor.shift_left(backend.SCRATCH0, backend.VALUE, 1)
         executor.shift_right_unsigned(backend.SCRATCH0, backend.SCRATCH0, EXPONENT_SHIFT)
         executor.load_immediate(backend.SCRATCH1, WHOLE_LIMIT)
-        executor.branch_less(backend.SCRATCH0, backend.SCRATCH1, ".L_{name}_fits")
-        executor.jump("rt_number_overflow")
-        executor.label(".L_{name}_fits")
+        executor.branch_less(backend.SCRATCH0, backend.SCRATCH1, fits)
+        executor.jump(numbers.NUMBER_OVERFLOW)
+        executor.label(fits)
         executor.fraction_to(backend.SCRATCH2, backend.VALUE, backend.FRACTION_TRUNC)
         out none
     }
@@ -159,16 +177,17 @@ Fraction = Box {
 
     skill school(billet) {
         @executor = billet.executor
-        whole_part(billet, "rt_fraction_round_school")
+        @fraction_school_done = billet.fresh_label("fraction_school_done")
+        whole_part(billet, labels.target(intrinsic.Kind.NUM_ROUND_SCHOOL))
         executor.fraction_from(backend.SCRATCH3, backend.SCRATCH2)
         executor.fraction(backend.FRACTION_SUB, backend.SCRATCH4, backend.VALUE, backend.SCRATCH3)
         absolute(billet, backend.SCRATCH4, backend.SCRATCH4)
         executor.load_wide(backend.SCRATCH5, wide_kit.from_decimal(HALF_BITS))
-        executor.branch_less_unsigned(backend.SCRATCH4, backend.SCRATCH5, ".L_fraction_school_done")
+        executor.branch_less_unsigned(backend.SCRATCH4, backend.SCRATCH5, fraction_school_done)
         executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
-        executor.branch_not_negative(backend.VALUE, ".L_fraction_school_done")
+        executor.branch_not_negative(backend.VALUE, fraction_school_done)
         executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, -2)
-        executor.label(".L_fraction_school_done")
+        executor.label(fraction_school_done)
         to_number(billet, backend.SCRATCH2)
         out none
     }
@@ -179,28 +198,28 @@ Fraction = Box {
             out none
         }
         round(billet)
-        arithmetic(billet, "rt_fraction_add", backend.FRACTION_ADD)
-        arithmetic(billet, "rt_fraction_sub", backend.FRACTION_SUB)
-        arithmetic(billet, "rt_fraction_mul", backend.FRACTION_MUL)
-        arithmetic(billet, "rt_fraction_div", backend.FRACTION_DIV)
-        compare(billet, "rt_fraction_less", backend.VALUE, backend.ERROR)
-        compare(billet, "rt_fraction_greater", backend.ERROR, backend.VALUE)
+        arithmetic(billet, ADD, backend.FRACTION_ADD)
+        arithmetic(billet, SUB, backend.FRACTION_SUB)
+        arithmetic(billet, MUL, backend.FRACTION_MUL)
+        arithmetic(billet, DIV, backend.FRACTION_DIV)
+        compare(billet, LESS, backend.VALUE, backend.ERROR)
+        compare(billet, GREATER, backend.ERROR, backend.VALUE)
         near(billet)
-        executor.label("rt_fraction_from")
+        executor.label(labels.target(intrinsic.Kind.FRACTION_FROM))
         executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
         executor.fraction_from(backend.VALUE, backend.VALUE)
-        executor.jump("rt_fraction_round")
-        executor.label("rt_fraction_bits")
+        executor.jump(ROUND)
+        executor.label(labels.target(intrinsic.Kind.FRACTION_BITS))
         executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
         endings.succeeded(billet)
-        executor.label("rt_fraction_from_bits")
+        executor.label(labels.target(intrinsic.Kind.FRACTION_FROM_BITS))
         executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_FRACTION)
         endings.succeeded(billet)
-        whole_part(billet, "rt_fraction_trunc")
+        whole_part(billet, labels.target(intrinsic.Kind.NUM_TRUNC))
         to_number(billet, backend.SCRATCH2)
-        nearest(billet, "rt_fraction_floor", 0, no)
-        nearest(billet, "rt_fraction_ceil", 1, yes)
-        whole_part(billet, "rt_fraction_round_bank")
+        nearest(billet, labels.target(intrinsic.Kind.NUM_FLOOR), 0, no)
+        nearest(billet, labels.target(intrinsic.Kind.NUM_CEIL), 1, yes)
+        whole_part(billet, labels.target(intrinsic.Kind.NUM_ROUND_BANK))
         executor.fraction_to(backend.SCRATCH2, backend.VALUE, backend.FRACTION_NEAREST_EVEN)
         to_number(billet, backend.SCRATCH2)
         school(billet)
