@@ -1,0 +1,139 @@
+-- mutants — мутационное тестирование, пробник (решение автора 06.12.2026: «сломать
+-- язык до того, как закроем»; метод со страницы «Сертификация»). Берёт файл языка и
+-- проверку, копирует soul/ в HOME и на копии портит файл по одной поломке за раз
+-- (SWAPS — сравнения, + и -, * и /, yes и no; комментарии и строки в кавычках не
+-- трогает), собирает проверку полкой с SALTIC_HOME на копию и запускает с таймаутом.
+-- Проверка упала — мутант убит (тесты видят), прошла с PASSED — выжил (тесты здесь
+-- слепы), не собралась — мертворождённый. Исходники языка не трогает.
+--
+-- Mutant { line, before, after, text } — поломка: номер строки, что было, что стало,
+--     весь текст файла с ней
+-- Mutants
+--     sites(source) -> группа Mutant по всем местам файла
+--     quoted(line, at) -> yes, если место в кавычках
+--     fate(mutant, target, proof) -> "убит" | "выжил" | "не собрался"
+--     prepared() — свежая копия soul/ в HOME (cp -rT поверх, без удаления)
+-- program(plan) — plan: «файл проверка» через пробел, пути от корня языка; запуск
+--     из корня языка
+-- SWAPS — пары поломок; HOME, BINARY — копия и сборка; BOOT — полка; HEAP; WAIT —
+--     секунд на запуск; PASSED — признак зелёной проверки
+
+use io
+use io.file
+use core.str
+use core.group
+use core.process
+
+SWAPS = [[" < ", " <= "], [" <= ", " < "], [" > ", " >= "], [" >= ", " > "], [" + ", " - "], [" - ", " + "], [" * ", " / "], [" / ", " * "], ["== yes", "== no"], ["== no", "== yes"]]
+HOME = ".cache/build/mutants/home"
+BINARY = ".cache/build/mutants/proof"
+BOOT = "bootstrap/saltic"
+HEAP = "268435456"
+WAIT = "20"
+PASSED = "провалено 0"
+
+Mutant = Box {
+    line = 0,
+    before = "",
+    after = "",
+    text = ""
+}
+
+Mutants = Box {
+    skill quoted(line, at) {
+        @marks = 0
+        drum (at) {
+            (str.byte(line, beat) == 34) {
+                marks = marks + 1
+            }
+        }
+        out (marks % 2 == 1)
+    }
+
+    skill sites(source) {
+        @lines = str.split(source, "\n")
+        @found = []
+        drum (lines) {
+            @row = beat
+            @line = group.get(lines, row)
+            (str.starts_with(str.trimmed(line), "--") == no) {
+                drum (SWAPS) {
+                    @swap = group.get(SWAPS, beat)
+                    @before = group.get(swap, 0)
+                    @after = group.get(swap, 1)
+                    drum (str.bytes(line)) {
+                        @at = beat
+                        @from = at + str.bytes(before)
+                        (((str.starts_at(line, before, at) == yes) ○ (quoted(line, at) == no)) == yes) {
+                            @head = str.slice(line, 0, at)
+                            @tail = str.slice(line, from, str.bytes(line))
+                            @broken = group.replaced(lines, row, "{head}{after}{tail}")
+                            found = group.add(found, Mutant {
+                                line = row + 1,
+                                before = str.trimmed(before),
+                                after = str.trimmed(after),
+                                text = str.join(broken, "\n")
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        out found
+    }
+
+    skill prepared() {
+        process.run(["mkdir", "-p", HOME], ".", [])
+        process.run(["cp", "-rT", "soul", "{HOME}/soul"], ".", [])
+        out none
+    }
+
+    skill fate(mutant, target, proof) {
+        file.write("{HOME}/{target}", mutant.text)
+        @built = process.capture([BOOT, "{HOME}/{proof}", BINARY, HEAP, "x86_64"], ".", ["SALTIC_HOME={HOME}"])
+        ((built.code == 0) == no) {
+            out "не собрался"
+        }
+        @ran = process.capture(["timeout", WAIT, BINARY], ".", [])
+        (((ran.code == 0) ○ (str.contains(ran.output, PASSED) == yes)) == yes) {
+            out "выжил"
+        }
+        out "убит"
+    }
+}
+
+program(plan) {
+    @parts = str.split(plan, " ")
+    @target = group.get(parts, 0)
+    @proof = group.get(parts, 1)
+    @tool = Mutants {}
+    tool.prepared()
+    @original = file.read(target)
+    @mutants = tool.sites(original)
+    @total = group.count(mutants)
+    io.show("мутанты: {target} — мест {total}, проверка {proof}")
+    @killed = 0
+    @lived = 0
+    @stillborn = 0
+    drum (mutants) {
+        @mutant = group.get(mutants, beat)
+        @number = beat + 1
+        @verdict = tool.fate(mutant, target, proof)
+        pick {
+            (verdict == "убит") {
+                killed = killed + 1
+            }
+            (verdict == "выжил") {
+                lived = lived + 1
+            }
+            {
+                stillborn = stillborn + 1
+            }
+        }
+        io.show("мутант {number}/{total}: строка {mutant.line}: «{mutant.before}» → «{mutant.after}» — {verdict}")
+    }
+    file.write("{HOME}/{target}", original)
+    @alive = total - stillborn
+    io.show("итог: мутантов {total}, убито {killed} из {alive}, выжило {lived}, не собралось {stillborn}")
+    out none
+}
