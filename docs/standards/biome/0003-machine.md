@@ -1,4 +1,6 @@
-# Конечный автомат Saltic
+# Закон биома 0003 — конечный автомат
+
+**SBL-0003** · статус: **принят частично** — слово `machine` в языке и каноне, автомат кодогена открыт · статьи SBL-0001: 8, 23 · метроном — SBL-0004.
 
 **Статус:** решение автора, записано 14.11.2026. Ядро языка и кодогена, не
 библиотека и не только синтаксис. **27.11.2026 — в master:** `machine` внутри
@@ -6,11 +8,11 @@ Box, состояние = комната на своих полках, вход 
 стрелкой, встроенное `END`, `ForbiddenStep`, правила чекера; внедрён в
 компилятор (`Build`, `Settle`, `Forge`) и канон — там, где у кода настоящие
 состояния (решение автора: «автомат ради автомата не нужен»). Подробности —
-[MEMORY-IDEAL](MEMORY-IDEAL.md), архив [«Память комнатами»](../../../saltic-archive/saltic/docs/plan/PLAN-MEMORY-ROOMS.md)
-и [«Внедрение machine»](../../../saltic-archive/saltic/docs/plan/PLAN-MACHINE-ADOPTION.md).
+[MEMORY-IDEAL](../../language/MEMORY-IDEAL.md), архив [«Память комнатами»](../../../../saltic-archive/saltic/docs/plan/PLAN-MEMORY-ROOMS.md)
+и [«Внедрение machine»](../../../../saltic-archive/saltic/docs/plan/PLAN-MACHINE-ADOPTION.md).
 Открыто — автомат кодогена (ниже, «Как именно — открыто») и метроном
-(`docs/language/METRONOME.md`): метроном встаёт на переходы автомата. Хвосты —
-[PLAN](../plan/PLAN.md), раздел 1.
+(SBL-0004): метроном встаёт на переходы автомата. Хвосты —
+[PLAN](../../plan/PLAN.md), раздел 1.
 
 ## Два уровня
 
@@ -133,7 +135,7 @@ Chat = Box {
 - Локальная события, взятая из вещи комнаты, после вызова события своей
   машины не читается: комната могла смениться или сжаться.
 
-Как комната лежит в памяти — [MEMORY-MODEL](MEMORY-MODEL.md), раздел
+Как комната лежит в памяти — [MEMORY-MODEL](0002-memory.md), раздел
 «Комната состояния». Канон — `soul/canonical/machine/chat.saltic`, ошибки —
 `soul/canonical/checks/errors/machine.saltic`.
 
