@@ -1,5 +1,5 @@
 -- linux — платформа Linux на вызовах ядра (executor.syscall с номерами
--- core.system): write, exit, key (сырой режим tty через ioctl termios, read),
+-- core.system): write, exit, key — ребёнок key (сырой режим tty, ioctl termios),
 -- file_read / file_write / file_write_program (openat, read / write, close; у программы —
 -- fchmod 0755: бит исполнения ставится и у файла, который уже был; file_read: размер —
 -- lseek в конец, на RV32I _llseek, затем read 1 байта в конце (у файла — 0, у папки —
@@ -7,6 +7,7 @@
 -- или lseek не смог (/proc) — читает кусками от READ_CHUNK, полный буфер — вдвое с копией);
 -- now — ребёнок clock; read_line (строка ввода) — ребёнок input; wait, firmware, call — NotSupported; процессы и список
 -- файлов — ребёнок process, папка — ребёнок folder, случайные байты (getrandom) — ребёнок random. Исполнители — rv32i (ecall) и x86-64 (x86_syscall_<n>). Ошибка файла — FILE_ERROR.
+-- Сокеты — ребёнок socket, connect со сроком — его ребёнок socket.connect (Connect).
 --
 -- Linux { name, arena_bytes, default_heap_bytes, grows_heap } — платформа: append(billet), все метки договора;
 --     grows_heap = yes — куча mmap с MAP_NORESERVE, квота 0 — «по запросу»
@@ -20,26 +21,22 @@
 --     startup.HEAP_START там последнее), как лежала куча в bss: рантайм пишет адрес
 --     переноса в 4 байта, так что на 64 битах начало кучи выше 4 ГБ — тоже отказ
 --     (Q-050); ответ ядра −4095…−1 — ERROR_MEMORY_EXHAUSTED
--- emit_key(billet) — rt_platform_key: до 8 байт, имена клавиш; Ctrl-C — выход 130;
---     кадр на стеке — termios, буфер и ячейки-слова (key_slot / key_frame от words);
---     emit_terminal_mode / emit_name_branches / emit_name_results / emit_key_bytes — части;
---     key_label / text_label(name) -> метки; append_key_data(billet) — тексты имён
 -- emit_file_read / emit_file_write / emit_file_write_program / emit_file_error / emit_seek(billet, …) —
 --     файлы; emit_seek(billet, whence, fail) -> VALUE = новое смещение, ошибка — на fail;
 --     emit_read_grow — буфер вдвое (размер неизвестен);
 --     кадр чтения — слоты READ_*
 
-use core.group
 use core.system
 use compiler.gorn.memory.model
 use compiler.contract.abi
 use compiler.gorn.backend
 use compiler.gorn.platform
-use compiler.gorn.backend.runtime.terminal
 use platforms.linux.process
 use platforms.linux.clock
 use platforms.linux.input
+use platforms.linux.key
 use platforms.linux.socket
+use platforms.linux.socket.connect
 use platforms.linux.folder
 use platforms.linux.random
 use compiler.gorn.backend.runtime.tails
@@ -75,38 +72,13 @@ PAGE_MASK = -4096
 PAGE_ROUND = 4103
 LOW_BITS = 32
 
-STDIN = 0
-TERMINAL_GET = 21505
-TERMINAL_SET = 21506
-TERMIOS_WORDS = 9
-TERMIOS_LOCAL_FLAGS = 12
-TERMIOS_CONTROL = 17
-CONTROL_TIME = 5
-CONTROL_MIN = 6
-RAW_LOCAL_MASK = -12
-KEY_BUFFER_BYTES = 8
-INTERRUPT_BYTE = 3
-INTERRUPT_EXIT = 130
-
-SAVED_TERMIOS = 16
-RAW_TERMIOS = 56
-KEY_BUFFER = 96
-KEY_SLOTS = 104
-KEY_COUNT = 0
-KEY_TERMINAL = 1
-KEY_OBJECT = 2
-
-SINGLE_KEYS = [27, 13, 10, 127, 8, 9]
-SINGLE_NAMES = ["escape", "enter", "enter", "backspace", "backspace", "tab"]
-ARROW_KEYS = [65, 66, 67, 68]
-ARROW_NAMES = ["up", "down", "right", "left"]
-KEY_NAMES = ["escape", "enter", "backspace", "tab", "up", "down", "right", "left"]
-
 UNSUPPORTED = ["wait", "firmware", "call"]
 
 Linux = Box {
     socket_calls = Socket {},
+    connect_calls = Connect {},
     input_calls = Input {},
+    key_calls = Key {},
     clock_calls = Clock {},
     process_calls = Process {},
     folder_calls = Folder {},
@@ -128,8 +100,7 @@ Linux = Box {
         emit_file_write(billet)
         emit_file_write_program(billet)
         emit_file_error(billet)
-        emit_key(billet)
-        append_key_data(billet)
+        key_calls.append(billet)
         process_calls.append(billet)
         folder_calls.append(billet)
         random_calls.append(billet)
@@ -137,6 +108,7 @@ Linux = Box {
         clock_calls.emit_today(billet)
         input_calls.emit_read_line(billet)
         socket_calls.append(billet)
+        connect_calls.append(billet)
         platform_ops.append_unsupported(billet, UNSUPPORTED)
         out none
     }
@@ -411,173 +383,4 @@ Linux = Box {
         executor.ret()
         out none
     }
-
-    skill emit_terminal_mode(billet, request, offset) {
-        @executor = billet.executor
-        executor.load_immediate(backend.VALUE, STDIN)
-        executor.load_immediate(backend.ERROR, request)
-        executor.add_immediate(backend.ARG2, backend.STACK, offset)
-        executor.syscall(system.SYSCALL_IOCTL)
-        out none
-    }
-
-    skill key_label(key) {
-        out ".L_key_name_{key}"
-    }
-
-    skill text_label(key) {
-        out "rt_key_text_{key}"
-    }
-
-    skill emit_name_branches(billet, bytes, names, value) {
-        @executor = billet.executor
-        drum (bytes) {
-            executor.load_immediate(backend.SCRATCH2, group.get(bytes, beat))
-            executor.branch_equal(value, backend.SCRATCH2, key_label(group.get(names, beat)))
-        }
-        out none
-    }
-
-    skill emit_name_results(billet) {
-        drum (KEY_NAMES) {
-            @key_name = group.get(KEY_NAMES, beat)
-            emit_name_result(billet, key_name)
-        }
-        emit_name_result(billet, "none")
-        out none
-    }
-
-    skill emit_name_result(billet, key) {
-        @executor = billet.executor
-        executor.label(key_label(key))
-        executor.load_address(backend.VALUE, text_label(key), 0)
-        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
-        executor.jump(".L_key_done")
-        out none
-    }
-
-    skill emit_key_bytes(billet) {
-        @executor = billet.executor
-        @words = billet.words
-        executor.label(".L_key_bytes")
-        executor.load(backend.VALUE, backend.STACK, key_slot(billet.words, KEY_COUNT))
-        executor.add_immediate(backend.VALUE, backend.VALUE, words.string_data + 1)
-        executor.call("rt_alloc")
-        executor.store(backend.VALUE, backend.STACK, key_slot(billet.words, KEY_OBJECT))
-        executor.load_immediate(backend.SCRATCH0, abi.OBJECT_KIND_STRING)
-        executor.store32(backend.SCRATCH0, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
-        executor.load(backend.SCRATCH1, backend.STACK, key_slot(billet.words, KEY_COUNT))
-        executor.store(backend.SCRATCH1, backend.VALUE, words.payload)
-        executor.load_immediate(backend.SCRATCH2, 0)
-        executor.label(".L_key_copy")
-        executor.branch_greater_equal(backend.SCRATCH2, backend.SCRATCH1, ".L_key_copied")
-        executor.add(backend.SCRATCH3, backend.STACK, backend.SCRATCH2)
-        executor.load_byte(backend.SCRATCH4, backend.SCRATCH3, KEY_BUFFER)
-        executor.add(backend.SCRATCH5, backend.VALUE, backend.SCRATCH2)
-        executor.store_byte(backend.SCRATCH4, backend.SCRATCH5, words.payload + words.string_data)
-        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
-        executor.jump(".L_key_copy")
-        executor.label(".L_key_copied")
-        executor.add(backend.SCRATCH5, backend.VALUE, backend.SCRATCH1)
-        executor.store_byte_zero(backend.SCRATCH5, words.payload + words.string_data)
-        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
-        out none
-    }
-
-    skill key_slot(words, slot) {
-        out KEY_SLOTS + slot * words.bytes
-    }
-
-    skill key_frame(words) {
-        @bytes = KEY_SLOTS + 4 * words.bytes
-        out (bytes + 15) / 16 * 16
-    }
-
-    skill emit_key(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        @words = billet.words
-        executor.label(platform.KEY)
-        executor.add_immediate(backend.STACK, backend.STACK, -key_frame(billet.words))
-        executor.store(backend.RETURN, backend.STACK, key_frame(billet.words) - billet.words.bytes)
-        executor.store_zero(backend.STACK, key_slot(billet.words, KEY_TERMINAL))
-
-        emit_terminal_mode(billet, TERMINAL_GET, SAVED_TERMIOS)
-        executor.branch_negative(backend.VALUE, ".L_key_read")
-        executor.load_immediate(backend.SCRATCH0, 1)
-        executor.store(backend.SCRATCH0, backend.STACK, key_slot(billet.words, KEY_TERMINAL))
-        drum (TERMIOS_WORDS) {
-            executor.load32(backend.SCRATCH0, backend.STACK, SAVED_TERMIOS + beat * 4)
-            executor.store32(backend.SCRATCH0, backend.STACK, RAW_TERMIOS + beat * 4)
-        }
-        executor.load32(backend.SCRATCH0, backend.STACK, RAW_TERMIOS + TERMIOS_LOCAL_FLAGS)
-        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, RAW_LOCAL_MASK)
-        executor.store32(backend.SCRATCH0, backend.STACK, RAW_TERMIOS + TERMIOS_LOCAL_FLAGS)
-        executor.load_immediate(backend.SCRATCH0, 1)
-        executor.store_byte(backend.SCRATCH0, backend.STACK, RAW_TERMIOS + TERMIOS_CONTROL + CONTROL_MIN)
-        executor.store_byte_zero(backend.STACK, RAW_TERMIOS + TERMIOS_CONTROL + CONTROL_TIME)
-        emit_terminal_mode(billet, TERMINAL_SET, RAW_TERMIOS)
-
-        executor.label(".L_key_read")
-        executor.load_immediate(backend.VALUE, STDIN)
-        executor.add_immediate(backend.ERROR, backend.STACK, KEY_BUFFER)
-        executor.load_immediate(backend.ARG2, 1)
-        executor.load(backend.SCRATCH0, backend.STACK, key_slot(billet.words, KEY_TERMINAL))
-        executor.branch_zero(backend.SCRATCH0, ".L_key_size")
-        executor.load_immediate(backend.ARG2, KEY_BUFFER_BYTES)
-        executor.label(".L_key_size")
-        executor.syscall(system.SYSCALL_READ)
-        executor.store(backend.VALUE, backend.STACK, key_slot(billet.words, KEY_COUNT))
-
-        executor.load(backend.SCRATCH0, backend.STACK, key_slot(billet.words, KEY_TERMINAL))
-        executor.branch_zero(backend.SCRATCH0, ".L_key_restored")
-        emit_terminal_mode(billet, TERMINAL_SET, SAVED_TERMIOS)
-        executor.label(".L_key_restored")
-
-        executor.load(backend.SCRATCH0, backend.STACK, key_slot(billet.words, KEY_COUNT))
-        executor.branch_not_positive(backend.SCRATCH0, key_label("none"))
-        executor.load_byte(backend.SCRATCH1, backend.STACK, KEY_BUFFER)
-        executor.load_immediate(backend.SCRATCH2, INTERRUPT_BYTE)
-        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, ".L_key_live")
-        executor.load_immediate(backend.VALUE, INTERRUPT_EXIT)
-        executor.syscall(system.SYSCALL_EXIT)
-        executor.label(".L_key_live")
-
-        executor.load_immediate(backend.SCRATCH2, 1)
-        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH2, ".L_key_sequence")
-        emit_name_branches(billet, SINGLE_KEYS, SINGLE_NAMES, backend.SCRATCH1)
-        executor.jump(".L_key_bytes")
-
-        executor.label(".L_key_sequence")
-        executor.load_immediate(backend.SCRATCH2, 3)
-        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH2, ".L_key_bytes")
-        executor.load_immediate(backend.SCRATCH2, 27)
-        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, ".L_key_bytes")
-        executor.load_byte(backend.SCRATCH3, backend.STACK, KEY_BUFFER + 1)
-        executor.load_immediate(backend.SCRATCH2, 91)
-        executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH2, ".L_key_bytes")
-        executor.load_byte(backend.SCRATCH3, backend.STACK, KEY_BUFFER + 2)
-        emit_name_branches(billet, ARROW_KEYS, ARROW_NAMES, backend.SCRATCH3)
-
-        emit_key_bytes(billet)
-        executor.jump(".L_key_done")
-        emit_name_results(billet)
-
-        executor.label(".L_key_done")
-        executor.load(backend.RETURN, backend.STACK, key_frame(billet.words) - billet.words.bytes)
-        executor.add_immediate(backend.STACK, backend.STACK, key_frame(billet.words))
-        endings.succeeded(billet)
-        out none
-    }
-
-    skill append_key_data(billet) {
-        @console = Terminal {}
-        drum (KEY_NAMES) {
-            @key_name = group.get(KEY_NAMES, beat)
-            console.append_message(billet, text_label(key_name), key_name)
-        }
-        console.append_message(billet, text_label("none"), "")
-        out none
-    }
 }
-

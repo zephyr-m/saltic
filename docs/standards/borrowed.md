@@ -23,7 +23,7 @@ Saltic — новый язык, но не из вакуума. Здесь — ч
 | хеши и шифры | FIPS 180-4 (SHA-1/2), FIPS 202 (SHA-3, SHAKE), BLAKE3, FIPS 197 (AES), RFC 8439 (ChaCha20-Poly1305), RFC 5869 (HKDF) | `security/seal`, `security/lock` |
 | ключи и подписи | RFC 7748 (X25519), RFC 8032 (Ed25519), FIPS 186 / RFC 6979 (ECDSA), RFC 8017 (RSA), FIPS 203 (ML-KEM) | `security/agree`, `security/sign` |
 | сеть | RFC 9110/9112 (HTTP/1.1), RFC 6455 (WebSocket), RFC 1035 (DNS), TCP — RFC 9293 | `contact` |
-| JavaScript | ECMA-262 (test262) | `mind/run` (V12) |
+| JavaScript | ECMA-262 (test262) | `languages/run/v12` (V12) |
 
 ## Взяли идею и изменили
 

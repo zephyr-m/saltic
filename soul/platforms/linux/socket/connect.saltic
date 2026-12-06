@@ -1,0 +1,118 @@
+-- connect — rt_platform_socket_connect(VALUE fd, ERROR address, ARG2 ms) -> 0:
+-- соединение со сроком в мс. fcntl F_GETFL — прежние флаги, F_SETFL с
+-- O_NONBLOCK, connect; ответ 0 — успех, EINPROGRESS — ждать готовности к записи
+-- (Socket.await, pollfd { fd, POLLOUT }, срок ms): ppoll 0 — ETIMEDOUT
+-- (ConnectionTimedOut), EINTR — повтор ppoll на тот же кадр (ядро оставило в
+-- timespec остаток срока, так что сигнал не продлевает ожидание и не обрывает
+-- его раньше), иначе getsockopt SOL_SOCKET SO_ERROR — не ноль — −значение.
+-- В любом исходе после F_SETFL — прежние флаги на место, ответ судит
+-- Socket.judged (rt_platform_socket_failed, CAUSES). ms < 0 — Socket (EINVAL)
+-- до вызова ядра; F_GETFL не смог (дескриптор не открыт) — его ответ как есть.
+-- Кадр на стеке: [pollfd 8 байт, timespec 2 × 8, fd, флаги, ms, address,
+-- ответ, SO_ERROR и его длина по 4 байта, ra] — ячейки по 8 байт и на слове в 4.
+-- O_NONBLOCK (2048) — через регистр и or: в ORI RV32I он не влезает (12 бит).
+--
+-- Connect { calls } — append(billet) с меткой rt_platform_socket_connect
+
+use core.system
+use compiler.contract.abi
+use compiler.gorn.backend
+use platforms.linux.socket
+
+FRAME_BYTES = 80
+FD = 24
+FLAGS = 32
+MS = 40
+ADDRESS = 48
+ANSWER = 56
+SOCKET_ERROR = 64
+SOCKET_ERROR_LENGTH = 68
+GET_FLAGS = 3
+SET_FLAGS = 4
+NONBLOCKING = 2048
+IN_PROGRESS = 115
+TIMED_OUT = 110
+POLL_OUT = 4
+SOCKET_LEVEL = 1
+SOCKET_ERROR_OPTION = 4
+WORD32_BYTES = 4
+
+Connect = Box {
+    calls = Socket {}
+
+    skill append(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @frame = FRAME_BYTES / words.bytes
+        @waited = billet.fresh_label("socket_connect_waited")
+        @again = billet.fresh_label("socket_connect_again")
+        @ask = billet.fresh_label("socket_connect_ask")
+        @restore = billet.fresh_label("socket_connect_restore")
+        @done = billet.fresh_label("socket_connect_done")
+        executor.label("rt_platform_socket_connect")
+        calls.enter(billet, frame)
+        calls.number(billet, backend.SCRATCH0, backend.VALUE)
+        executor.store(backend.SCRATCH0, backend.STACK, FD)
+        calls.number(billet, backend.SCRATCH1, backend.ARG2)
+        executor.store(backend.SCRATCH1, backend.STACK, MS)
+        executor.and_immediate(backend.SCRATCH2, backend.ERROR, abi.PAYLOAD_MASK)
+        executor.store(backend.SCRATCH2, backend.STACK, ADDRESS)
+        executor.load_immediate(backend.VALUE, -socket.INVALID)
+        executor.branch_negative(backend.SCRATCH1, done)
+        executor.move(backend.VALUE, backend.SCRATCH0)
+        executor.load_immediate(backend.ERROR, GET_FLAGS)
+        executor.syscall(system.SYSCALL_FCNTL)
+        executor.branch_negative(backend.VALUE, done)
+        executor.store(backend.VALUE, backend.STACK, FLAGS)
+        executor.load_immediate(backend.SCRATCH0, NONBLOCKING)
+        executor.or(backend.ARG2, backend.VALUE, backend.SCRATCH0)
+        executor.load(backend.VALUE, backend.STACK, FD)
+        executor.load_immediate(backend.ERROR, SET_FLAGS)
+        executor.syscall(system.SYSCALL_FCNTL)
+        executor.branch_negative(backend.VALUE, done)
+        executor.load(backend.VALUE, backend.STACK, FD)
+        executor.load(backend.SCRATCH0, backend.STACK, ADDRESS)
+        executor.load(backend.ARG2, backend.SCRATCH0, words.payload)
+        executor.add_immediate(backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
+        executor.syscall(system.SYSCALL_CONNECT)
+        executor.load_immediate(backend.SCRATCH0, -IN_PROGRESS)
+        executor.branch_not_equal(backend.VALUE, backend.SCRATCH0, restore)
+        executor.load(backend.SCRATCH0, backend.STACK, FD)
+        executor.load(backend.SCRATCH1, backend.STACK, MS)
+        calls.await(billet, POLL_OUT)
+        executor.label(waited)
+        executor.load_immediate(backend.SCRATCH0, -socket.INTERRUPTED)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH0, again)
+        executor.branch_negative(backend.VALUE, restore)
+        executor.branch_nonzero(backend.VALUE, ask)
+        executor.load_immediate(backend.VALUE, -TIMED_OUT)
+        executor.jump(restore)
+        executor.label(again)
+        calls.ppoll(billet)
+        executor.jump(waited)
+        executor.label(ask)
+        executor.load_immediate(backend.SCRATCH0, 0)
+        executor.store32(backend.SCRATCH0, backend.STACK, SOCKET_ERROR)
+        executor.load_immediate(backend.SCRATCH0, WORD32_BYTES)
+        executor.store32(backend.SCRATCH0, backend.STACK, SOCKET_ERROR_LENGTH)
+        executor.load(backend.VALUE, backend.STACK, FD)
+        executor.load_immediate(backend.ERROR, SOCKET_LEVEL)
+        executor.load_immediate(backend.ARG2, SOCKET_ERROR_OPTION)
+        executor.add_immediate(backend.ARG3, backend.STACK, SOCKET_ERROR)
+        executor.add_immediate(backend.ARG4, backend.STACK, SOCKET_ERROR_LENGTH)
+        executor.syscall(system.SYSCALL_GETSOCKOPT)
+        executor.branch_negative(backend.VALUE, restore)
+        executor.load32(backend.SCRATCH0, backend.STACK, SOCKET_ERROR)
+        executor.negate(backend.VALUE, backend.SCRATCH0)
+        executor.label(restore)
+        executor.store(backend.VALUE, backend.STACK, ANSWER)
+        executor.load(backend.VALUE, backend.STACK, FD)
+        executor.load_immediate(backend.ERROR, SET_FLAGS)
+        executor.load(backend.ARG2, backend.STACK, FLAGS)
+        executor.syscall(system.SYSCALL_FCNTL)
+        executor.load(backend.VALUE, backend.STACK, ANSWER)
+        executor.label(done)
+        calls.finish_socket(billet, frame)
+        out none
+    }
+}
