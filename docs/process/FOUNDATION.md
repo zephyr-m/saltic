@@ -16,7 +16,7 @@
   когда всё, что она использует, готово — отвечает, В КАКОМ ПОРЯДКЕ.
 
 Этажи и сектора — «Этажи экосистемы: от подвала до среды» и Тессеракт
-(`saltic-soft/soft/development/tesseract`, `docs/Протокол_Тессеракт.md`).
+(`saltic-soft/soft/development/tesseract`, `docs/standards/biome/0015-tesseract.md`).
 
 ## Порядок
 

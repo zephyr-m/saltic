@@ -140,7 +140,7 @@ nix --extra-experimental-features "nix-command flakes" develop
   тесты на rv32i, RV64 и ARM64, платформы (qemu-virt, UEFI), программы под чужие
   процессоры, самосборка RV64 и ARM64 — карточками со случаями каждой ветки;
 - `just quick` — быстрая проверка на родном хосте, без виртуалок и Nix;
-- `just test` — тесты (группы — [docs/process/TESTING.md](docs/process/TESTING.md));
+- `just test` — тесты (группы — [docs/standards/biome/0012-testing.md](docs/standards/biome/0012-testing.md));
 - `just entries` — все входы проекта через чекер, без сборки.
 
 Собрать свою программу компилятором с полки:
@@ -164,12 +164,12 @@ qemu-riscv64 -B 0x100000000 ./hello
   [QUESTIONS](docs/plan/QUESTIONS.md), [ANSWERS](docs/plan/ANSWERS.md);
 - [docs/laws/](docs/laws/) — законы: [принципы](docs/laws/PRINCIPLES.md),
   [миссия](docs/laws/MISSION.md), [откуда](docs/laws/ORIGIN.md),
-  [философия](docs/laws/PHILOSOPHY.md), [архитектура](docs/laws/ARCHITECTURE.md);
+  [философия](docs/laws/PHILOSOPHY.md), [архитектура](docs/standards/biome/0010-architecture.md);
 - [docs/language/](docs/language/) — модель памяти, метроном, конечный автомат,
   типы данных;
 - [docs/os/OS-core.md](docs/os/OS-core.md) — замысел ОС;
   [docs/hardware/boards/](docs/hardware/boards/) — платы;
-- [docs/process/Code_Architecture_канон_для_агентов.md](docs/process/Code_Architecture_канон_для_агентов.md)
+- [docs/standards/biome/0011-code-canon.md](docs/standards/biome/0011-code-canon.md)
   и [AGENTS.md](AGENTS.md) — правила для агентов;
   [docs/process/FOOTBALL.md](docs/process/FOOTBALL.md) — версия как счёт матча;
 - [CHANGELOG.md](CHANGELOG.md) — история релизов, [VERSION](VERSION) — номер;

@@ -1,9 +1,13 @@
-# mRPC/1.0 поверх UDP
+# Закон биома 0016 — mRPC/1.0 поверх UDP
+
+**SBL-0016** · статус: **черновик** — делает автор (PLAN, «Инструменты»).
+
+<!-- прежнее имя: mRPC/1.0 поверх UDP -->
 
 Черновик раздела «UDP (optional)» для спецификации mRPC (автор протокола —
 Зэф, github.com/zephyr-m/mRpc, `SPEC.md`). Решение автора 04.11.2026:
 дописать в спецификацию; пока раздел живёт здесь, перенос — пункт в
-[PLAN.md](../plan/PLAN.md), «После первого свистка → Инструменты». Реализация в Saltic: `soul/craft/protocols/mrpc/main.saltic`
+[PLAN.md](../../plan/PLAN.md), «После первого свистка → Инструменты». Реализация в Saltic: `soul/craft/protocols/mrpc/main.saltic`
 (агент Acer и программы с сетью), мост `workbench/hosts/acer/mrpc_bridge.py`.
 
 Ключевые слова MUST / SHOULD / MAY — по RFC 2119, как во всей спецификации.
