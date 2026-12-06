@@ -1,0 +1,93 @@
+-- file — файл Linux по имени, без открытия: io.file.rename и io.file.stamp.
+-- rename(VALUE = from, ERROR = to) — renameat2(AT_FDCWD, from, AT_FDCWD, to, 0):
+-- атомарно, to, который уже есть, заменяется (как POSIX rename); отказ ядра — File.
+-- stamp(VALUE = путь) — statx(AT_FDCWD, путь, 0, STATX_MTIME, буфер) -> группа
+-- [дни, мс]: stx_mtime (tv_sec 8 байт на MTIME_SECONDS, tv_nsec 4 на MTIME_NANOSECONDS)
+-- в счёте core.time — дни с 1970-01-01 UTC и мс от полуночи UTC, счёт — Clock.split
+-- (на rv32i — младшее слово секунд без знака, как у now/today); нет файла, отказ
+-- ядра или ядро не дало mtime (нет бита в stx_mask) — File.
+-- Кадр stamp — [буфер statx STATX_BYTES, дни, мс, ra]; кадр, путь с нулём, группа — у
+-- ребёнка process. Метки — из договора (Intrinsic.target), свои — billet.fresh_label.
+--
+-- File { calls, clock_calls, labels } — append(billet): обе метки
+-- emit_rename / emit_stamp(billet) — rt_platform_file_rename / rt_platform_file_stamp
+
+use core.system
+use compiler.contract.abi
+use compiler.contract.intrinsic
+use compiler.gorn.backend
+use platforms.linux.process
+use platforms.linux.clock
+
+RENAME_FRAME = 2
+STATX_BYTES = 256
+STATX_MTIME = 64
+MTIME_SECONDS = 112
+MTIME_NANOSECONDS = 120
+STAMP_SLOTS = 3
+
+File = Box {
+    calls = Process {},
+    clock_calls = Clock {},
+    labels = Intrinsic {}
+
+    skill append(billet) {
+        emit_rename(billet)
+        out emit_stamp(billet)
+    }
+
+    skill emit_rename(billet) {
+        @executor = billet.executor
+        @failed = billet.fresh_label("file_rename_failed")
+        executor.label(labels.target(intrinsic.Kind.FILE_RENAME))
+        calls.enter(billet, RENAME_FRAME)
+        calls.cstring(billet, backend.ARG3, backend.ERROR)
+        calls.cstring(billet, backend.ERROR, backend.VALUE)
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_immediate(backend.ARG2, process.AT_FDCWD)
+        executor.load_immediate(backend.ARG4, 0)
+        executor.syscall(system.SYSCALL_RENAMEAT2)
+        executor.branch_negative(backend.VALUE, failed)
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        calls.finish_process(billet, RENAME_FRAME, abi.CALL_NO_ERROR)
+        calls.failure(billet, failed, RENAME_FRAME, abi.ERROR_FILE)
+        out none
+    }
+
+    skill emit_stamp(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @days = STATX_BYTES / words.bytes
+        @frame = days + STAMP_SLOTS
+        @failed = billet.fresh_label("file_stamp_failed")
+        executor.label(labels.target(intrinsic.Kind.FILE_STAMP))
+        calls.enter(billet, frame)
+        calls.cstring(billet, backend.ERROR, backend.VALUE)
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.load_immediate(backend.ARG3, STATX_MTIME)
+        executor.add_immediate(backend.ARG4, backend.STACK, 0)
+        executor.syscall(system.SYSCALL_STATX)
+        executor.branch_negative(backend.VALUE, failed)
+        executor.load32(backend.SCRATCH0, backend.STACK, 0)
+        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, STATX_MTIME)
+        executor.branch_zero(backend.SCRATCH0, failed)
+        executor.load(backend.SCRATCH0, backend.STACK, MTIME_SECONDS)
+        executor.load32(backend.SCRATCH1, backend.STACK, MTIME_NANOSECONDS)
+        clock_calls.split(billet)
+        executor.move(backend.VALUE, backend.SCRATCH5)
+        calls.tag_number(billet)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * days)
+        executor.move(backend.VALUE, backend.SCRATCH0)
+        calls.tag_number(billet)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * (days + 1))
+        calls.empty_group(billet)
+        executor.load(backend.ERROR, backend.STACK, words.bytes * days)
+        executor.call(labels.target(intrinsic.Kind.GROUP_ADD))
+        executor.load(backend.ERROR, backend.STACK, words.bytes * (days + 1))
+        executor.call(labels.target(intrinsic.Kind.GROUP_ADD))
+        calls.finish_process(billet, frame, abi.CALL_NO_ERROR)
+        calls.failure(billet, failed, frame, abi.ERROR_FILE)
+        out none
+    }
+}
