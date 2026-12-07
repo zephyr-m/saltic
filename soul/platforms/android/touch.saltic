@@ -3,21 +3,37 @@
 -- DRAIN забирает каждое событие и отвечает «не обработано» — без этого Android через 5 с
 -- считает приложение зависшим; «назад» закрывает окно сам. Касание (ACTION_DOWN) и
 -- отпускание (ACTION_UP) — точка экрана в TOUCH_X / TOUCH_Y или RELEASE_X / RELEASE_Y
--- и счёт TOUCHES / RELEASES (их читает firmware в android/main).
+-- и счёт TOUCHES / RELEASES (их читает firmware в android/main). Пальцы (07.12.2026): каждое
+-- событие касания (вниз, ведение, второй палец, отпускание, отмена) переписывает в таблицу
+-- live сколько пальцев лежит и их точки по порядку (до live.MAX_FINGERS); отпущенный палец
+-- (ACTION_UP, ACTION_POINTER_UP — номер в битах POINTER_SHIFT) в счёт не идёт, отмена — ноль.
 --
 -- Touch { calls, coder, arithmetic } — emit_queue(billet) — QUEUE_CREATED,
 --     QUEUE_DESTROYED и DRAIN; notify(billet, count) — счёт +1 с барьером памяти;
---     coordinate(billet, symbol, to) — координата события в to
+--     coordinate(billet, symbol, to) — координата события в to; emit_fingers(billet) — пальцы
+--     события в live (счётчики — ячейки COUNT, LIFTED, AT, PLACED); finger_spot(billet,
+--     symbol, offset) — координата пальца AT в пару PLACED; emit_cells(billet) — ячейки
 -- Имена функций Android и метки данных — константы ниже, их берёт и android/main
 
+use core.group
 use compiler.gorn.backend
 use machines.arm.arm64.ops
 use machines.arm.arm64.encoder
 use platforms.android.bridge
 use compiler.gorn.backend.cell
+use formats.elf.shared
+use platforms.android.live
 
 ACTION_MASK = 255
 ACTION_UP = 1
+ACTION_CANCEL = 3
+ACTION_POINTER_UP = 6
+POINTER_SHIFT = 8
+POINTER_COUNT = "AMotionEvent_getPointerCount"
+COUNT = "android_finger_count"
+LIFTED = "android_finger_lifted"
+AT = "android_finger_at"
+PLACED = "android_finger_placed"
 ATTACH = "AInputQueue_attachLooper"
 DETACH = "AInputQueue_detachLooper"
 DRAIN = "android_drain"
@@ -45,7 +61,81 @@ Touch = Box {
     calls = Bridge {},
     coder = Encoder {},
     arithmetic = Ops {},
-    cell_kit = Cell {}
+    cell_kit = Cell {},
+    shared_writer = Shared {}
+
+    skill finger_spot(billet, symbol, offset) {
+        @executor = billet.executor
+        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 0, bridge.SP, EVENT_AT))
+        cell_kit.cell_load(executor, backend.ERROR, backend.ERROR, AT)
+        calls.direct(billet, symbol)
+        arithmetic.emit_on(calls.image_from(billet), coder.fields_word(FCVTZS_SINGLE, 0, 0, 0, 0, 0))
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, PLACED)
+        executor.shift_left(backend.SCRATCH1, backend.SCRATCH1, 4)
+        executor.load_address(backend.SCRATCH0, live.TABLE, 0)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
+        executor.store(backend.VALUE, backend.SCRATCH0, live.FINGER_SPOTS * live.WORD_BYTES + offset)
+        out none
+    }
+
+    skill emit_fingers(billet) {
+        @executor = billet.executor
+        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 0, bridge.SP, EVENT_AT))
+        calls.direct(billet, POINTER_COUNT)
+        cell_kit.cell_store(executor, backend.VALUE, backend.SCRATCH0, COUNT)
+        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 0, bridge.SP, EVENT_AT))
+        calls.direct(billet, MOTION_ACTION)
+        executor.load_immediate(backend.SCRATCH2, -1)
+        executor.and_immediate(backend.SCRATCH1, backend.VALUE, ACTION_MASK)
+        executor.load_immediate(backend.SCRATCH0, ACTION_CANCEL)
+        executor.branch_equal(backend.SCRATCH1, backend.SCRATCH0, ".L_android_fingers_cancel")
+        executor.load_immediate(backend.SCRATCH0, ACTION_UP)
+        executor.branch_equal(backend.SCRATCH1, backend.SCRATCH0, ".L_android_fingers_lift")
+        executor.load_immediate(backend.SCRATCH0, ACTION_POINTER_UP)
+        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH0, ".L_android_fingers_keep")
+        executor.label(".L_android_fingers_lift")
+        executor.shift_right_unsigned(backend.SCRATCH2, backend.VALUE, POINTER_SHIFT)
+        executor.and_immediate(backend.SCRATCH2, backend.SCRATCH2, ACTION_MASK)
+        executor.jump(".L_android_fingers_keep")
+        executor.label(".L_android_fingers_cancel")
+        executor.load_immediate(backend.SCRATCH0, 0)
+        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, COUNT)
+        executor.label(".L_android_fingers_keep")
+        cell_kit.cell_store(executor, backend.SCRATCH2, backend.SCRATCH0, LIFTED)
+        executor.load_immediate(backend.SCRATCH0, 0)
+        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, AT)
+        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, PLACED)
+        executor.label(".L_android_fingers_next")
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, AT)
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, COUNT)
+        executor.branch_greater_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_android_fingers_done")
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, LIFTED)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_android_fingers_skip")
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, PLACED)
+        executor.load_immediate(backend.SCRATCH2, live.MAX_FINGERS)
+        executor.branch_greater_equal(backend.SCRATCH1, backend.SCRATCH2, ".L_android_fingers_done")
+        finger_spot(billet, MOTION_X, 0)
+        finger_spot(billet, MOTION_Y, live.WORD_BYTES)
+        cell_kit.cell_bump(executor, backend.SCRATCH0, PLACED, backend.SCRATCH1, 1)
+        executor.label(".L_android_fingers_skip")
+        cell_kit.cell_bump(executor, backend.SCRATCH0, AT, backend.SCRATCH1, 1)
+        executor.jump(".L_android_fingers_next")
+        executor.label(".L_android_fingers_done")
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, PLACED)
+        executor.load_address(backend.SCRATCH0, live.TABLE, 0)
+        executor.store(backend.SCRATCH1, backend.SCRATCH0, live.FINGERS * live.WORD_BYTES)
+        out none
+    }
+
+    skill emit_cells(billet) {
+        @executor = billet.executor
+        @cells = [COUNT, LIFTED, AT, PLACED]
+        drum (cells) {
+            executor.data_label(backend.DATA, group.get(cells, beat))
+            shared_writer.zeroes(billet, backend.DATA, live.WORD_BYTES)
+        }
+        out none
+    }
 
     skill notify(billet, count) {
         @executor = billet.executor
@@ -104,6 +194,7 @@ Touch = Box {
         calls.int_result(billet)
         executor.load_immediate(backend.SCRATCH0, MOTION)
         executor.branch_not_equal(backend.VALUE, backend.SCRATCH0, ".L_android_drain_finish")
+        emit_fingers(billet)
         arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 0, bridge.SP, EVENT_AT))
         calls.direct(billet, MOTION_ACTION)
         executor.and_immediate(backend.VALUE, backend.VALUE, ACTION_MASK)

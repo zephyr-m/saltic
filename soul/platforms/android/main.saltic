@@ -3,16 +3,16 @@
 -- обработчик готового окна (callbacks + WINDOW_SLOT). Когда окно готово,
 -- android_window_created кладёт регистры C x19…x30 на sp, заводит стек
 -- договора в своей памяти (STACK_BYTES в bss: sp — стек C, его пишут вызовы
--- Android), задаёт окну буфер RGBX_8888 в SHRINK раз меньше экрана (телефон
--- плотный: точка программы — SHRINK × SHRINK точек экрана, растягивает сам
--- Android; касания при этом — в точках экрана), блокирует буфер и прыгает на _start с
+-- Android), задаёт окну буфер RGBX_8888 в полный размер экрана (07.12.2026: было в 3 раза
+-- меньше — мыло; размер видимого программа берёт из плотности, live), блокирует буфер и прыгает на _start с
 -- [argc = 1, argv, 0, 0]. Выход показывает кадр (unlockAndPost), возвращает
 -- регистры C и уходит обратно в Android. write — журнал Android
 -- (__android_log_print «%.*s», тег saltic). firmware(piece) — окно: 0 — адрес
 -- пикселей, 1 — ширина, 2 — высота, 3 — шаг строки в пикселях, 4 / 5 — где
 -- палец коснулся, 6 — счёт касаний, 7 / 8 — где отпустил, 9 — счёт отпусканий
 -- (точки экрана; свайп — разница касания и отпускания), 10 / 11 — адреса
--- dlopen / dlsym. call(hi, lo) — мост к любой функции C: hi·65536 + lo —
+-- dlopen / dlsym, с 12 — живые куски (ребёнок live: плотность, безопасная область,
+-- пальцы). call(hi, lo) — мост к любой функции C: hi·65536 + lo —
 -- адрес куска памяти [функция, 6 аргументов x0…x5, ответ в +CALL_ANSWER]
 -- (os/target/android/clib). Куча — mmap
 -- строго по адресу (MAP_FIXED_NOREPLACE) с шагом HEAP_HINT (256 МБ) до
@@ -21,14 +21,16 @@
 -- ниже 4 ГБ, иначе отказ ERROR_MEMORY_EXHAUSTED (как у Linux, Q-050).
 -- Касания — ребёнок touch, мост к C (слоты GOT, кадр C, ответ int) — ребёнок
 -- bridge (разделены 28.11.2026 по смыслу). Остальное — от платформы Linux: у Android
--- то же ядро и те же вызовы (сокеты — socket и его ребёнок socket.connect, клавиши — key).
+-- то же ядро и те же вызовы (сокеты — socket и его ребёнок socket.connect, клавиши — key, файлы — file и folder).
 --
 -- Android { name, arena_bytes, default_heap_bytes } — append(billet)
 -- library() -> library.Library: libmain.so, нужны libandroid.so и liblog.so
--- Внутри: window(billet, to), emit_create, emit_window, emit_write, emit_exit,
+-- Внутри: window(billet, to), lock(billet, dirty) — буфер (dirty — ARect грязной области или ""),
+--     emit_create, emit_window, emit_wait (и cpu.repaint: кусок — live), emit_write, emit_exit,
 --     emit_heap, emit_firmware, emit_call, emit_data; calls — мост (bridge), touches —
---     касания (touch)
+--     касания (touch), live_calls — живые куски (live)
 
+use core.str
 use core.group
 use core.system
 use compiler.contract.abi
@@ -44,6 +46,8 @@ use platforms.linux.input
 use platforms.linux.socket
 use platforms.linux.socket.connect
 use platforms.linux.random
+use platforms.linux.file
+use platforms.linux.folder
 use compiler.gorn.backend.runtime.tails
 use machines.arm.arm64.ops
 use machines.arm.arm64.encoder
@@ -51,13 +55,12 @@ use formats.elf.shared
 use formats.elf.shared.library
 use platforms.android.bridge
 use platforms.android.touch
+use platforms.android.live
 use compiler.gorn.backend.cell
 
 CREATE = "ANativeActivity_onCreate"
 WINDOW_CREATED = "android_window_created"
 GEOMETRY = "ANativeWindow_setBuffersGeometry"
-WINDOW_WIDTH = "ANativeWindow_getWidth"
-WINDOW_HEIGHT = "ANativeWindow_getHeight"
 LOCK = "ANativeWindow_lock"
 POST = "ANativeWindow_unlockAndPost"
 LOG = "__android_log_print"
@@ -82,7 +85,6 @@ QUEUE_DESTROYED_SLOT = 96
 STACK_BYTES = 1048576
 BUFFER_BYTES = 64
 RGBX_8888 = 2
-SHRINK = 3
 LOG_INFO = 4
 C_SAVED = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
 SAVE_BYTES = 96
@@ -99,6 +101,8 @@ Android = Box {
     clock_calls = Clock {},
     process_calls = Process {},
     random_calls = Random {},
+    file_calls = File {},
+    folder_calls = Folder {},
     linux_calls = Linux {},
     key_calls = Key {},
     platform_ops = Platform {},
@@ -111,6 +115,7 @@ Android = Box {
     endings = Tails {},
     calls = Bridge {},
     touches = Touch {},
+    live_calls = Live {},
     wide_kit = Wide {},
     cell_kit = Cell {}
 
@@ -121,6 +126,8 @@ Android = Box {
         emit_wait(billet)
         emit_destroyed(billet)
         touches.emit_queue(billet)
+        live_calls.emit_content(billet)
+        live_calls.emit_read(billet)
         emit_write(billet)
         emit_exit(billet)
         emit_firmware(billet)
@@ -136,6 +143,8 @@ Android = Box {
         key_calls.append(billet)
         process_calls.append(billet)
         random_calls.append(billet)
+        file_calls.append(billet)
+        folder_calls.append(billet)
         clock_calls.emit_now(billet)
         clock_calls.emit_today(billet)
         input_calls.emit_read_line(billet)
@@ -151,7 +160,7 @@ Android = Box {
         out Library {
             name = "libmain.so",
             needed = ["libandroid.so", "liblog.so", "libc.so", "libdl.so"],
-            imports = [OPEN_LIBRARY, FIND_SYMBOL, GEOMETRY, WINDOW_WIDTH, WINDOW_HEIGHT, LOCK, POST, LOG, touch.LOOPER, touch.ATTACH, touch.DETACH, touch.NEXT_EVENT, touch.PRE_DISPATCH, touch.FINISH, touch.EVENT_TYPE, touch.MOTION_ACTION, touch.MOTION_X, touch.MOTION_Y, THREAD_START],
+            imports = [OPEN_LIBRARY, FIND_SYMBOL, GEOMETRY, LOCK, POST, LOG, touch.LOOPER, touch.ATTACH, touch.DETACH, touch.NEXT_EVENT, touch.PRE_DISPATCH, touch.FINISH, touch.EVENT_TYPE, touch.MOTION_ACTION, touch.MOTION_X, touch.MOTION_Y, touch.POINTER_COUNT, live.CONFIG_NEW, live.CONFIG_FROM_ASSETS, live.CONFIG_DENSITY, live.CONFIG_DELETE, THREAD_START],
             exports = [CREATE]
         }
     }
@@ -180,6 +189,8 @@ Android = Box {
         executor.store(backend.SCRATCH1, backend.SCRATCH0, QUEUE_DESTROYED_SLOT)
         executor.load_address(backend.SCRATCH1, DESTROYED, 0)
         executor.store(backend.SCRATCH1, backend.SCRATCH0, DESTROY_SLOT)
+        executor.load_address(backend.SCRATCH1, live.CONTENT_CHANGED, 0)
+        executor.store(backend.SCRATCH1, backend.SCRATCH0, live.CONTENT_SLOT)
         executor.ret()
         out none
     }
@@ -197,19 +208,10 @@ Android = Box {
         executor.label(WINDOW_CREATED)
         calls.c_frame(billet, yes)
         cell_kit.cell_store(executor, backend.ERROR, backend.SCRATCH0, WINDOW)
-        executor.move(backend.VALUE, backend.ERROR)
-        calls.direct(billet, WINDOW_WIDTH)
-        calls.int_result(billet)
-        executor.load_immediate(backend.ARG3, SHRINK)
-        executor.divide(backend.VALUE, backend.VALUE, backend.ARG3)
-        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, no, 0, bridge.SP, 16))
+        live_calls.emit_density(billet)
         window(billet, backend.VALUE)
-        calls.direct(billet, WINDOW_HEIGHT)
-        calls.int_result(billet)
-        executor.load_immediate(backend.ARG3, SHRINK)
-        executor.divide(backend.ARG2, backend.VALUE, backend.ARG3)
-        window(billet, backend.VALUE)
-        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 1, bridge.SP, 16))
+        executor.load_immediate(backend.ERROR, 0)
+        executor.load_immediate(backend.ARG2, 0)
         executor.load_immediate(backend.ARG3, RGBX_8888)
         calls.direct(billet, GEOMETRY)
         cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, STARTED)
@@ -226,11 +228,14 @@ Android = Box {
         out none
     }
 
-    skill lock(billet) {
+    skill lock(billet, dirty) {
         @executor = billet.executor
         window(billet, backend.VALUE)
         executor.load_address(backend.ERROR, BUFFER, 0)
         executor.load_immediate(backend.ARG2, 0)
+        (str.bytes(dirty) > 0) {
+            executor.load_address(backend.ARG2, dirty, 0)
+        }
         calls.c_call(billet, LOCK)
         out none
     }
@@ -245,7 +250,7 @@ Android = Box {
         arithmetic.emit_on(calls.image_from(billet), coder.add_immediate_word(9, bridge.SP, 0))
         cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, SAVED)
         executor.load_address(backend.STACK, STACK, STACK_BYTES)
-        lock(billet)
+        lock(billet, "")
         executor.add_immediate(backend.STACK, backend.STACK, -32)
         executor.load_immediate(backend.SCRATCH0, 1)
         executor.store(backend.SCRATCH0, backend.STACK, 0)
@@ -263,9 +268,22 @@ Android = Box {
         executor.push(backend.ARG2)
         window(billet, backend.VALUE)
         calls.c_call(billet, POST)
-        lock(billet)
+        lock(billet, "")
         arithmetic.emit_on(calls.image_from(billet), coder.dmb())
         executor.pop(backend.ARG2)
+        endings.succeeded(billet)
+        executor.label(platform.REPAINT)
+        executor.push(backend.ARG2)
+        executor.push(backend.ARG3)
+        live_calls.emit_dirty(billet)
+        window(billet, backend.VALUE)
+        calls.c_call(billet, POST)
+        lock(billet, live.DIRTY)
+        live_calls.emit_drawn(billet)
+        arithmetic.emit_on(calls.image_from(billet), coder.dmb())
+        executor.pop(backend.ARG3)
+        executor.pop(backend.ARG2)
+        executor.load_immediate(backend.VALUE, abi.NONE)
         endings.succeeded(billet)
         out none
     }
@@ -357,6 +375,8 @@ Android = Box {
         executor.branch_equal(backend.VALUE, backend.SCRATCH1, ".L_android_open_library")
         executor.load_immediate(backend.SCRATCH1, 11)
         executor.branch_equal(backend.VALUE, backend.SCRATCH1, ".L_android_find_symbol")
+        executor.load_immediate(backend.SCRATCH1, live.FIRST)
+        executor.branch_greater_equal(backend.VALUE, backend.SCRATCH1, live.READ)
         executor.load(backend.VALUE, backend.SCRATCH0, 16)
         endings.succeeded(billet)
         executor.label(".L_android_width")
@@ -444,6 +464,8 @@ Android = Box {
             executor.data_label(backend.DATA, release)
             shared_writer.zeroes(billet, backend.DATA, 8)
         }
+        live_calls.emit_data(billet)
+        touches.emit_cells(billet)
         executor.data_label(backend.DATA, BUFFER)
         shared_writer.zeroes(billet, backend.DATA, BUFFER_BYTES)
         executor.align(backend.BSS, 16)

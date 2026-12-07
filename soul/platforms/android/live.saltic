@@ -1,0 +1,155 @@
+-- live — живые куски firmware платформы Android (07.12.2026, решение автора: экран в полном
+-- разрешении, программа сама знает плотность, безопасную область и пальцы). Таблица TABLE —
+-- WORDS слов по 8 байт; кусок firmware FIRST + n — слово n, кусок дальше таблицы — 0.
+-- Плотность (слово DENSITY) — AConfiguration_getDensity, точек на дюйм (160 — mdpi): своя
+-- конфигурация, AConfiguration_fromAssetManager по activity->assetManager (ASSETS), когда
+-- окно готово. Безопасная область (слова CONTENT…CONTENT + 3: left, top, right, bottom в
+-- точках экрана) — onContentRectChanged (слот CONTENT_SLOT): часть окна без строки состояния
+-- и кнопок навигации; пока Android её не прислал — нули. Пальцы — слово FINGERS (сколько
+-- лежит сейчас) и с FINGER_SPOTS пары x, y (их пишет ребёнок touch). Слова DRAWN…DRAWN + 3 —
+-- кусок, который программа обязана перерисовать после cpu.repaint (left, top, right, bottom):
+-- Android копирует остальное из прошлого кадра и может кусок расширить (до всего экрана). Слово
+-- WAKE — дескриптор чтения трубы будильника (pipe2, не блокирует): касание и смена области пишут
+-- в неё байт, программа ждёт его core.socket.poll (в покое — ни одного кадра, 07.12.2026).
+--
+-- Live { calls, coder, arithmetic, endings, shared_writer }
+--     emit_density(billet) — в обработчике готового окна (кадр c_frame): x0 — активность
+--     emit_content(billet) — обработчик CONTENT: x1 — ARect (четыре int32), лист без C
+--     emit_read(billet) — метка READ: VALUE — кусок ≥ FIRST, ответ — слово таблицы или 0
+--     emit_dirty(billet) — кусок cpu.repaint (VALUE x, ERROR y, ARG2 ширина, ARG3 высота, с
+--     метками чисел) в ARect DIRTY; emit_drawn(billet) — DIRTY после lock в слова DRAWN
+--     emit_wake_open(billet) — труба PIPE, чтение — в WAKE; emit_wake(billet) — байт в трубу
+--     emit_data(billet) — таблица, DIRTY, PIPE и байт NUDGE в данных
+-- Имена функций Android и метки — константы ниже, их берут android/main и touch
+
+use core.system
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use machines.arm.arm64.ops
+use machines.arm.arm64.encoder
+use formats.elf.shared
+use platforms.android.bridge
+
+FIRST = 12
+WORDS = 21
+DENSITY = 0
+CONTENT = 1
+FINGERS = 5
+FINGER_SPOTS = 6
+DRAWN = 16
+WAKE = 20
+MAX_FINGERS = 5
+WORD_BYTES = 8
+ASSETS = 64
+CONFIG_AT = 16
+CONTENT_SLOT = 104
+ACTIVITY_KEEP = 19
+TABLE = "android_live"
+READ = "android_live_read"
+CONTENT_CHANGED = "android_content_changed"
+CONFIG_NEW = "AConfiguration_new"
+CONFIG_FROM_ASSETS = "AConfiguration_fromAssetManager"
+CONFIG_DENSITY = "AConfiguration_getDensity"
+CONFIG_DELETE = "AConfiguration_delete"
+DIRTY = "android_dirty"
+RECT_BYTES = 16
+PIPE = "android_wake_pipe"
+NUDGE = "android_wake_byte"
+PIPE_FLAGS = 526336
+
+Live = Box {
+    calls = Bridge {},
+    coder = Encoder {},
+    arithmetic = Ops {},
+    endings = Tails {},
+    shared_writer = Shared {}
+
+    skill emit_density(billet) {
+        @executor = billet.executor
+        arithmetic.emit_on(calls.image_from(billet), coder.add_immediate_word(ACTIVITY_KEEP, 0, 0))
+        calls.direct(billet, CONFIG_NEW)
+        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, no, 0, bridge.SP, CONFIG_AT))
+        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 1, ACTIVITY_KEEP, ASSETS))
+        calls.direct(billet, CONFIG_FROM_ASSETS)
+        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 0, bridge.SP, CONFIG_AT))
+        calls.direct(billet, CONFIG_DENSITY)
+        calls.int_result(billet)
+        executor.load_address(backend.SCRATCH0, TABLE, 0)
+        executor.store(backend.VALUE, backend.SCRATCH0, DENSITY * WORD_BYTES)
+        arithmetic.emit_on(calls.image_from(billet), coder.memory_word(encoder.X, yes, 0, bridge.SP, CONFIG_AT))
+        calls.direct(billet, CONFIG_DELETE)
+        out none
+    }
+
+    skill emit_content(billet) {
+        @executor = billet.executor
+        executor.label(CONTENT_CHANGED)
+        executor.load_address(backend.SCRATCH0, TABLE, 0)
+        drum (4) {
+            executor.load32(backend.SCRATCH1, backend.ERROR, beat * 4)
+            executor.store(backend.SCRATCH1, backend.SCRATCH0, (CONTENT + beat) * WORD_BYTES)
+        }
+        emit_wake(billet)
+        executor.ret()
+        out none
+    }
+
+    skill emit_read(billet) {
+        @executor = billet.executor
+        executor.label(READ)
+        executor.load_immediate(backend.SCRATCH1, FIRST)
+        executor.sub(backend.VALUE, backend.VALUE, backend.SCRATCH1)
+        executor.load_immediate(backend.SCRATCH1, WORDS)
+        executor.branch_greater_equal_unsigned(backend.VALUE, backend.SCRATCH1, ".L_android_live_none")
+        executor.shift_left(backend.VALUE, backend.VALUE, 3)
+        executor.load_address(backend.SCRATCH0, TABLE, 0)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
+        executor.load(backend.VALUE, backend.SCRATCH0, 0)
+        endings.succeeded(billet)
+        executor.label(".L_android_live_none")
+        executor.load_immediate(backend.VALUE, 0)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_dirty(billet) {
+        @executor = billet.executor
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ARG2, backend.ARG2, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ARG3, backend.ARG3, abi.TAG_SHIFT)
+        executor.load_address(backend.SCRATCH0, DIRTY, 0)
+        executor.store32(backend.VALUE, backend.SCRATCH0, 0)
+        executor.store32(backend.ERROR, backend.SCRATCH0, 4)
+        executor.add(backend.ARG2, backend.ARG2, backend.VALUE)
+        executor.store32(backend.ARG2, backend.SCRATCH0, 8)
+        executor.add(backend.ARG3, backend.ARG3, backend.ERROR)
+        executor.store32(backend.ARG3, backend.SCRATCH0, 12)
+        out none
+    }
+
+    skill emit_drawn(billet) {
+        @executor = billet.executor
+        executor.load_address(backend.SCRATCH0, DIRTY, 0)
+        executor.load_address(backend.SCRATCH2, TABLE, 0)
+        drum (4) {
+            executor.load32(backend.SCRATCH1, backend.SCRATCH0, beat * 4)
+            executor.store(backend.SCRATCH1, backend.SCRATCH2, (DRAWN + beat) * WORD_BYTES)
+        }
+        out none
+    }
+
+    skill emit_data(billet) {
+        @executor = billet.executor
+        executor.data_label(backend.DATA, TABLE)
+        shared_writer.zeroes(billet, backend.DATA, WORDS * WORD_BYTES)
+        executor.data_label(backend.DATA, DIRTY)
+        shared_writer.zeroes(billet, backend.DATA, RECT_BYTES)
+        executor.data_label(backend.DATA, PIPE)
+        shared_writer.zeroes(billet, backend.DATA, WORD_BYTES)
+        executor.data_label(backend.DATA, NUDGE)
+        shared_writer.zeroes(billet, backend.DATA, WORD_BYTES)
+        out none
+    }
+}
