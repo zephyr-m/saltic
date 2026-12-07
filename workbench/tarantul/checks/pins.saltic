@@ -1,0 +1,154 @@
+-- pins — проверка tarantul без сети на подставном каталоге (решение автора
+-- 07.12.2026): каталог «как GitHub» — свой git-репозиторий в папке work (git
+-- clone по пути, сеть не нужна), в нём пакет alpha версии 1 и 2 двумя
+-- коммитами; HOME подменён на work/home — копия каталога там же. Случаи:
+-- get по коммиту замка привозит alpha 1, хотя в каталоге есть 2, и пишет
+-- замок; MANIFEST выше замка — VersionMismatch с советом update; update
+-- поднимает MANIFEST и LOCK до каталога; закрепление выше каталога — ошибка;
+-- каталог-папка (TARANTUL_CATALOG): update — UpdateFromFolder, MANIFEST цел;
+-- get печатает расхождение с замком и замок не трогает.
+-- Запуск — из корня Saltic: собирает tarantul с полки (bootstrap/saltic).
+--
+-- Pins { work, tool, failed } — work — папка проверки (стирается), tool — tarantul
+--     git(words) — шаг git в каталоге; ran(env) / ran_update(env) -> Capture
+--     tarantul get / update в проекте; put(manifest_version, lock) — MANIFEST и
+--     LOCK проекта; lock_of(commit, entries) -> текст LOCK; saw(what, ok, output) — «+»/«−»
+--     с выводом tarantul при провале; has(text, part) -> yes/no
+-- program(work) -> none; TestsFailed
+
+use io
+use io.file
+use core.str
+use core.group
+use core.process
+
+HEAP = "268435456"
+
+Pins = Box {
+    work = "",
+    tool = "",
+    failed = 0
+
+    skill git(words) {
+        @code = process.run(group.concat(["git", "-C", "{work}/catalog", "-c", "user.name=pins", "-c", "user.email=pins@local"], words), "", [])
+        ((code == 0) == no) {
+            io.show("pins: git {words} — код {code}")
+            out error.TestsFailed
+        }
+        out none
+    }
+
+    skill commit(version) {
+        file.write("{work}/catalog/registry/libraries/alpha.passport.json", "\{\"own_version\": \"{version}\"\}\n")
+        file.write("{work}/catalog/registry/libraries/alpha.saltic", "-- alpha версии {version}\nVALUE = {version}\n")
+        git(["add", "-A"])
+        git(["commit", "-q", "-m", "alpha {version}"])
+        @made = process.capture(["git", "-C", "{work}/catalog", "rev-parse", "HEAD"], "", [])
+        out str.slice(made.output, 0, 40)
+    }
+
+    skill ran(command, env) {
+        @made = process.capture([tool, command], "{work}/project", group.add(env, "HOME={work}/home"))
+        out made
+    }
+
+    skill lock_of(commit, version) {
+        @row = ""
+        ((version == "") == no) {
+            row = "    \"alpha\": \{\"version\": \"{version}\", \"source\": \"registry/libraries/alpha\", \"fingerprint\": \"crc32 00000000\", \"required_by\": \"project\"\}\n"
+        }
+        out "\{\n  \"catalog\": \{\"from\": \"{work}/catalog\", \"commit\": \"{commit}\"\},\n  \"packages\": \{\n{row}  \}\n\}\n"
+    }
+
+    skill put(version, lock) {
+        file.write("{work}/project/tarantul.json", "\{\n  \"project\": \"pins\",\n  \"catalog\": \{\"from\": \"{work}/catalog\"\},\n  \"packages\": \{\n    \"alpha\": \"{version}\"\n  \}\n\}\n")
+        (lock == "") {
+            process.run(["rm", "-f", "{work}/project/tarantul.lock"], "", [])
+            out none
+        }
+        out file.write("{work}/project/tarantul.lock", lock)
+    }
+
+    skill has(text, part) {
+        out str.contains(text, part)
+    }
+
+    skill saw(what, ok, output) {
+        (ok == yes) {
+            out io.show("  + {what}")
+        }
+        failed = failed + 1
+        io.show("  − {what}\n--- вывод tarantul ---\n{output}---")
+        out none
+    }
+
+    skill prepare() {
+        process.run(["rm", "-rf", work], "", [])
+        process.run(["mkdir", "-p", "{work}/catalog/registry/libraries/alpha", "{work}/catalog/registry/adapters", "{work}/project", "{work}/home"], "", [])
+        @built = process.run(["bootstrap/saltic", "workbench/tarantul/main.saltic", tool, HEAP, "x86_64"], "", [])
+        ((built == 0) == no) {
+            io.show("pins: tarantul не собрался — код {built}")
+            out error.TestsFailed
+        }
+        file.write("{work}/catalog/registry/adapters/adapters.txt", "# адаптеров нет\n")
+        file.write("{work}/catalog/registry/libraries/libraries.txt", "alpha registry/libraries/alpha\n")
+        file.write("{work}/catalog/registry/libraries/alpha/note.txt", "папка alpha\n")
+        process.run(["git", "init", "-q", "{work}/catalog"], "", [])
+        out none
+    }
+
+    skill cases() {
+        @first = commit("1")
+        @second = commit("2")
+        io.show("pins: каталог {work}/catalog — alpha 1 ({first}), alpha 2 ({second})")
+
+        put("1", lock_of(first, ""))
+        @got = ran("get", [])
+        @lock = file.read("{work}/project/tarantul.lock") rescue |err| { "" }
+        @brought = file.read("{work}/project/tarantul/alpha/alpha.saltic") rescue |err| { "" }
+        saw("get по коммиту замка: привезена alpha 1, хотя в каталоге есть 2", (got.code == 0) ○ has(brought, "VALUE = 1"), got.output)
+        saw("замок после get: alpha 1 и коммит каталога {first}", has(lock, "\"alpha\": \{\"version\": \"1\"") ○ has(lock, first), "{got.output}--- замок ---\n{lock}")
+
+        put("2", lock)
+        got = ran("get", [])
+        saw("MANIFEST 2, замок 1 — VersionMismatch с советом update", ((got.code == 0) == no) ○ has(got.output, "в замке 1; `just tarantul update`"), got.output)
+
+        got = ran("update", [])
+        lock = file.read("{work}/project/tarantul.lock") rescue |err| { "" }
+        @manifest = file.read("{work}/project/tarantul.json") rescue |err| { "" }
+        saw("update: замок — alpha 2 и коммит {second}", (got.code == 0) ○ has(lock, "\"alpha\": \{\"version\": \"2\"") ○ has(lock, second), "{got.output}--- замок ---\n{lock}")
+        saw("update: MANIFEST поднят до 2", has(manifest, "\"alpha\": \"2\""), manifest)
+
+        put("3", "")
+        got = ran("get", [])
+        saw("закрепление 3 выше каталога (2) — ошибка с именем и версией", ((got.code == 0) == no) ○ has(got.output, "«alpha» — нужна не ниже 3, в каталоге 2"), got.output)
+
+        @folder = ["TARANTUL_CATALOG={work}/catalog"]
+        @held = lock_of(first, "1")
+        put("2", held)
+        got = ran("update", folder)
+        manifest = file.read("{work}/project/tarantul.json") rescue |err| { "" }
+        saw("папка: update — UpdateFromFolder, MANIFEST не тронут", ((got.code == 0) == no) ○ has(got.output, "update — только с каталога GitHub") ○ has(manifest, "\"alpha\": \"2\""), got.output)
+
+        got = ran("get", folder)
+        lock = file.read("{work}/project/tarantul.lock") rescue |err| { "" }
+        saw("папка: get печатает расхождение с замком и проходит", (got.code == 0) ○ has(got.output, "в замке 1; с папкой замок не пишу"), got.output)
+        saw("папка: замок после get не тронут", (lock == held), "{got.output}--- замок ---\n{lock}")
+        out none
+    }
+}
+
+program(work) {
+    @pins = Pins {
+        work = work,
+        tool = "{work}/tarantul"
+    }
+    io.show("pins: tarantul и закрепления — {work}")
+    pins.prepare()
+    pins.cases()
+    (pins.failed > 0) {
+        io.show("pins: не прошло {pins.failed}")
+        out error.TestsFailed
+    }
+    out io.show("pins: всё прошло")
+}
