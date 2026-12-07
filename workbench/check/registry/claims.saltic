@@ -1,0 +1,140 @@
+-- claims — заявленное в паспорте адаптера против его кода; часть сверки
+-- реестра (workbench/check/registry), вынесена по закону 22 (07.12.2026).
+-- ARCHES — [архитектура, папка в реестре]; BUSES — папки шин: адаптер одного
+--     устройства на нескольких архитектурах; NAMED — виды идентификаторов без
+--     чисел (протокол прошивки, блок чипа, служба системы); HARDWARE, KERNEL,
+--     READS — три слова эффектов (решение автора 07.12.2026)
+--
+-- Claims — хозяин навыков файла:
+--     inferred(code, archs) -> эффекты; hex(text) -> число;
+--     id_problems(ids, code) -> замечания; arch_problems(archs, path) -> замечания
+
+use core.str
+use core.group
+ARCHES = [["x86_64-uefi", "registry/adapters/uefi_x86_64/"], ["xtensa-esp32", "registry/adapters/esp32/"], ["arm64-android", "registry/adapters/android/"], ["x86_64-linux", "registry/adapters/linux/"], ["rv32i-qemu", "registry/adapters/qemu_virt/"]]
+BUSES = ["registry/adapters/pci/"]
+NAMED = ["uefi", "esp32", "android", "linux", "qemu"]
+HARDWARE = "пишет в железо"
+READS = "только читает"
+KERNEL = "через ядро"
+Claims = Box {
+    skill inferred(code, archs) {
+        ((str.contains(code, "firmware_ops.find_device") == yes) ○ (str.contains(code, "firmware_ops.write") == yes)) {
+            out HARDWARE
+        }
+        @stores = no
+        (str.contains(code, "mem.store") == yes) {
+            stores = yes
+        }
+        (str.contains(code, "COPY_MEM") == yes) {
+            stores = yes
+        }
+        (str.contains(code, "FILE_WRITE") == yes) {
+            stores = yes
+        }
+        ((stores == yes) ○ (str.contains(archs, "uefi") == yes)) {
+            out HARDWARE
+        }
+        ((stores == yes) ○ (str.contains(archs, "esp32") == yes)) {
+            out HARDWARE
+        }
+        ((stores == yes) ○ (str.contains(archs, "qemu") == yes)) {
+            out HARDWARE
+        }
+        (str.contains(archs, "linux") == yes) {
+            out KERNEL
+        }
+        (str.contains(archs, "android") == yes) {
+            out KERNEL
+        }
+        out READS
+    }
+
+    skill hex(text) {
+        @value = 0
+        drum (str.bytes(text)) {
+            @byte = str.byte(text, beat)
+            @digit = 0
+            ((byte >= 48) ○ (byte <= 57)) {
+                digit = byte - 48
+            }
+            ((byte >= 97) ○ (byte <= 102)) {
+                digit = byte - 87
+            }
+            ((byte >= 65) ○ (byte <= 70)) {
+                digit = byte - 55
+            }
+            value = value * 16 + digit
+        }
+        out value
+    }
+
+    skill id_problems(ids, code) {
+        @problems = []
+        (ids == "нет") {
+            out problems
+        }
+        @entrys = group.without(str.split(ids, ", "), "")
+        drum (entrys) {
+            @entry = group.get(entrys, beat)
+            @words = group.without(str.split(entry, " "), "")
+            @kind = group.get(words, 0)
+            (group.count(words) < 2) {
+                problems = group.add(problems, "идентификатор «{entry}» без значения")
+            }
+            (group.count(words) >= 2) {
+                @numbers = []
+                pick {
+                    (kind == "pci") {
+                        numbers = group.without(str.split(group.get(words, 1), ":"), "")
+                    }
+                    (kind == "usb") {
+                        numbers = [group.get(words, 1)]
+                    }
+                    (kind == "i2c") {
+                        numbers = [group.get(words, 1)]
+                    }
+                }
+                ((group.contains(NAMED, kind) == no) ○ (group.count(numbers) == 0)) {
+                    problems = group.add(problems, "неизвестный вид идентификатора «{kind}»")
+                }
+                drum (numbers) {
+                    @number_2 = group.get(numbers, beat)
+                    @value = hex(number_2)
+                    (str.contains(code, "= {value}\n") == no) {
+                        problems = group.add(problems, "{kind} {number_2} ({value}) нет константой в коде")
+                    }
+                }
+            }
+        }
+        out problems
+    }
+
+    skill arch_problems(archs, path) {
+        @problems = []
+        @archs_2 = group.without(str.split(archs, ", "), "")
+        @on_bus = no
+        drum (BUSES) {
+            (str.starts_with(path, group.get(BUSES, beat)) == yes) {
+                on_bus = yes
+            }
+        }
+        drum (archs_2) {
+            @arch = group.get(archs_2, beat)
+            @known = no
+            drum (ARCHES) {
+                @arch_2 = group.get(ARCHES, beat)
+                (group.get(arch_2, 0) == arch) {
+                    known = yes
+                    ((on_bus == no) ○ (str.starts_with(path, group.get(arch_2, 1)) == no)) {
+                        problems = group.add(problems, "путь не в папке архитектуры {arch}")
+                    }
+                }
+            }
+            (known == no) {
+                problems = group.add(problems, "архитектура «{arch}» неизвестна")
+            }
+        }
+        out problems
+    }
+}

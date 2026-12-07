@@ -49,7 +49,7 @@ bench: _dirs
 # сверяется его рабочая копия, по умолчанию ../saltic-registry.
 registry folder="../saltic-registry": _dirs
     bootstrap/saltic workbench/agent/lens/main.saltic .cache/build/workbench/lens.part 1073741824 x86_64  && mv .cache/build/workbench/lens.part .cache/build/workbench/lens
-    bootstrap/saltic workbench/check/registry.saltic .cache/build/workbench/registry 268435456 x86_64
+    bootstrap/saltic workbench/check/registry/main.saltic .cache/build/workbench/registry 268435456 x86_64
     cd "$1" && SALTIC_HOME="{{justfile_directory()}}" "{{justfile_directory()}}/.cache/build/workbench/registry"
 
 pace: _dirs

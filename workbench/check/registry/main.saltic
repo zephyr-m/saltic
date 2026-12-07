@@ -9,14 +9,16 @@
 --     нескольких архитектурах, папки архитектур с него не спрашивают
 --   код — lens check чист у <путь>.saltic и у всех *.saltic в папке <путь>/:
 --     разбор, чекер, лимиты канона (драйвер — модуль, своей сборки у него нет)
---   эффекты — заявленное в «эффекты:» совпадает с выведенным из кода: нашёл
---     своё устройство (firmware_ops.find_device) и пишет (firmware_ops.write…) — «пишет
---     в железо»; на голом железе ESP32 устройство по адресу, без поиска: пишет
---     в регистры (mem.store) — тоже «пишет в железо»; иначе «только читает»; пишет файлы (files.write) — в паспорте
---     должно быть слово «диск»
+--   эффекты — заявленное в «эффекты:» совпадает с выведенным из кода, три слова
+--     (решение автора 07.12.2026): «пишет в железо» — нашёл своё устройство
+--     (firmware_ops.find_device) и пишет (firmware_ops.write…), или на голом железе
+--     (UEFI, ESP32, QEMU) пишет память или диск сам (mem.store, CopyMem, FILE_WRITE); «через ядро» —
+--     адаптер Linux или Android, между ним и железом ядро; иначе «только читает»;
+--     пишет файлы (files.write) — в паспорте должно быть слово «диск»
 --   идентификаторы — у «pci VVVV:DDDD», «usb VVVV» и «i2c AA» (адрес со
 --     сдвигом) числа стоят константами в коде; «uefi …», «esp32 …», «android
---     …» (NAMED) — протокол прошивки, блок чипа или служба системы, сверять нечего
+--     …», «linux …», «qemu …» (NAMED) — протокол прошивки, блок чипа или служба системы, сверять нечего;
+--     «нет» — своего устройства у адаптера нет
 -- Печатает ход по каждому адаптеру; есть провал — ошибка RegistryBroken.
 --
 -- program() — сверить всё, записать индекс
@@ -24,9 +26,8 @@
 --     или ""; codes(folder) -> файлы
 --     *.saltic в папке и глубже; lensed(path) -> "ok" или замечания; lens() ->
 --     путь к lens: в доме Saltic (SALTIC_HOME — сверка идёт в копии реестра) или рядом;
---     inferred(code, archs) -> эффекты; hex(text) -> число; id_problems(ids, code);
 --     checked(name, path) -> [замечания, json адаптера]; quoted(text) -> JSON-строка
--- Registry — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
+-- Registry — хозяин навыков файла (СОП, 29.11.2026); сверки паспорта — Claims (registry/claims)
 
 use io
 use io.file
@@ -34,6 +35,7 @@ use core.str
 use core.group
 use core.process
 use workbench.tarantul.passport
+use workbench.check.registry.claims
 
 LIST = "registry/adapters/adapters.txt"
 INDEX = "registry/adapters/index.json"
@@ -41,11 +43,6 @@ LENS = ".cache/build/workbench/lens"
 HOME = "SALTIC_HOME"
 FIELDS = ["title", "saltic_version", "author", "role", "lifetime", "deadline", "effects", "hardware", "identifiers", "own_version", "protocols", "architectures", "primitives", "depends_on", "environment", "state", "log"]
 ROLE = "adapter"
-ARCHES = [["x86_64-uefi", "registry/adapters/uefi_x86_64/"], ["xtensa-esp32", "registry/adapters/esp32/"], ["arm64-android", "registry/adapters/android/"], ["x86_64-linux", "registry/adapters/linux/"]]
-BUSES = ["registry/adapters/pci/"]
-NAMED = ["uefi", "esp32", "android"]
-HARDWARE = "пишет в железо"
-READS = "только читает"
 Registry = Box {
     passport_ops = Passport {}
 
@@ -102,73 +99,6 @@ Registry = Box {
         out text
     }
 
-    skill inferred(code, archs) {
-        ((str.contains(code, "firmware_ops.find_device") == yes) ○ (str.contains(code, "firmware_ops.write") == yes)) {
-            out HARDWARE
-        }
-        ((str.contains(archs, "xtensa-esp32") == yes) ○ (str.contains(code, "mem.store") == yes)) {
-            out HARDWARE
-        }
-        out READS
-    }
-
-    skill hex(text) {
-        @value = 0
-        drum (str.bytes(text)) {
-            @byte = str.byte(text, beat)
-            @digit = 0
-            ((byte >= 48) ○ (byte <= 57)) {
-                digit = byte - 48
-            }
-            ((byte >= 97) ○ (byte <= 102)) {
-                digit = byte - 87
-            }
-            ((byte >= 65) ○ (byte <= 70)) {
-                digit = byte - 55
-            }
-            value = value * 16 + digit
-        }
-        out value
-    }
-
-    skill id_problems(ids, code) {
-        @problems = []
-        @entrys = group.without(str.split(ids, ", "), "")
-        drum (entrys) {
-            @entry = group.get(entrys, beat)
-            @words = group.without(str.split(entry, " "), "")
-            @kind = group.get(words, 0)
-            (group.count(words) < 2) {
-                problems = group.add(problems, "идентификатор «{entry}» без значения")
-            }
-            (group.count(words) >= 2) {
-                @numbers = []
-                pick {
-                    (kind == "pci") {
-                        numbers = group.without(str.split(group.get(words, 1), ":"), "")
-                    }
-                    (kind == "usb") {
-                        numbers = [group.get(words, 1)]
-                    }
-                    (kind == "i2c") {
-                        numbers = [group.get(words, 1)]
-                    }
-                }
-                ((group.contains(NAMED, kind) == no) ○ (group.count(numbers) == 0)) {
-                    problems = group.add(problems, "неизвестный вид идентификатора «{kind}»")
-                }
-                drum (numbers) {
-                    @number_2 = group.get(numbers, beat)
-                    @value = hex(number_2)
-                    (str.contains(code, "= {value}\n") == no) {
-                        problems = group.add(problems, "{kind} {number_2} ({value}) нет константой в коде")
-                    }
-                }
-            }
-        }
-        out problems
-    }
-
     skill quoted(text) {
         @made = "\""
         drum (str.bytes(text)) {
@@ -203,34 +133,6 @@ Registry = Box {
         out str.concat(str.concat("\{", str.join(pairs, ", ")), "\}")
     }
 
-    skill arch_problems(archs, path) {
-        @problems = []
-        @archs_2 = group.without(str.split(archs, ", "), "")
-        @on_bus = no
-        drum (BUSES) {
-            (str.starts_with(path, group.get(BUSES, beat)) == yes) {
-                on_bus = yes
-            }
-        }
-        drum (archs_2) {
-            @arch = group.get(archs_2, beat)
-            @known = no
-            drum (ARCHES) {
-                @arch_2 = group.get(ARCHES, beat)
-                (group.get(arch_2, 0) == arch) {
-                    known = yes
-                    ((on_bus == no) ○ (str.starts_with(path, group.get(arch_2, 1)) == no)) {
-                        problems = group.add(problems, "путь не в папке архитектуры {arch}")
-                    }
-                }
-            }
-            (known == no) {
-                problems = group.add(problems, "архитектура «{arch}» неизвестна")
-            }
-        }
-        out problems
-    }
-
     skill code_problems(files) {
         @problems = []
         drum (files) {
@@ -256,6 +158,7 @@ Registry = Box {
     }
 
     skill checked(name, path) {
+        @claims_ops = Claims {}
         @passport_path = "{path}{passport.SUFFIX}"
         @card = passport_ops.read(passport_path) rescue |err| {
             @missing = ["паспорт {passport_path}: {err}"]
@@ -271,7 +174,7 @@ Registry = Box {
         ((field(card, "role") == ROLE) == no) {
             problems = group.add(problems, "role в паспорте — не «{ROLE}»")
         }
-        problems = group.concat(problems, arch_problems(field(card, "architectures"), path))
+        problems = group.concat(problems, claims_ops.arch_problems(field(card, "architectures"), path))
         @files = group.concat(["{path}.saltic"], codes(path))
         problems = group.concat(problems, code_problems(files))
         @code = text_of(files)
@@ -280,7 +183,7 @@ Registry = Box {
         (str.contains(effects, ":") == yes) {
             declared = group.get(group.without(str.split(effects, ":"), ""), 0)
         }
-        @effect = inferred(code, field(card, "architectures"))
+        @effect = claims_ops.inferred(code, field(card, "architectures"))
         ((declared == effect) == no) {
             problems = group.add(problems, "эффекты: в паспорте «{declared}», по коду «{effect}»")
         }
@@ -288,7 +191,7 @@ Registry = Box {
             problems = group.add(problems, "код пишет файлы, а в эффектах нет диска")
         }
         @ids = field(card, "identifiers")
-        problems = group.concat(problems, id_problems(ids, code))
+        problems = group.concat(problems, claims_ops.id_problems(ids, code))
         @good = "true"
         (group.count(problems) > 0) {
             good = "false"
