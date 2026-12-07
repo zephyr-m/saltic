@@ -1,0 +1,115 @@
+-- folder — папка Linux для io.file.make_folder: rt_platform_file_make_folder
+-- (VALUE = путь) — mkdirat(AT_FDCWD, путь, 0755); одна папка, родитель должен
+-- быть; уже есть (папка или файл), нет родителя, нет прав — ERROR_FILE.
+-- Кадр и путь с нулём — у ребёнка process (enter, cstring, finish_process).
+--
+-- rt_platform_file_list (io.file.list, перенесён из process 07.12.2026: список папки —
+--     дело папки) — getdents64 по openat(O_DIRECTORY), группа имён без . и ..
+-- Folder { calls } — append(billet): emit_make_folder — rt_platform_file_make_folder,
+--     emit_file_list — rt_platform_file_list (emit_file_list_entry — одна запись)
+
+use core.system
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.platform
+use compiler.gorn.machine.wide
+use compiler.gorn.constants
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.cell
+use platforms.linux.process
+
+FOLDER_MODE = 493
+FRAME = 2
+FAILED = ".L_file_make_folder_failed"
+
+Folder = Box {
+    calls = Process {}
+
+    skill append(billet) {
+        emit_make_folder(billet)
+        out emit_file_list(billet)
+    }
+
+    skill emit_make_folder(billet) {
+        @executor = billet.executor
+        executor.label(platform.FILE_MAKE_FOLDER)
+        calls.enter(billet, FRAME)
+        calls.cstring(billet, backend.ERROR, backend.VALUE)
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_immediate(backend.ARG2, FOLDER_MODE)
+        executor.syscall(system.SYSCALL_MKDIRAT)
+        executor.branch_negative(backend.VALUE, FAILED)
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
+        calls.failure(billet, FAILED, FRAME, abi.ERROR_FILE)
+        out none
+    }
+
+    skill emit_file_list_entry(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(".L_file_list_entry")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * 4)
+        executor.load(backend.SCRATCH1, backend.STACK, words.bytes * 3)
+        executor.branch_greater_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_file_list_read")
+        executor.load(backend.SCRATCH1, backend.STACK, words.bytes)
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH0)
+        executor.load_half(backend.SCRATCH2, backend.SCRATCH1, words.payload + words.string_data + process.DIRENT_LENGTH)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH2)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes * 4)
+        executor.add_immediate(backend.VALUE, backend.SCRATCH1, words.payload + words.string_data + process.DIRENT_NAME)
+        executor.load_byte(backend.SCRATCH3, backend.VALUE, 0)
+        executor.load_immediate(backend.SCRATCH4, process.DOT)
+        executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH4, ".L_file_list_add")
+        executor.load_byte(backend.SCRATCH3, backend.VALUE, 1)
+        executor.branch_zero(backend.SCRATCH3, ".L_file_list_entry")
+        executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH4, ".L_file_list_add")
+        executor.load_byte(backend.SCRATCH3, backend.VALUE, 2)
+        executor.branch_zero(backend.SCRATCH3, ".L_file_list_entry")
+        executor.label(".L_file_list_add")
+        executor.call("rt_cstring")
+        executor.move(backend.ERROR, backend.VALUE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
+        executor.call("rt_group_add")
+        executor.store(backend.VALUE, backend.STACK, words.bytes * 2)
+        executor.jump(".L_file_list_entry")
+        out none
+    }
+
+    skill emit_file_list(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(platform.FILE_LIST)
+        calls.enter(billet, 6)
+        calls.cstring(billet, backend.ERROR, backend.VALUE)
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_immediate(backend.ARG2, process.OPEN_DIRECTORY)
+        executor.load_immediate(backend.ARG3, 0)
+        executor.syscall(system.SYSCALL_OPENAT)
+        executor.branch_negative(backend.VALUE, ".L_file_list_failed")
+        executor.store(backend.VALUE, backend.STACK, 0)
+        executor.load_immediate(backend.SCRATCH0, process.CHUNK)
+        calls.string_object(billet, backend.SCRATCH0)
+        executor.store(backend.VALUE, backend.STACK, words.bytes)
+        calls.empty_group(billet)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * 2)
+        executor.label(".L_file_list_read")
+        executor.load(backend.VALUE, backend.STACK, 0)
+        executor.load(backend.ERROR, backend.STACK, words.bytes)
+        executor.add_immediate(backend.ERROR, backend.ERROR, words.payload + words.string_data)
+        executor.load_immediate(backend.ARG2, process.CHUNK)
+        executor.syscall(system.SYSCALL_GETDENTS64)
+        executor.branch_negative(backend.VALUE, ".L_file_list_failed")
+        executor.branch_zero(backend.VALUE, ".L_file_list_done")
+        executor.store(backend.VALUE, backend.STACK, words.bytes * 3)
+        executor.store_zero(backend.STACK, words.bytes * 4)
+        emit_file_list_entry(billet)
+        executor.label(".L_file_list_done")
+        executor.load(backend.VALUE, backend.STACK, 0)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * 2)
+        calls.finish_process(billet, 6, abi.CALL_NO_ERROR)
+        calls.failure(billet, ".L_file_list_failed", 6, abi.ERROR_FILE)
+        out none
+    }
+}

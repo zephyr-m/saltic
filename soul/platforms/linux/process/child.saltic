@@ -1,0 +1,233 @@
+-- child — ребёнок process: ребёнок-процесс Linux для core.process (вынесено из
+-- process 07.12.2026, закон «Box ≤ 12 навыков»): open(path, argv, folder, piped,
+-- env, input) -> pid — clone(SIGCHLD); ребёнок: chdir, stdout в трубу при piped,
+-- ввод из трубы при input, SIGPIPE как было, execve; не вышло — выход 127;
+-- wait(pid) -> код (128 + сигнал; waitid, siginfo на стеке: si_code +8, si_status
+-- за объединением); executable(path) -> yes/no (faccessat X_OK). Константы — у
+-- process (process.SPAWN_* …), помощники — Process (calls).
+--
+-- Child { calls, wide_kit, cell_kit } — append(billet); emit_open / emit_wait / emit_executable(billet)
+--     — метки; emit_child(billet) — ход ребёнка после clone; emit_argv_block(billet,
+--     slot, block, loop) — argv или envp из группы строк в кадр
+
+use compiler.contract.abi
+use compiler.gorn.machine.wide
+use core.system
+use compiler.gorn.backend
+use compiler.gorn.platform
+use compiler.gorn.constants
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.cell
+use platforms.linux.process
+
+Child = Box {
+    calls = Process {},
+    wide_kit = Wide {},
+    cell_kit = Cell {}
+
+    skill emit_argv_block(billet, slot, block, loop) {
+        @executor = billet.executor
+        @words = billet.words
+        @done = "{loop}_done"
+        executor.load(backend.VALUE, backend.STACK, words.bytes * slot)
+        executor.call("rt_group_flatten")
+        executor.store(backend.VALUE, backend.STACK, words.bytes * slot)
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload + constants.GROUP_COUNT_OFFSET)
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes * process.SPAWN_COUNT)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+        executor.shift_left(backend.SCRATCH1, backend.SCRATCH1, words.shift)
+        calls.string_object(billet, backend.SCRATCH1)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * block)
+        executor.store_zero(backend.STACK, words.bytes * process.SPAWN_INDEX)
+        executor.label(loop)
+        executor.load(backend.SCRATCH2, backend.STACK, words.bytes * process.SPAWN_INDEX)
+        executor.load(backend.SCRATCH1, backend.STACK, words.bytes * process.SPAWN_COUNT)
+        executor.branch_greater_equal(backend.SCRATCH2, backend.SCRATCH1, done)
+        executor.shift_left(backend.SCRATCH3, backend.SCRATCH2, words.shift)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * slot)
+        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH3)
+        executor.load(backend.SCRATCH4, backend.SCRATCH0, words.payload + words.group_items)
+        calls.cstring(billet, backend.SCRATCH4, backend.SCRATCH4)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * block)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH3)
+        executor.store(backend.SCRATCH4, backend.SCRATCH0, words.payload + words.string_data)
+        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.store(backend.SCRATCH2, backend.STACK, words.bytes * process.SPAWN_INDEX)
+        executor.jump(loop)
+        executor.label(done)
+        executor.shift_left(backend.SCRATCH3, backend.SCRATCH2, words.shift)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * block)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH3)
+        executor.store_zero(backend.SCRATCH0, words.payload + words.string_data)
+        out none
+    }
+
+    skill emit_child(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(".L_spawn_child")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_FOLDER)
+        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+        executor.branch_zero(backend.SCRATCH1, ".L_spawn_child_pipe")
+        executor.add_immediate(backend.VALUE, backend.SCRATCH0, words.payload + words.string_data)
+        executor.syscall(system.SYSCALL_CHDIR)
+        executor.branch_negative(backend.VALUE, ".L_spawn_child_fail")
+        executor.label(".L_spawn_child_pipe")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_PIPED)
+        executor.load_immediate(backend.SCRATCH1, abi.YES)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_spawn_child_exec")
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_FDS + 4)
+        executor.load_immediate(backend.ERROR, process.STDOUT)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.syscall(system.SYSCALL_DUP3)
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_FDS)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_FDS + 4)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.label(".L_spawn_child_exec")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_INPUT)
+        executor.load_immediate(backend.SCRATCH1, abi.YES)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_spawn_child_run")
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_INPUT_FDS)
+        executor.load_immediate(backend.ERROR, process.STDIN)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.syscall(system.SYSCALL_DUP3)
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_INPUT_FDS)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_INPUT_FDS + 4)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.label(".L_spawn_child_run")
+        executor.load_immediate(backend.VALUE, process.PIPE_DEFAULT)
+        executor.call(platform.PIPE_SIGNAL)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_PATH)
+        calls.cstring(billet, backend.VALUE, backend.VALUE)
+        executor.load(backend.ERROR, backend.STACK, words.bytes * process.SPAWN_BLOCK)
+        executor.add_immediate(backend.ERROR, backend.ERROR, words.payload + words.string_data)
+        executor.load(backend.ARG2, backend.STACK, words.bytes * process.SPAWN_ENV_BLOCK)
+        executor.add_immediate(backend.ARG2, backend.ARG2, words.payload + words.string_data)
+        executor.syscall(system.SYSCALL_EXECVE)
+        executor.label(".L_spawn_child_fail")
+        executor.load_immediate(backend.VALUE, process.EXEC_FAILED)
+        executor.syscall(system.SYSCALL_EXIT_GROUP)
+        out none
+    }
+
+    skill emit_open(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(platform.PROCESS_OPEN)
+        calls.enter(billet, process.SPAWN_FRAME)
+        executor.store(backend.ARG5, backend.STACK, words.bytes * process.SPAWN_INPUT)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_PATH)
+        executor.store(backend.ERROR, backend.STACK, words.bytes * process.SPAWN_ARGV)
+        executor.store(backend.ARG2, backend.STACK, words.bytes * process.SPAWN_FOLDER)
+        executor.store(backend.ARG3, backend.STACK, words.bytes * process.SPAWN_PIPED)
+        executor.store(backend.ARG4, backend.STACK, words.bytes * process.SPAWN_ENV)
+        emit_argv_block(billet, process.SPAWN_ARGV, process.SPAWN_BLOCK, ".L_spawn_argv")
+        emit_argv_block(billet, process.SPAWN_ENV, process.SPAWN_ENV_BLOCK, ".L_spawn_env")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_PIPED)
+        executor.load_immediate(backend.SCRATCH1, abi.YES)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_spawn_fork")
+        executor.add_immediate(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_FDS)
+        executor.load_immediate(backend.ERROR, 0)
+        executor.syscall(system.SYSCALL_PIPE2)
+        executor.branch_negative(backend.VALUE, ".L_spawn_failed")
+        executor.label(".L_spawn_fork")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_INPUT)
+        executor.load_immediate(backend.SCRATCH1, abi.YES)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_spawn_clone")
+        executor.add_immediate(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_INPUT_FDS)
+        executor.load_immediate(backend.ERROR, process.CLOSE_ON_EXEC)
+        executor.syscall(system.SYSCALL_PIPE2)
+        executor.branch_negative(backend.VALUE, ".L_spawn_failed")
+        executor.label(".L_spawn_clone")
+        executor.load_immediate(backend.VALUE, process.SIGCHLD)
+        executor.load_immediate(backend.ERROR, 0)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.load_immediate(backend.ARG3, 0)
+        executor.load_immediate(backend.ARG4, 0)
+        executor.load_immediate(backend.ARG5, 0)
+        executor.syscall(system.SYSCALL_CLONE)
+        executor.branch_negative(backend.VALUE, ".L_spawn_failed")
+        executor.branch_zero(backend.VALUE, ".L_spawn_child")
+        executor.store(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_COUNT)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_PIPED)
+        executor.load_immediate(backend.SCRATCH1, abi.YES)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_spawn_parent_done")
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_FDS + 4)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.load32(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_FDS)
+        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, process.PIPE_LABEL)
+        executor.label(".L_spawn_parent_done")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_INPUT)
+        executor.load_immediate(backend.SCRATCH1, abi.YES)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_spawn_parent_input_done")
+        executor.load32(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_INPUT_FDS)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.load32(backend.SCRATCH0, backend.STACK, words.bytes * process.SPAWN_INPUT_FDS + 4)
+        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, process.INPUT_LABEL)
+        executor.label(".L_spawn_parent_input_done")
+        executor.load(backend.VALUE, backend.STACK, words.bytes * process.SPAWN_COUNT)
+        calls.tag_number(billet)
+        calls.finish_process(billet, process.SPAWN_FRAME, abi.CALL_NO_ERROR)
+        calls.failure(billet, ".L_spawn_failed", process.SPAWN_FRAME, abi.ERROR_PROCESS)
+        emit_child(billet)
+        out none
+    }
+
+    skill emit_wait(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(platform.PROCESS_WAIT)
+        calls.enter(billet, process.WAIT_FRAME)
+        calls.number(billet, backend.ERROR, backend.VALUE)
+        executor.load_immediate(backend.VALUE, process.P_PID)
+        executor.add_immediate(backend.ARG2, backend.STACK, words.bytes)
+        executor.store_zero(backend.STACK, words.bytes + process.SIGINFO_CODE)
+        executor.load_immediate(backend.ARG3, process.WEXITED)
+        executor.load_immediate(backend.ARG4, 0)
+        executor.syscall(system.SYSCALL_WAITID)
+        executor.branch_negative(backend.VALUE, ".L_wait_failed")
+        executor.load32(backend.SCRATCH0, backend.STACK, words.bytes + process.SIGINFO_CODE)
+        executor.load32(backend.SCRATCH1, backend.STACK, words.bytes + process.SIGINFO_CODE + words.bytes + 8)
+        executor.load_immediate(backend.SCRATCH2, process.CLD_EXITED)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH2, ".L_wait_exited")
+        executor.and_immediate(backend.VALUE, backend.SCRATCH1, 127)
+        executor.add_immediate(backend.VALUE, backend.VALUE, 128)
+        executor.jump(".L_wait_done")
+        executor.label(".L_wait_exited")
+        executor.and_immediate(backend.VALUE, backend.SCRATCH1, 255)
+        executor.label(".L_wait_done")
+        calls.tag_number(billet)
+        calls.finish_process(billet, process.WAIT_FRAME, abi.CALL_NO_ERROR)
+        calls.failure(billet, ".L_wait_failed", process.WAIT_FRAME, abi.ERROR_PROCESS)
+        out none
+    }
+
+    skill emit_executable(billet) {
+        @endings = Tails {}
+        @executor = billet.executor
+        executor.label(platform.PROCESS_EXECUTABLE)
+        calls.cstring(billet, backend.ERROR, backend.VALUE)
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_immediate(backend.ARG2, process.EXECUTE_OK)
+        executor.load_immediate(backend.ARG3, 0)
+        executor.syscall(system.SYSCALL_FACCESSAT)
+        executor.load_immediate(backend.SCRATCH0, abi.YES)
+        executor.branch_zero(backend.VALUE, ".L_executable_yes")
+        executor.load_immediate(backend.SCRATCH0, abi.NO)
+        executor.label(".L_executable_yes")
+        executor.move(backend.VALUE, backend.SCRATCH0)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill append(billet) {
+        emit_open(billet)
+        emit_wait(billet)
+        out emit_executable(billet)
+    }
+}

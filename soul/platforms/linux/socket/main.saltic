@@ -1,34 +1,31 @@
--- socket — rt_platform_socket_*: сокет, memfd и запись в него. Ядро ответило
--- меньше нуля — ошибка по errno (judged → rt_platform_socket_failed, CAUSES):
+-- socket — rt_platform_socket_* (сокет: open, send; connect со сроком — ребёнок
+-- connect) и общие помощники вызовов ядра для детей socket и clock. Дескрипторы
+-- (core.descriptor: write, read, close, memfd, resize, place, map, poll) — ребёнок
+-- descriptor, core.device.open — ребёнок device, пауза — linux/clock (07.12.2026).
+-- Ядро ответило меньше нуля — ошибка по errno (judged → rt_platform_socket_failed, CAUSES):
 -- ECONNREFUSED — ConnectionRefused, ENETUNREACH — NetworkUnreachable,
 -- EHOSTUNREACH — HostUnreachable, ETIMEDOUT — ConnectionTimedOut, ECONNRESET —
 -- ConnectionReset, EPIPE — ConnectionClosed, прочее — Socket; навыка нет на слове
--- в 4 байта — ERROR_NOT_SUPPORTED (refuse). read: «данных пока нет» (EAGAIN) — 0,
--- связь закрыта (ядро отдало 0) — ConnectionClosed.
--- Аргументы в VALUE, ERROR, ARG2, ARG3. Результат — число с тегом (0 и выше).
--- send и place на 4-байтном слове — NotSupported: msghdr и lseek+write
--- собраны для слова в 8 байт. connect со сроком — ребёнок connect (Connect);
--- core.device (open, control, map со смещением) — ребёнок device (Device).
--- poll(fd, ms) -> yes/no (rt_platform_socket_poll, emit_poll): ppoll на один
--- pollfd { fd, POLLIN } с timespec из ms — оба в кадре на стеке [pollfd 8 байт,
--- timespec 2 × 8, …, ra]; ответ ядра 1 — yes (POLLIN, POLLHUP или POLLERR: read
--- сразу скажет, что там), 0 и EINTR — no, POLLNVAL (дескриптор не открыт) —
--- Socket (как EBADF), ms < 0 — Socket (EINVAL).
+-- в 4 байта — ERROR_NOT_SUPPORTED (refuse). Аргументы в VALUE, ERROR, ARG2, ARG3;
+-- результат — число с тегом (0 и выше; снять и поставить тег — Process.number /
+-- tag_number). send на 4-байтном слове — NotSupported: msghdr собран для 8 байт.
 -- await(billet, events) — общее ожидание poll и connect: SCRATCH0 = fd, SCRATCH1 =
 -- ms ≥ 0 (без тега), кадр уже взят; пишет pollfd { fd, events } и timespec —
 -- секунды вычитанием по 1000 (на rv32i деления нет), наносекунды — остаток ×
 -- 1000 × 1000 сдвигами (thousand, портит SCRATCH3 и SCRATCH4), — и зовёт ppoll;
 -- ответ ядра — в VALUE. ppoll(billet) — только вызов ядра на этот кадр: ядро
 -- пишет в timespec остаток срока, повтор после EINTR ждёт лишь остаток.
+-- enter / finish_socket(billet, frame) — кадр на стеке и выход с ответом;
+-- refuse(billet) — NotSupported. Константы POLL_*, SEEK_SET, PLACE_FRAME… — и для descriptor.
 --
--- append(billet) — все метки; emit_failed — rt_platform_socket_failed(VALUE −errno)
-
+-- Socket { calls } — append(billet): свои метки; emit_failed — rt_platform_socket_failed(VALUE −errno)
 use core.group
 use compiler.contract.abi
 use core.system
 use compiler.gorn.backend
 use compiler.gorn.platform
 use compiler.gorn.backend.runtime.tails
+use platforms.linux.process
 
 SEEK_SET = 0
 SEND_FRAME = 17
@@ -66,18 +63,7 @@ BROKEN_PIPE = 32
 CAUSES = [[111, abi.ERROR_CONNECTION_REFUSED], [101, abi.ERROR_NETWORK_UNREACHABLE], [113, abi.ERROR_HOST_UNREACHABLE], [110, abi.ERROR_CONNECTION_TIMED_OUT], [104, abi.ERROR_CONNECTION_RESET], [BROKEN_PIPE, abi.ERROR_CONNECTION_CLOSED]]
 
 Socket = Box {
-    skill number(billet, to, from) {
-        @executor = billet.executor
-        executor.shift_right_signed(to, from, abi.TAG_SHIFT)
-        out none
-    }
-
-    skill tag_number(billet) {
-        @executor = billet.executor
-        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
-        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_NUMBER)
-        out none
-    }
+    calls = Process {}
 
     skill enter(billet, frame) {
         @executor = billet.executor
@@ -92,7 +78,7 @@ Socket = Box {
         @executor = billet.executor
         @failed = billet.fresh_label("socket_failed")
         executor.branch_negative(backend.VALUE, failed)
-        tag_number(billet)
+        calls.tag_number(billet)
         endings.succeeded(billet)
         executor.label(failed)
         executor.jump("rt_platform_socket_failed")
@@ -137,80 +123,10 @@ Socket = Box {
         @endings = Tails {}
         @executor = billet.executor
         executor.label("rt_platform_socket_open")
-        number(billet, backend.VALUE, backend.VALUE)
-        number(billet, backend.ERROR, backend.ERROR)
-        number(billet, backend.ARG2, backend.ARG2)
+        calls.number(billet, backend.VALUE, backend.VALUE)
+        calls.number(billet, backend.ERROR, backend.ERROR)
+        calls.number(billet, backend.ARG2, backend.ARG2)
         executor.syscall(system.SYSCALL_SOCKET)
-        judged(billet)
-        out none
-    }
-
-    skill emit_write(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        @words = billet.words
-        executor.label("rt_platform_socket_write")
-        number(billet, backend.VALUE, backend.VALUE)
-        number(billet, backend.ARG2, backend.ARG2)
-        executor.and_immediate(backend.SCRATCH0, backend.ERROR, abi.PAYLOAD_MASK)
-        executor.add_immediate(backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
-        executor.syscall(system.SYSCALL_WRITE)
-        judged(billet)
-        out none
-    }
-
-    skill emit_read(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        @words = billet.words
-        executor.label("rt_platform_socket_read")
-        number(billet, backend.VALUE, backend.VALUE)
-        executor.and_immediate(backend.SCRATCH0, backend.ERROR, abi.PAYLOAD_MASK)
-        executor.load(backend.ARG2, backend.SCRATCH0, words.payload)
-        executor.add_immediate(backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
-        executor.syscall(system.SYSCALL_READ)
-        executor.add_immediate(backend.SCRATCH0, backend.VALUE, WOULD_BLOCK)
-        executor.branch_nonzero(backend.SCRATCH0, ".L_socket_read_real")
-        executor.load_immediate(backend.VALUE, 0)
-        executor.jump(".L_socket_read_answer")
-        executor.label(".L_socket_read_real")
-        executor.branch_nonzero(backend.VALUE, ".L_socket_read_answer")
-        executor.load_immediate(backend.VALUE, -BROKEN_PIPE)
-        executor.label(".L_socket_read_answer")
-        judged(billet)
-        out none
-    }
-
-    skill emit_close(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        executor.label("rt_platform_socket_close")
-        number(billet, backend.VALUE, backend.VALUE)
-        executor.syscall(system.SYSCALL_CLOSE)
-        judged(billet)
-        out none
-    }
-
-    skill emit_memory(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        @words = billet.words
-        executor.label("rt_platform_socket_memory")
-        number(billet, backend.ERROR, backend.ERROR)
-        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
-        executor.add_immediate(backend.VALUE, backend.VALUE, words.payload + words.string_data)
-        executor.syscall(system.SYSCALL_MEMFD)
-        judged(billet)
-        out none
-    }
-
-    skill emit_resize(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        executor.label("rt_platform_socket_resize")
-        number(billet, backend.VALUE, backend.VALUE)
-        number(billet, backend.ERROR, backend.ERROR)
-        executor.syscall(system.SYSCALL_FTRUNCATE)
         judged(billet)
         out none
     }
@@ -221,11 +137,11 @@ Socket = Box {
         executor.label("rt_platform_socket_send")
         (words.bytes == 8) {
             enter(billet, SEND_FRAME)
-            number(billet, backend.VALUE, backend.VALUE)
+            calls.number(billet, backend.VALUE, backend.VALUE)
             executor.store(backend.VALUE, backend.STACK, SAVE_FD)
-            number(billet, backend.ARG2, backend.ARG2)
+            calls.number(billet, backend.ARG2, backend.ARG2)
             executor.store(backend.ARG2, backend.STACK, SAVE_LEN)
-            number(billet, backend.ARG3, backend.ARG3)
+            calls.number(billet, backend.ARG3, backend.ARG3)
             executor.store(backend.ARG3, backend.STACK, SAVE_ATTACHED)
             executor.and_immediate(backend.SCRATCH0, backend.ERROR, abi.PAYLOAD_MASK)
             executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, words.payload + words.string_data)
@@ -266,82 +182,6 @@ Socket = Box {
             executor.load_immediate(backend.ARG2, 0)
             executor.syscall(system.SYSCALL_SENDMSG)
             finish_socket(billet, SEND_FRAME)
-            out none
-        }
-        refuse(billet)
-        out none
-    }
-
-    skill emit_place(billet) {
-        @executor = billet.executor
-        @words = billet.words
-        executor.label("rt_platform_socket_place")
-        (words.bytes == 8) {
-            enter(billet, PLACE_FRAME)
-            number(billet, backend.VALUE, backend.VALUE)
-            executor.store(backend.VALUE, backend.STACK, 0)
-            number(billet, backend.ARG2, backend.ARG2)
-            executor.store(backend.ARG2, backend.STACK, words.bytes * 3)
-            executor.and_immediate(backend.SCRATCH0, backend.ERROR, abi.PAYLOAD_MASK)
-            executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
-            executor.store(backend.SCRATCH1, backend.STACK, words.bytes * 2)
-            executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, words.payload + words.string_data)
-            executor.store(backend.SCRATCH0, backend.STACK, words.bytes)
-            executor.load(backend.VALUE, backend.STACK, 0)
-            executor.load(backend.ERROR, backend.STACK, words.bytes * 3)
-            executor.load_immediate(backend.ARG2, SEEK_SET)
-            executor.syscall(system.SYSCALL_LSEEK)
-            executor.branch_negative(backend.VALUE, ".L_socket_place_done")
-            executor.load(backend.VALUE, backend.STACK, 0)
-            executor.load(backend.ERROR, backend.STACK, words.bytes)
-            executor.load(backend.ARG2, backend.STACK, words.bytes * 2)
-            executor.syscall(system.SYSCALL_WRITE)
-            executor.label(".L_socket_place_done")
-            finish_socket(billet, PLACE_FRAME)
-            out none
-        }
-        refuse(billet)
-        out none
-    }
-
-    skill emit_sleep(billet) {
-        @executor = billet.executor
-        @words = billet.words
-        executor.label("rt_platform_socket_sleep")
-        (words.bytes == 8) {
-            enter(billet, 3)
-            number(billet, backend.SCRATCH0, backend.VALUE)
-            executor.load_immediate(backend.SCRATCH1, 1000)
-            executor.divide_unsigned(backend.SCRATCH2, backend.SCRATCH0, backend.SCRATCH1)
-            executor.remainder_unsigned(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
-            executor.load_immediate(backend.SCRATCH1, 1000000)
-            executor.multiply(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
-            executor.store(backend.SCRATCH2, backend.STACK, 0)
-            executor.store(backend.SCRATCH0, backend.STACK, 8)
-            executor.move(backend.VALUE, backend.STACK)
-            executor.load_immediate(backend.ERROR, 0)
-            executor.syscall(system.SYSCALL_NANOSLEEP)
-            finish_socket(billet, 3)
-            out none
-        }
-        refuse(billet)
-        out none
-    }
-
-    skill emit_map(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        executor.label("rt_platform_socket_map")
-        (billet.words.bytes == 8) {
-            number(billet, backend.SCRATCH0, backend.VALUE)
-            number(billet, backend.ERROR, backend.ERROR)
-            executor.load_immediate(backend.VALUE, 0)
-            executor.load_immediate(backend.ARG2, 3)
-            executor.load_immediate(backend.ARG3, 65)
-            executor.move(backend.ARG4, backend.SCRATCH0)
-            executor.load_immediate(backend.ARG5, 0)
-            executor.syscall(system.SYSCALL_MMAP)
-            judged(billet)
             out none
         }
         refuse(billet)
@@ -398,53 +238,10 @@ Socket = Box {
         out none
     }
 
-    skill emit_poll(billet) {
-        @endings = Tails {}
-        @executor = billet.executor
-        @words = billet.words
-        @frame = POLL_FRAME_BYTES / words.bytes
-        executor.label(platform.SOCKET_POLL)
-        enter(billet, frame)
-        number(billet, backend.SCRATCH0, backend.VALUE)
-        number(billet, backend.SCRATCH1, backend.ERROR)
-        executor.load_immediate(backend.VALUE, -INVALID)
-        executor.branch_negative(backend.SCRATCH1, ".L_socket_poll_done")
-        await(billet, POLL_IN)
-        executor.load_immediate(backend.SCRATCH0, -INTERRUPTED)
-        executor.branch_equal(backend.VALUE, backend.SCRATCH0, ".L_socket_poll_no")
-        executor.branch_negative(backend.VALUE, ".L_socket_poll_done")
-        executor.branch_zero(backend.VALUE, ".L_socket_poll_no")
-        executor.load_half(backend.SCRATCH0, backend.STACK, POLL_RETURNED)
-        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, POLL_INVALID)
-        executor.load_immediate(backend.VALUE, -BAD_DESCRIPTOR)
-        executor.branch_nonzero(backend.SCRATCH0, ".L_socket_poll_done")
-        executor.load_immediate(backend.VALUE, abi.YES)
-        executor.jump(".L_socket_poll_done")
-        executor.label(".L_socket_poll_no")
-        executor.load_immediate(backend.VALUE, abi.NO)
-        executor.label(".L_socket_poll_done")
-        executor.load(backend.RETURN, backend.STACK, words.bytes * (frame - 1))
-        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * frame)
-        executor.branch_negative(backend.VALUE, ".L_socket_poll_failed")
-        endings.succeeded(billet)
-        executor.label(".L_socket_poll_failed")
-        executor.jump("rt_platform_socket_failed")
-        out none
-    }
-
     skill append(billet) {
         emit_failed(billet)
-        emit_poll(billet)
         emit_open(billet)
-        emit_write(billet)
-        emit_read(billet)
-        emit_close(billet)
-        emit_memory(billet)
-        emit_resize(billet)
         emit_send(billet)
-        emit_place(billet)
-        emit_sleep(billet)
-        emit_map(billet)
         out none
     }
 }

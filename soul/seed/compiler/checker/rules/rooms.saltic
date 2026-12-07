@@ -1,0 +1,234 @@
+-- rooms — комнаты машины хозяина (вынесено из rules/machine 07.12.2026, закон
+-- «Box ≤ 12 навыков»): состояния и их вещи, чужие вещи, вещь комнаты снаружи
+-- хозяина и локальные события, пережившие вызов события той же машины.
+-- Ошибки: поле состояния пишут в обход события (machine_state_written); навык
+-- трогает вещь чужой комнаты (machine_thing_foreign); вещь комнаты трогают
+-- снаружи хозяина, через путь хозяин.вещь (machine_thing_outside); локальная
+-- события из вещи комнаты читается после вызова события (machine_local_stale).
+--
+-- Rooms = Box { fresh, held, crossed } — ход обхода stale:
+--     states(plain) -> имена состояний (и встроенное END)
+--     things(plain, state_name) -> вещи и вход комнаты; foreign(plain, state_name)
+--         -> [вещь, комната, …] остальных комнат; stranger(strangers, name) -> комната
+--     touched(node, field, strangers, diagnostics) -> diagnostics — обход тела
+--     fresh_stale(node, things, events, diagnostics) -> diagnostics — stale с чистого
+--         листа; stale(…) — обход тела события по порядку: fresh — локальные из
+--         вещей, held — пережившие вызов события; mentions / crossing / forget — его части
+--     thing_outside(box_node, name, node, diagnostics) -> diagnostics — поле name Box
+--         читают или пишут через путь: вещь комнаты — ошибка
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.report.laws
+use compiler.checker.notes
+use compiler.parser.nest
+
+Rooms = Box {
+    node_ops = Nodes {},
+    law_errors = Laws {},
+    journal = Notes {},
+    fresh = [],
+    held = [],
+    crossed = ""
+
+    skill states(plain) {
+        @names = []
+        drum (group.count(plain) - 2) {
+            names = group.add(names, node_ops.part(group.get(plain, beat + 2), 1))
+        }
+        names = group.add(names, nest.END)
+        out names
+    }
+
+    skill things(plain, state_name) {
+        @names = []
+        drum (group.count(plain) - 2) {
+            @state = node_ops.plain(group.get(plain, beat + 2))
+            (group.get(state, 1) == state_name) {
+                (str.bytes(group.get(state, 2)) > 0) {
+                    names = group.add(names, group.get(state, 2))
+                }
+                drum (group.count(state) - 3) {
+                    @item = group.get(state, beat + 3)
+                    (node_ops.tag(item) == "field") {
+                        names = group.add(names, node_ops.part(item, 1))
+                    }
+                }
+            }
+        }
+        out names
+    }
+
+    skill foreign(plain, state_name) {
+        @pairs = []
+        @own = things(plain, state_name)
+        @rooms = states(plain)
+        drum (rooms) {
+            @room = group.get(rooms, beat)
+            ((room == state_name) == no) {
+                @things_2 = things(plain, room)
+                drum (things_2) {
+                    @thing = group.get(things_2, beat)
+                    (group.contains(own, thing) == no) {
+                        pairs = group.add(group.add(pairs, thing), room)
+                    }
+                }
+            }
+        }
+        out pairs
+    }
+
+    skill stranger(strangers, name) {
+        drum (group.count(strangers) / 2) {
+            (group.get(strangers, beat * 2) == name) {
+                out group.get(strangers, beat * 2 + 1)
+            }
+        }
+        out ""
+    }
+
+    skill mentions(node, names) {
+        @plain = node_ops.plain(node)
+        ((group.get(plain, 0) == "path") ○ (group.count(plain) == 2)) {
+            out group.contains(names, group.get(plain, 1))
+        }
+        @childs = node_ops.children(node)
+        drum (childs) {
+            @child = group.get(childs, beat)
+            (mentions(child, names) == yes) {
+                out yes
+            }
+        }
+        out no
+    }
+
+    skill crossing(node, events) {
+        @plain = node_ops.plain(node)
+        (group.get(plain, 0) == "call") {
+            @callee = node_ops.plain(group.get(plain, 1))
+            ((group.count(callee) == 2) ○ (group.contains(events, group.get(callee, 1)) == yes)) {
+                out group.get(callee, 1)
+            }
+        }
+        @childs = node_ops.children(node)
+        drum (childs) {
+            @child = group.get(childs, beat)
+            @found = crossing(child, events)
+            (str.bytes(found) > 0) {
+                out found
+            }
+        }
+        out ""
+    }
+
+    skill forget(names, name) {
+        @kept = []
+        drum (names) {
+            @name_2 = group.get(names, beat)
+            ((name_2 == name) == no) {
+                kept = group.add(kept, name_2)
+            }
+        }
+        out kept
+    }
+
+    skill stale(node, things, events, diagnostics) {
+        @plain = node_ops.plain(node)
+        @tag = group.get(plain, 0)
+        @result = diagnostics
+        @binding = (tag == "var") ○○ (tag == "assign")
+        (binding == yes) {
+            @name = group.get(plain, 1)
+            @value = group.get(plain, 2)
+            result = stale(value, things, events, result)
+            @rooted = mentions(value, group.concat(things, fresh))
+            fresh = forget(fresh, name)
+            held = forget(held, name)
+            (rooted == yes) {
+                fresh = group.add(fresh, name)
+            }
+            out result
+        }
+        ((tag == "path") ○ (group.count(plain) == 2)) {
+            (group.contains(held, group.get(plain, 1)) == yes) {
+                out journal.add_diagnostic(result, journal.placed(node, law_errors.machine_local_stale(group.get(plain, 1), crossed)))
+            }
+            out result
+        }
+        @loop = (tag == "drum") ○○ (tag == "always")
+        (loop == yes) {
+            @inside = crossing(node, events)
+            (str.bytes(inside) > 0) {
+                crossed = inside
+                held = group.concat(held, fresh)
+                fresh = []
+            }
+        }
+        @childs = node_ops.children(node)
+        drum (childs) {
+            @child = group.get(childs, beat)
+            result = stale(child, things, events, result)
+        }
+        (tag == "call") {
+            @callee = node_ops.plain(group.get(plain, 1))
+            ((group.count(callee) == 2) ○ (group.contains(events, group.get(callee, 1)) == yes)) {
+                crossed = group.get(callee, 1)
+                held = group.concat(held, fresh)
+                fresh = []
+            }
+        }
+        out result
+    }
+
+    skill thing_outside(box_node, name, node, diagnostics) {
+        @owner = node_ops.plain(box_node)
+        drum (group.count(owner) - 2) {
+            @member = group.get(owner, beat + 2)
+            (node_ops.tag(member) == "machine") {
+                @room = stranger(foreign(node_ops.plain(member), ""), name)
+                (str.bytes(room) > 0) {
+                    out journal.add_diagnostic(diagnostics, journal.placed(node, law_errors.machine_thing_outside(name, room)))
+                }
+            }
+        }
+        out diagnostics
+    }
+
+    skill touched(node, field, strangers, diagnostics) {
+        @plain = node_ops.plain(node)
+        @tag = group.get(plain, 0)
+        @result = diagnostics
+        @name = ""
+        pick {
+            (tag == "path") {
+                name = group.get(plain, 1)
+            }
+            (tag == "assign") {
+                name = group.get(plain, 1)
+                (name == field) {
+                    result = journal.add_diagnostic(result, journal.placed(node, law_errors.machine_state_written(field)))
+                }
+            }
+        }
+        (str.bytes(name) > 0) {
+            @room = stranger(strangers, name)
+            (str.bytes(room) > 0) {
+                result = journal.add_diagnostic(result, journal.placed(node, law_errors.machine_thing_foreign(name, room)))
+            }
+        }
+        @childs = node_ops.children(node)
+        drum (childs) {
+            @child = group.get(childs, beat)
+            result = touched(child, field, strangers, result)
+        }
+        out result
+    }
+
+    skill fresh_stale(node, things, events, diagnostics) {
+        fresh = []
+        held = []
+        crossed = ""
+        out stale(node, things, events, diagnostics)
+    }
+}

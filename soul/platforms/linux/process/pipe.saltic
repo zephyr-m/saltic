@@ -1,0 +1,121 @@
+-- pipe — ребёнок process: трубы между программой и ребёнком (вынесено из process
+-- 07.12.2026, закон «Box ≤ 12 навыков»): pipe_end() — читающий конец трубы
+-- вывода ребёнка; input_end() — пишущий конец трубы ввода; write(fd, text) — всё
+-- до последнего байта, Process при ошибке; read(fd) -> до process.CHUNK байт, ""
+-- в конце; close(fd). Концы лежат в словах process.PIPE_LABEL / INPUT_LABEL.
+--
+-- Pipe { calls, wide_kit, cell_kit } — append(billet); emit_pipe / emit_input / emit_write_input /
+--     emit_read / emit_close(billet) — метки
+
+use compiler.contract.abi
+use compiler.gorn.machine.wide
+use core.system
+use compiler.gorn.backend
+use compiler.gorn.platform
+use compiler.gorn.constants
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.cell
+use platforms.linux.process
+
+Pipe = Box {
+    calls = Process {},
+    wide_kit = Wide {},
+    cell_kit = Cell {}
+
+    skill emit_pipe(billet) {
+        @endings = Tails {}
+        @executor = billet.executor
+        executor.label(platform.PROCESS_PIPE)
+        cell_kit.cell_load(executor, backend.VALUE, backend.VALUE, process.PIPE_LABEL)
+        calls.tag_number(billet)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_input(billet) {
+        @endings = Tails {}
+        @executor = billet.executor
+        executor.label(platform.PROCESS_INPUT)
+        cell_kit.cell_load(executor, backend.VALUE, backend.VALUE, process.INPUT_LABEL)
+        calls.tag_number(billet)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_write_input(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(platform.PROCESS_WRITE)
+        calls.enter(billet, 4)
+        calls.number(billet, backend.VALUE, backend.VALUE)
+        executor.store(backend.VALUE, backend.STACK, 0)
+        executor.and_immediate(backend.SCRATCH0, backend.ERROR, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes * 2)
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, words.payload + words.string_data)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes)
+        executor.label(".L_write_input_next")
+        executor.load(backend.ARG2, backend.STACK, words.bytes * 2)
+        executor.branch_not_positive(backend.ARG2, ".L_write_input_done")
+        executor.load(backend.VALUE, backend.STACK, 0)
+        executor.load(backend.ERROR, backend.STACK, words.bytes)
+        executor.syscall(system.SYSCALL_WRITE)
+        executor.branch_not_positive(backend.VALUE, ".L_write_input_failed")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * 2)
+        executor.sub(backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes * 2)
+        executor.jump(".L_write_input_next")
+        executor.label(".L_write_input_done")
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        calls.finish_process(billet, 4, abi.CALL_NO_ERROR)
+        calls.failure(billet, ".L_write_input_failed", 4, abi.ERROR_PROCESS)
+        out none
+    }
+
+    skill emit_read(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(platform.PROCESS_READ)
+        calls.enter(billet, 4)
+        calls.number(billet, backend.VALUE, backend.VALUE)
+        executor.store(backend.VALUE, backend.STACK, 0)
+        executor.load_immediate(backend.SCRATCH0, process.CHUNK)
+        calls.string_object(billet, backend.SCRATCH0)
+        executor.store(backend.VALUE, backend.STACK, words.bytes)
+        executor.add_immediate(backend.ERROR, backend.VALUE, words.payload + words.string_data)
+        executor.load(backend.VALUE, backend.STACK, 0)
+        executor.load_immediate(backend.ARG2, process.CHUNK)
+        executor.syscall(system.SYSCALL_READ)
+        executor.branch_negative(backend.VALUE, ".L_read_failed")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes)
+        executor.store(backend.VALUE, backend.SCRATCH0, words.payload)
+        executor.add(backend.SCRATCH1, backend.SCRATCH0, backend.VALUE)
+        executor.store_byte_zero(backend.SCRATCH1, words.payload + words.string_data)
+        executor.or_immediate(backend.VALUE, backend.SCRATCH0, abi.TAG_STRING)
+        calls.finish_process(billet, 4, abi.CALL_NO_ERROR)
+        calls.failure(billet, ".L_read_failed", 4, abi.ERROR_PROCESS)
+        out none
+    }
+
+    skill emit_close(billet) {
+        @endings = Tails {}
+        @executor = billet.executor
+        executor.label(platform.PROCESS_CLOSE)
+        calls.number(billet, backend.VALUE, backend.VALUE)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill append(billet) {
+        emit_pipe(billet)
+        emit_input(billet)
+        emit_write_input(billet)
+        emit_read(billet)
+        out emit_close(billet)
+    }
+}

@@ -1,0 +1,171 @@
+-- process — действия платформы Linux для core.process и общие помощники вызовов
+-- ядра для всех детей linux: cstring (путь с нулём), number / tag_number (снять и
+-- поставить тег числа), enter / finish_process / failure (кадр на стеке и выход
+-- с ответом или ошибкой), string_object / empty_group (строка и пустая группа в
+-- куче). Своё действие — rt_platform_environment (envp со входа — слово
+-- saltic_environment, state.start) -> группа "ИМЯ=значение"; append ещё
+-- резервирует слова концов труб (PIPE_LABEL, INPUT_LABEL). Ребёнок-процесс
+-- (open, wait, executable) — ребёнок child, трубы (pipe, input, write, read,
+-- close) — ребёнок pipe, список папки — linux/file/folder (07.12.2026: закон
+-- «Box ≤ 12 навыков»). Вызовы ядра — core.system; соглашение как у rt_*: аргументы
+-- в VALUE, ERROR, ARG2, ARG3, результат в VALUE, ERROR = CALL_NO_ERROR или
+-- ERROR_PROCESS / ERROR_FILE.
+--
+-- Process { wide_kit, cell_kit } — помощники выше, emit_environment(billet), append(billet)
+use compiler.contract.abi
+use compiler.gorn.machine.wide
+use core.system
+use compiler.gorn.backend
+use compiler.gorn.platform
+use compiler.gorn.constants
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.cell
+
+PIPE_LABEL = "saltic_process_pipe"
+INPUT_LABEL = "saltic_process_input"
+ENVIRONMENT_LABEL = "saltic_environment"
+CHUNK = 4096
+SIGCHLD = 17
+STDOUT = 1
+AT_FDCWD = -100
+EXECUTE_OK = 1
+OPEN_DIRECTORY = 65536
+EXEC_FAILED = 127
+DIRENT_LENGTH = 16
+DIRENT_NAME = 19
+DOT = 46
+P_PID = 1
+WEXITED = 4
+CLD_EXITED = 1
+SIGINFO_CODE = 8
+WAIT_FRAME = 36
+SPAWN_FRAME = 15
+SPAWN_PATH = 0
+SPAWN_ARGV = 1
+SPAWN_FOLDER = 2
+SPAWN_PIPED = 3
+SPAWN_COUNT = 4
+SPAWN_BLOCK = 5
+SPAWN_FDS = 6
+SPAWN_INDEX = 8
+SPAWN_ENV = 9
+SPAWN_ENV_BLOCK = 10
+SPAWN_INPUT = 11
+SPAWN_INPUT_FDS = 12
+STDIN = 0
+CLOSE_ON_EXEC = 524288
+PIPE_DEFAULT = 0
+
+Process = Box {
+    wide_kit = Wide {},
+    cell_kit = Cell {}
+
+    skill cstring(billet, to, from) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.and_immediate(to, from, abi.PAYLOAD_MASK)
+        executor.add_immediate(to, to, words.payload + words.string_data)
+        out none
+    }
+
+    skill number(billet, to, from) {
+        @executor = billet.executor
+        executor.shift_right_signed(to, from, abi.TAG_SHIFT)
+        out none
+    }
+
+    skill tag_number(billet) {
+        @executor = billet.executor
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_NUMBER)
+        out none
+    }
+
+    skill enter(billet, frame) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * frame)
+        executor.store(backend.RETURN, backend.STACK, words.bytes * (frame - 1))
+        out none
+    }
+
+    skill finish_process(billet, frame, error_id) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.load_immediate(backend.ERROR, error_id)
+        executor.load(backend.RETURN, backend.STACK, words.bytes * (frame - 1))
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * frame)
+        executor.ret()
+        out none
+    }
+
+    skill failure(billet, name, frame, error_id) {
+        @executor = billet.executor
+        executor.label(name)
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        finish_process(billet, frame, error_id)
+        out none
+    }
+
+    skill string_object(billet, bytes) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.add_immediate(backend.VALUE, bytes, words.string_data + 1)
+        executor.call("rt_alloc")
+        executor.load_immediate(backend.SCRATCH3, abi.OBJECT_KIND_STRING)
+        executor.store32(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
+        out none
+    }
+
+    skill empty_group(billet) {
+        @constant_ops = Constants {}
+        @executor = billet.executor
+        @words = billet.words
+        executor.load_immediate(backend.VALUE, constant_ops.group_storage_bytes(words, 0))
+        executor.call("rt_alloc")
+        executor.load_immediate(backend.SCRATCH3, abi.OBJECT_KIND_GROUP)
+        executor.store32(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
+        executor.store_zero(backend.VALUE, words.payload + constants.GROUP_COUNT_OFFSET)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_GROUP)
+        out none
+    }
+
+    skill emit_environment(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.label(platform.ENVIRONMENT)
+        enter(billet, 4)
+        empty_group(billet)
+        executor.store(backend.VALUE, backend.STACK, 0)
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, ENVIRONMENT_LABEL)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes)
+        executor.label(".L_environment_next")
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes)
+        executor.load(backend.VALUE, backend.SCRATCH0, 0)
+        executor.branch_zero(backend.VALUE, ".L_environment_done")
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, words.bytes)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes)
+        executor.call("rt_cstring")
+        executor.move(backend.ERROR, backend.VALUE)
+        executor.load(backend.VALUE, backend.STACK, 0)
+        executor.call("rt_group_add")
+        executor.store(backend.VALUE, backend.STACK, 0)
+        executor.jump(".L_environment_next")
+        executor.label(".L_environment_done")
+        executor.load(backend.VALUE, backend.STACK, 0)
+        finish_process(billet, 4, abi.CALL_NO_ERROR)
+        out none
+    }
+
+    skill append(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        emit_environment(billet)
+        executor.align(backend.BSS, words.bytes)
+        executor.data_label(backend.BSS, PIPE_LABEL)
+        executor.reserve(wide_kit.from_number(words.bytes))
+        executor.data_label(backend.BSS, INPUT_LABEL)
+        executor.reserve(wide_kit.from_number(words.bytes))
+        out none
+    }
+}

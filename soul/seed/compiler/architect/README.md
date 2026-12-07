@@ -54,3 +54,20 @@ Box с навыками на верхнем уровне модуля (хозя�
 
 Первая редакция закона (утро 29.11) требовала в компиляторе «Box = имя модуля»
 (`owner_of`, `owner_missing`, ошибка `module_owner`) — отменена в тот же день.
+
+## Ребёнок платформы (07.12.2026)
+
+Пакет, который на разных платформах говорит с миром по-разному (драйвер
+видеокарты: без ОС — MMIO, под Linux — ioctl ядра), держит детей в папках с
+именами платформ языка — как `soul/platforms`: `uefi/`, `linux/`, позже
+`android/`… У детей одно имя модуля и одно лицо (например `access.saltic`,
+Box `Access`), общий вход пишет обычное `use пакет.access`.
+
+Архитектор ищет `use a.b` так: `a/b.saltic`, иначе `a/b/main.saltic`, иначе
+`a/<платформа>/b.saltic`. Платформу задаёт сборщик (`Architect { platform }`):
+цели `x86_64`, `rv64`, `arm64`, `rv32i` — `linux`, `x86_64-uefi` — `uefi`;
+сборщики android, wasm, esp32 и qemu_virt — свою. lens и `tests/checker` без
+цели берут `linux`. Явный путь к ребёнку (`use a.uefi.b`) работает как прежде:
+подстановка — только когда модуль не найден. Пустая платформа — без детей.
+Пример — канон `soul/canonical/wide` (`wide/linux/side`, `wide/uefi/side`),
+случай — `tests/diagnostics` (`platform_diagnostics`, прибор `tests/fixtures/sided`).
