@@ -15,12 +15,12 @@ bootstrap-refresh source="soul/toolchains/saltic/main.saltic": _dirs
     bootstrap/saltic bootstrap/refresh.saltic .cache/build/workbench/refresh 536870912 x86_64
     .cache/build/workbench/refresh "$1"
 
-# Вся проверка: родной хост и чужие под QEMU (тесты rv32i, rv64, arm64, платформы,
-# самосборка RV64 и ARM64); быстрая без виртуалок — just quick. В nix develop — один раз на
+# Вся проверка родного хоста (решение автора 08.12.2026); чужие под QEMU (тесты rv32i, rv64, arm64,
+# платформы, самосборка RV64 и ARM64) — в CI на каждый пуш, локально — SALTIC_FOREIGN=1 just global-check. В nix develop — один раз на
 # всю проверку: девять входов разом портили .git/index на незакоммиченном дереве.
 global-check: _dirs
     bootstrap/saltic workbench/check/global/main.saltic .cache/build/workbench/global-check 536870912 x86_64
-    nix --extra-experimental-features "nix-command flakes" develop --command env SALTIC_FOREIGN=1 .cache/build/workbench/global-check
+    nix --extra-experimental-features "nix-command flakes" develop --command .cache/build/workbench/global-check
 
 # Сервер MCP saltic_* для агента (.mcp.json): собирает lens и mcp с полки, потом
 # говорит по stdio. Вывод сборки — в stderr: stdout принадлежит протоколу. Сборка —
@@ -65,11 +65,14 @@ limits: _dirs
 # machine — в just global-check), весь набор ОС и лёгкие пытки памяти (forever, rooms,
 # fragment — только в global-check, ~17 с). Тестовые программы — x86-64 на этом ноутбуке,
 # без Nix shell: qemu и riscv-утилиты нужны только чужим хостам.
+# Зелёная быстрая сама пушит (решение автора 08.12.2026): на GitHub CI гоняет
+# глобальную целиком; пуш — только если дерево закоммичено (проверено то, что уходит).
 quick: _dirs
     bootstrap/saltic workbench/check/limits/main.saltic .cache/build/workbench/limits 536870912 x86_64
     .cache/build/workbench/limits
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
     SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process mantis native mrpc memory-depth memory-width memory-tangle memory-breaks memory-quota memory-impostor memory-cycles memory-floors memory-owner memory-edges memory-stack memory-reads"
+    @if [ -z "$(git status --porcelain)" ]; then echo "quick: зелёная — пушу на GitHub, там CI гоняет глобальную"; git push; else echo "quick: зелёная, но в дереве незакоммиченные правки — пуш не делаю (проверено не то, что в коммите)"; fi
 
 rv64: _dirs
     bootstrap/saltic bootstrap/refresh-qemu.saltic .cache/build/workbench/refresh-qemu 536870912 x86_64
