@@ -1,0 +1,86 @@
+-- device — ребёнок socket (там же memfd и socket.map — двойник map): действия
+-- core.device — rt_platform_device_open / control / map. Аргументы в VALUE, ERROR,
+-- ARG2 (числа с тегом, путь — строка с нулём на конце), результат — число с
+-- тегом; ответ ядра меньше нуля — File.
+-- open(VALUE = путь) — openat(AT_FDCWD, путь, O_RDWR | O_CLOEXEC, 0);
+-- control(VALUE = fd, ERROR = request, ARG2 = адрес) — ioctl: ядро берёт младшие
+-- 32 бита request; map(VALUE = fd, ERROR = байт, ARG2 = смещение) — mmap(0, байт,
+-- PROT_READ | PROT_WRITE, MAP_SHARED + флаг 64 (x86-64: MAP_32BIT — адрес в
+-- младших 2 ГБ, как у socket.map), fd, смещение); на слове в 4 байта — NotSupported
+-- (адрес и смещение больше 2 ГБ числом не выразить; mmap там — mmap2 в страницах).
+-- Номера вызовов — общие (core.system), x86-64 переводит их своей таблицей.
+--
+-- Device { calls, endings, labels } — append(billet): все три метки
+-- emit_open / emit_control / emit_map(billet) — каждая своя метка; answered(billet, failed) — ответ ядра: число с тегом или File
+
+use core.system
+use compiler.contract.abi
+use compiler.contract.intrinsic
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use platforms.linux.process
+
+READ_WRITE_ON_EXEC = 524290
+MAP_PROTECTION = 3
+MAP_FLAGS = 65
+
+Device = Box {
+    calls = Process {},
+    endings = Tails {},
+    labels = Intrinsic {}
+
+    skill append(billet) {
+        emit_open(billet)
+        emit_control(billet)
+        out emit_map(billet)
+    }
+
+    skill answered(billet, failed) {
+        @executor = billet.executor
+        executor.branch_negative(backend.VALUE, failed)
+        calls.tag_number(billet)
+        endings.succeeded(billet)
+        endings.error_stub(billet, failed, abi.ERROR_FILE)
+        out none
+    }
+
+    skill emit_open(billet) {
+        @executor = billet.executor
+        executor.label(labels.target(intrinsic.Kind.DEVICE_OPEN))
+        calls.cstring(billet, backend.ERROR, backend.VALUE)
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_immediate(backend.ARG2, READ_WRITE_ON_EXEC)
+        executor.load_immediate(backend.ARG3, 0)
+        executor.syscall(system.SYSCALL_OPENAT)
+        out answered(billet, billet.fresh_label("device_open_failed"))
+    }
+
+    skill emit_control(billet) {
+        @executor = billet.executor
+        executor.label(labels.target(intrinsic.Kind.DEVICE_CONTROL))
+        calls.number(billet, backend.VALUE, backend.VALUE)
+        calls.number(billet, backend.ERROR, backend.ERROR)
+        calls.number(billet, backend.ARG2, backend.ARG2)
+        executor.syscall(system.SYSCALL_IOCTL)
+        out answered(billet, billet.fresh_label("device_control_failed"))
+    }
+
+    skill emit_map(billet) {
+        @executor = billet.executor
+        executor.label(labels.target(intrinsic.Kind.DEVICE_MAP))
+        (billet.words.bytes == 8) {
+            calls.number(billet, backend.SCRATCH0, backend.VALUE)
+            calls.number(billet, backend.ERROR, backend.ERROR)
+            calls.number(billet, backend.SCRATCH1, backend.ARG2)
+            executor.load_immediate(backend.VALUE, 0)
+            executor.load_immediate(backend.ARG2, MAP_PROTECTION)
+            executor.load_immediate(backend.ARG3, MAP_FLAGS)
+            executor.move(backend.ARG4, backend.SCRATCH0)
+            executor.move(backend.ARG5, backend.SCRATCH1)
+            executor.syscall(system.SYSCALL_MMAP)
+            out answered(billet, billet.fresh_label("device_map_failed"))
+        }
+        endings.error_stub(billet, billet.fresh_label("device_map_refused"), abi.ERROR_NOT_SUPPORTED)
+        out none
+    }
+}
