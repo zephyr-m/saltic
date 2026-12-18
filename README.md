@@ -36,6 +36,7 @@ Saltic делается одним автором для себя и своих 
 
 ```saltic
 use io
+use core.group
 
 Actor = Box {
     name = "pip",
@@ -70,8 +71,9 @@ program() {
     @actor = Actor {
         energy = 30
     }
-    drum ([5, 7, 40]) {
-        actor.try_spend(beat)
+    @costs = [5, 7, 40]
+    drum (costs) {
+        actor.try_spend(group.get(costs, beat))
     }
     io.show("{actor.name}: осталось {actor.energy}")
     (actor.state == Actor.State.TIRED) {
