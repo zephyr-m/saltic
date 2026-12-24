@@ -80,7 +80,7 @@ Box `Access`), общий вход пишет обычное `use пакет.acc
 Saltic и `tarantul/` — не свои):
 
 - `package_inside` — `use tarantul.X.что-то` мимо витрины: снаружи пакет берут
-  только через его вход (`tarantul.X`, пока пишется `tarantul.X.X`);
+  только через его вход `tarantul.X` (`<папка пакета>/main.saltic`);
 - `package_outside_adapter` — `use tarantul.X` вне переходника
   `<корень программы>/adapter/X.saltic`: по файлу на пакет, остальной код пакет
   не трогает;
@@ -88,7 +88,7 @@ Saltic и `tarantul/` — не свои):
   путь к соседу один.
 
 Корень программы: папка пакета по каталогу реестра (`registry/libraries/libraries.txt`,
-`registry/adapters/adapters.txt` — «имя путь»; папка — та, что названа именем пакета),
+`registry/adapters/adapters.txt`, `machines`, `platforms` — «имя путь к папке», те же, что у tarantul),
 в софте — `soft/<категория>/<программа>`, иначе — корень проекта.
 
 Храповик (baseline): известные нарушения — `known/adapter.txt` в корне проекта, строка
@@ -96,3 +96,12 @@ Saltic и `tarantul/` — не свои):
 `known_stale`: вычеркни строку. Списки читает `roster.saltic` (Box `Roster`) — один
 способ и для `limits`. Утечку чужих значений мимо `use` ловить — потом, чекером (ZEP-311).
 Случай — `tests/diagnostics` (`adapter_diagnostics`).
+
+## Имя проекта (24.12.2026)
+
+Вход пакета — `<папка пакета>/main.saltic`. Пакет-проект (свой `tarantul.json`,
+собирается из своей папки) зовёт свой вход по имени проекта: `use aes` — это
+`<root>/main.saltic`, если в `tarantul.json` корня `"project": "aes"` (`project_name()`,
+поле `project` у `Architect` ставит `gather`). Так пакет называет себя тем же именем,
+что и снаружи (`tarantul.aes`); tarantul в копии переписывает `use aes` на
+`use tarantul.aes`. Случай — `tests/diagnostics` (`adapter_diagnostics`).
