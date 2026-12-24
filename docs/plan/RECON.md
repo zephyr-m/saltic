@@ -8,6 +8,57 @@
 Новая разведка — сверху. Сделанные разведки уходят в
 [saltic-archive/saltic/docs/RECON-done.md](../../../saltic-archive/saltic/docs/RECON-done.md).
 
+## Видеокарта NVIDIA RTX 2050 — 24.12.2026
+
+ZEP-316, этап 1 (путь «а»: своя машина и свой драйвер, без libcuda, PTX и
+закрытых библиотек). Только чтение: sysfs, procfs, журнал ядра, `lspci -nn -vv`
+без root. Агент Acer не ответил (`Errno 99`), а карта оказалась в этой же
+машине — HP Victus 15-fa1xxx, i5-12450H, NixOS, ядро 6.12.93.
+
+`01:00.0 10de:25ad` (rev a1), подсистема `103c:8c3f` (HP) — по pci.ids «GA107
+[GeForce RTX 2050]»: Ampere, SM 8.6; драйвер называет её так же, VBIOS
+94.07.82.40.74. `PMC_BOOT_0` не снят: нужен root и mmap BAR0 — шаг этапа 2,
+чип пока известен по номеру PCI, не по регистру. Звук HDMI — `01:00.1
+10de:2291` (snd_hda_intel).
+
+Окна: BAR0 `0x81000000`, 16 МиБ — регистры; BAR1 `0x60_0000_0000`, 4 ГиБ,
+64 бита, prefetch — окно видеопамяти (Resizable BAR: 64 МиБ…4 ГиБ, стоит 4 ГиБ);
+BAR3 `0x61_0000_0000`, 32 МиБ — второе окно видеопамяти (у nouveau — «BAR2», для таблиц драйвера); BAR5 — порты
+`0x4000…0x407f`; ПЗУ `0x82000000`, 512 КиБ (выключено). Команда PCI `0x0407` —
+память, порты и bus master включены (их включил драйвер). Карта в D0, runtime PM
+`auto`, D3cold разрешён; ссылка сейчас 2.5 GT/s ×8 из 16 GT/s ×16 —
+энергосбережение. Ёмкости PCI без root не читаются (`access denied`).
+
+Драйвер: `nvidia` — открытый модуль ядра NVIDIA 580.142 (Open Kernel Module) с
+nvidia_modeset, nvidia_drm (`modeset=1 fbdev=1`) и nvidia_uvm; в строке ядра
+`NVreg_OpenRmEnableUnsupportedGpus=1`. nouveau не загружен. Узлы — `/dev/nvidia0`,
+`nvidiactl`, `nvidia-uvm` (все `rw` для всех) и DRM `renderD129`; встроенная
+Intel (Alder Lake) — i915, `renderD128`; модуль xe загружен, но не занят. В журнале
+`[drm] Cannot find any crtc or sizes` — своего экрана у NVIDIA нет (гибрид: на экран
+выводит Intel, как у GTX 950M); ошибки `nv_drm_semsurf_*` 23.12 — забор
+синхронизации окон, к нам не относятся.
+
+Прошивка на диске (linux-firmware 20260622; путь NixOS — `firmware_class.path`,
+`/nix/store/…-firmware/lib/firmware`): `nvidia/ga107/` — `gsp/` (gsp,
+bootloader, booter_load, booter_unload — 535.113.01 и 570.144: это GSP-RM для
+nouveau), `acr/`, `gr/` (fecs/gpccs bl и подписи, NET_img), `sec2/`, `nvdec/`.
+Драйвер NVIDIA берёт свою — `nvidia/580.142/gsp_ga10x.bin`, 75 МБ.
+
+Отличие от GTX 950M: у Ampere открытого пути к движкам без GSP нет — nouveau
+на GA10x работает только через GSP-RM (подписанная прошивка, по прецеденту
+ath10k допустима на этапе 2). Карта уже прогрета (не тот тупик devinit, что
+у 950M), но держит её драйвер NVIDIA.
+
+Сделано на этапе 1 — машина `registry/machines/gpu/nvidia_ampere` (реестр):
+слова команд SM 8.6 по открытому кодировщику Mesa NAK (`sm70_encode.rs`,
+коммит в паспорте), проверка `checks/words` 44 из 44; ядро «номер нити в буфер»
+складывается, на карте не исполнялось. Оракула нет: nvdisasm и сборки NAK в
+окружении нет — слова сверены с полями NAK вручную.
+
+Этап 2: `PMC_BOOT_0`; как делить карту с драйвером NVIDIA (выгрузить его, отдать
+vfio или работать рядом); GSP-RM из `nvidia/ga107/gsp/`; канал и запуск ядра
+(QMD); место параметров ядра в банке констант.
+
 ## `beat` — всегда номер — 04.11.2026
 
 Подробно — в [PLAN-1](../../../saltic-archive/saltic/docs/PLAN-1.md), пункт «`beat` (аудит, А5)». Коротко:
