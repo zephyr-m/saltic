@@ -1,0 +1,261 @@
+-- adapter — закон витрины и переходника (ZEP-310, решения автора 24.12.2026): чужой
+-- пакет берут только через tarantul, только его витрину — вход пакета (пока он пишется
+-- tarantul.X.X) — и только в переходнике программы <корень>/adapter/X.saltic: по файлу
+-- на пакет. Чужой пакет реестра по пути registry.… — тоже нарушение: путь один. Корень
+-- программы: папка пакета по каталогу реестра, в софте — soft/<категория>/<программа>,
+-- иначе — корень проекта. Известные нарушения — known/adapter.txt («путь use»,
+-- храповик): они молчат, новое — ошибка сборки, исчезнувшее — совет вычеркнуть.
+-- Ловится по строкам use своих файлов (под root, кроме tarantul/; дом Saltic — не свой).
+--
+-- Adapter = Box { root, known, packages } — корень проекта, строки known, пути
+--     пакетов из каталогов реестра (CATALOGS: «имя путь»):
+--     Verdict — Box { errors, advice, found } — итог; found — все нарушения строками known
+--     read_lists() — прочитать known и каталоги; judged(paths) -> Verdict по файлам сборки
+--     file_verdict(path) -> Verdict файла; use_problems(relative, module) -> ошибки use
+--     from_root(path) -> путь от корня; own(path) -> yes, если файл проекта
+--     package_of(relative) / package_of_module(module) -> путь пакета каталога или ""
+--     package_folder(package) -> папка пакета; program_root(relative) -> корень программы
+--     adapter_place(relative, name) -> где подключать пакет name
+
+use io.file
+use core.str
+use core.group
+use compiler.report.building
+use compiler.architect.roster
+
+DEPENDENCIES = "tarantul"
+REGISTRY = "registry"
+ADAPTER = "adapter"
+SOFT = "soft"
+PROGRAM_DEPTH = 3
+KNOWN = "known/adapter.txt"
+CATALOGS = [
+    "registry/libraries/libraries.txt",
+    "registry/adapters/adapters.txt"
+]
+USE = "use "
+
+Adapter = Box {
+    root = ".",
+    known = [],
+    packages = [],
+    texts = Building {}
+
+    Verdict = Box {
+        errors = [],
+        advice = [],
+        found = []
+    }
+
+    skill read_lists() {
+        @list = Roster {}
+        known = list.entries("{root}/{KNOWN}")
+        packages = []
+        drum (CATALOGS) {
+            @catalog = group.get(CATALOGS, beat)
+            @rows = list.entries("{root}/{catalog}")
+            drum (rows) {
+                @row = group.get(rows, beat)
+                @pieces = str.split(row, " ")
+                @cells = group.without(pieces, "")
+                (group.count(cells) > 1) {
+                    @package = group.get(cells, 1)
+                    packages = group.add(packages, package)
+                }
+            }
+        }
+        out none
+    }
+
+    skill from_root(path) {
+        @prefix = "{root}/"
+        (str.starts_with(path, prefix) == yes) {
+            out str.without_prefix(path, prefix)
+        }
+        (str.starts_with(path, "./") == yes) {
+            out str.without_prefix(path, "./")
+        }
+        out path
+    }
+
+    skill own(path) {
+        @inside = from_root(path)
+        @stripped = ((inside == path) == no)
+        @local = ((root == ".") ○ (str.starts_with(path, "/") == no))
+        ((stripped == no) ○ (local == no)) {
+            out no
+        }
+        (str.starts_with(inside, "{DEPENDENCIES}/") == yes) {
+            out no
+        }
+        out yes
+    }
+
+    skill package_folder(package) {
+        @name = str.after_last(package, "/")
+        @parent_size = str.bytes(package) - str.bytes(name) - 1
+        @parent = str.slice(package, 0, parent_size)
+        (str.ends_with(parent, "/{name}") == yes) {
+            out parent
+        }
+        out package
+    }
+
+    skill package_of(relative) {
+        drum (packages) {
+            @package = group.get(packages, beat)
+            @folder = package_folder(package)
+            @entrance = (relative == "{package}.saltic")
+            @within = str.starts_with(relative, "{folder}/")
+            ((entrance == yes) ○○ (within == yes)) {
+                out package
+            }
+        }
+        out ""
+    }
+
+    skill package_of_module(module) {
+        @steps = str.split(module, ".")
+        @path = str.join(steps, "/")
+        drum (packages) {
+            @package = group.get(packages, beat)
+            @folder = package_folder(package)
+            @entrance = (path == package)
+            @within = str.starts_with(path, "{folder}/")
+            ((entrance == yes) ○○ (within == yes)) {
+                out package
+            }
+        }
+        out ""
+    }
+
+    skill program_root(relative) {
+        @package = package_of(relative)
+        (str.bytes(package) > 0) {
+            out package_folder(package)
+        }
+        @steps = str.split(relative, "/")
+        @first = group.get(steps, 0)
+        ((first == SOFT) ○ (group.count(steps) > PROGRAM_DEPTH)) {
+            @program_steps = group.slice(steps, 0, PROGRAM_DEPTH)
+            out str.join(program_steps, "/")
+        }
+        out ""
+    }
+
+    skill adapter_place(relative, name) {
+        @program_folder = program_root(relative)
+        (str.bytes(program_folder) == 0) {
+            out "{ADAPTER}/{name}.saltic"
+        }
+        out "{program_folder}/{ADAPTER}/{name}.saltic"
+    }
+
+    skill use_problems(relative, module) {
+        @parts = str.split(module, ".")
+        @count = group.count(parts)
+        @head = group.get(parts, 0)
+        ((head == DEPENDENCIES) ○ (count > 1)) {
+            @name = group.get(parts, 1)
+            @problems = []
+            @facade = (count == 2)
+            (count == 3) {
+                @tail = group.get(parts, 2)
+                facade = (tail == name)
+            }
+            (facade == no) {
+                @inside = texts.package_inside(module, name)
+                problems = group.add(problems, inside)
+            }
+            @place = adapter_place(relative, name)
+            ((relative == place) == no) {
+                @outside = texts.package_outside_adapter(module, place)
+                problems = group.add(problems, outside)
+            }
+            out problems
+        }
+        (head == REGISTRY) {
+            @target = package_of_module(module)
+            (str.bytes(target) == 0) {
+                out []
+            }
+            @home_package = package_of(relative)
+            (home_package == target) {
+                out []
+            }
+            @name = str.after_last(target, "/")
+            @bypass = texts.package_bypass(module, name)
+            out [bypass]
+        }
+        out []
+    }
+
+    skill file_verdict(path) {
+        @inside = from_root(path)
+        @text = file.read(path) rescue |lost| {
+            out Verdict {}
+        }
+        @errors = []
+        @found = []
+        @lines = str.lines(text)
+        drum (lines) {
+            @line = group.get(lines, beat)
+            @number = beat + 1
+            (str.starts_with(line, USE) == yes) {
+                @rest = str.without_prefix(line, USE)
+                @module = str.trimmed(rest)
+                @problems = use_problems(inside, module)
+                @entry = "{inside} {module}"
+                @listed = group.contains(known, entry)
+                (group.count(problems) > 0) {
+                    found = group.add(found, entry)
+                }
+                ((group.count(problems) > 0) ○ (listed == no)) {
+                    drum (problems) {
+                        @problem = group.get(problems, beat)
+                        @placed = problem.placed_at(path, number, 1)
+                        errors = group.add(errors, placed)
+                    }
+                }
+            }
+        }
+        out Verdict {
+            errors = errors,
+            found = found
+        }
+    }
+
+    skill judged(paths) {
+        @errors = []
+        @found = []
+        @seen = []
+        drum (paths) {
+            @path = group.get(paths, beat)
+            (own(path) == yes) {
+                @inside = from_root(path)
+                seen = group.add(seen, inside)
+                @single = file_verdict(path)
+                errors = group.concat(errors, single.errors)
+                found = group.concat(found, single.found)
+            }
+        }
+        @advice = []
+        drum (known) {
+            @entry = group.get(known, beat)
+            @cells = str.split(entry, " ")
+            @listed_file = group.get(cells, 0)
+            @checked = group.contains(seen, listed_file)
+            @still = group.contains(found, entry)
+            ((checked == yes) ○ (still == no)) {
+                @gone = texts.known_stale(entry)
+                @placed = gone.placed_at("{root}/{KNOWN}", 0, 0)
+                advice = group.add(advice, placed)
+            }
+        }
+        out Verdict {
+            errors = errors,
+            advice = advice,
+            found = found
+        }
+    }
+}

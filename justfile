@@ -52,6 +52,13 @@ registry folder="../saltic-registry": _dirs
     bootstrap/saltic workbench/check/registry/main.saltic .cache/build/workbench/registry 268435456 x86_64
     cd "$1" && SALTIC_HOME="{{justfile_directory()}}" "{{justfile_directory()}}/.cache/build/workbench/registry"
 
+# Храповик законов 27–28 (витрина и переходник, ZEP-310): список известных нарушений
+# known/adapter.txt в корне проекта и в каждой папке со своим tarantul.json —
+# тем же законом, что и архитектор. Один раз при вводе закона; дальше только убывает.
+baseline folder="..": _dirs
+    bootstrap/saltic workbench/check/limits/baseline.saltic .cache/build/workbench/baseline 268435456 x86_64
+    cd "$1" && "{{justfile_directory()}}/.cache/build/workbench/baseline"
+
 pace: _dirs
     bootstrap/saltic workbench/check/speed/pace.saltic .cache/build/workbench/pace 536870912 x86_64
     .cache/build/workbench/pace
