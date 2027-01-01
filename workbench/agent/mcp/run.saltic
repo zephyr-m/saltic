@@ -1,13 +1,13 @@
 -- run — запуск Saltic для сервера MCP: собрать под Linux (x86-64) компилятором
 -- с полки в RUNS и выполнить, не дольше LIMIT секунд (timeout), с вводом или
 -- без. Вывод режется до SHOWN байт.
---   launch(file, input, heap) — вывод программы и код выхода
---   test(name) — tests/<name>.saltic: есть tests/expected/<name>.txt — сверка
+--   launch(place, input, heap) — вывод программы и код выхода
+--   test(name) — в доме языка: tests/<name>.saltic: есть tests/expected/<name>.txt — сверка
 --       с ним, иначе из вывода — провалы [FAIL] и строка «итог»
 --
--- RUNS, LIMIT, SHOWN, COMPILER, HEAP, TEST_HEAP
--- launch(file, input, heap) / test(name) -> [текст, ошибка yes/no]
--- Внутри: built(file, heap) -> [путь, ошибки]; executed(binary, input) ->
+-- RUNS, LIMIT, SHOWN, COMPILER, HEAP, TEST_HEAP; Run { projects } — где чей файл (project)
+-- launch(place, input, heap) / test(name) -> [текст, ошибка yes/no]
+-- Внутри: built(place, heap) -> [путь, ошибки]; executed(place, binary, input) ->
 --     [вывод, код]; cut(text) — не длиннее SHOWN
 -- Run — хозяин навыков модуля (СОП, 29.11.2026): зовут через его экземпляр
 
@@ -15,6 +15,7 @@ use io.file
 use core.str
 use core.group
 use core.process
+use workbench.agent.mcp.project
 
 RUNS = ".cache/build/lens/run"
 LIMIT = "20"
@@ -24,6 +25,8 @@ HEAP = "67108864"
 TEST_HEAP = "536870912"
 
 Run = Box {
+    projects = Project {}
+
     skill cut(text) {
         (str.bytes(text) <= SHOWN) {
             out text
@@ -32,25 +35,26 @@ Run = Box {
         out "{head}\n… вывод обрезан"
     }
 
-    skill built(source, heap) {
+    skill built(place, heap) {
+        @source = place.file
         @parts = group.without(str.split(str.slice(source, 0, str.bytes(source) - 7), "/"), "")
         @name = group.get(parts, group.count(parts) - 1)
-        process.run(["mkdir", "-p", RUNS], "", [])
-        @binary = "{RUNS}/{name}"
+        process.run(["mkdir", "-p", RUNS], place.root, [])
+        @binary = "{place.root}/{RUNS}/{name}"
         process.run(["rm", "-f", binary], "", [])
-        @made = process.capture([COMPILER, source, binary, heap, "x86_64"], "", [])
+        @made = projects.ran(place, ["{projects.home}/{COMPILER}", source, binary, heap, "x86_64"])
         ((made.code == 0) == no) {
             out ["", made.output]
         }
         out [binary, ""]
     }
 
-    skill executed(binary, input) {
+    skill executed(place, binary, input) {
         (str.bytes(input) == 0) {
-            @done = process.capture(["timeout", LIMIT, binary], "", [])
+            @done = process.capture(["timeout", LIMIT, binary], place.root, [])
             out [done.output, done.code]
         }
-        @talk = process.talk(["timeout", LIMIT, binary], "", [])
+        @talk = process.talk(["timeout", LIMIT, binary], place.root, [])
         talk.send(input)
         talk.close_input()
         @output = ""
@@ -61,18 +65,18 @@ Run = Box {
         out [output, talk.code()]
     }
 
-    skill launch(source, input, heap) {
+    skill launch(place, input, heap) {
         @size = heap
         (str.bytes(size) == 0) {
             size = HEAP
         }
-        @made = built(source, size)
+        @made = built(place, size)
         @binary = group.get(made, 0)
         (str.bytes(binary) == 0) {
             @problems = group.get(made, 1)
             out ["сборка не прошла:\n{problems}", yes]
         }
-        @done = executed(binary, input)
+        @done = executed(place, binary, input)
         @code = group.get(done, 1)
         @output = cut(group.get(done, 0))
         @note = "код выхода {code}"
@@ -83,17 +87,18 @@ Run = Box {
     }
 
     skill test(name) {
-        @source = "tests/{name}.saltic"
-        @made = built(source, TEST_HEAP)
+        @tests = "{projects.home}/tests"
+        @place = projects.located("{tests}/{name}.saltic")
+        @made = built(place, TEST_HEAP)
         @binary = group.get(made, 0)
         (str.bytes(binary) == 0) {
             @problems = group.get(made, 1)
             out ["тест не собрался:\n{problems}", yes]
         }
-        @done = executed(binary, "")
+        @done = executed(place, binary, "")
         @output = group.get(done, 0)
         @code = group.get(done, 1)
-        @expected = file.read("tests/expected/{name}.txt") rescue |err| { "" }
+        @expected = file.read("{tests}/expected/{name}.txt") rescue |err| { "" }
         (str.bytes(expected) > 0) {
             (output == expected) {
                 out ["{name}: вывод совпал с tests/expected/{name}.txt", no]

@@ -1,0 +1,129 @@
+-- project — проект, где лежит файл: сервер MCP один на все репозитории Saltic и
+-- их worktree, а lens и компилятор ищут модули от корня проекта. Корень говорит
+-- git (rev-parse), дом языка — папка saltic рядом с проектом, нет её — home.
+--
+-- Place { root, file, path, language } — корень проекта, файл от корня, полный
+--     путь файла, дом языка (SALTIC_HOME)
+-- Project { home, session } — папка saltic самого сервера и папка, где открыт агент
+--     located(path) -> Place: полный путь — как есть, иначе от session, потом от
+--         home; файл вне git — loose
+--     named(folder) -> Place проекта folder; "" — проект агента; NoProject
+--     inside(area, file_path) -> Place файла проекта, путь — от его корня
+--     loose(path) -> Place: файл вне git проверяется модулями проекта агента
+--     ran(place, command) -> Capture: команда из корня проекта
+--     lens(place, command, subject) -> текст ответа lens
+-- Внутри: within(folder, name) -> Place, NoProject; language_of(root) -> дом языка
+
+use io.file
+use core.str
+use core.group
+use core.process
+
+LENS = ".cache/build/workbench/lens"
+LANGUAGE = "saltic"
+
+Place = Box {
+    root = "",
+    file = "",
+    path = "",
+    language = ""
+}
+
+Project = Box {
+    home = "",
+    session = ""
+
+    skill language_of(root) {
+        @parts = str.split(root, "/")
+        @above = group.slice(parts, 0, group.count(parts) - 1)
+        @near = str.join(group.add(above, LANGUAGE), "/")
+
+        file.list("{near}/soul") rescue |err| {
+            out home
+        }
+        out near
+    }
+
+    skill within(folder, name) {
+        @asked = process.capture(["git", "-C", folder, "rev-parse", "--show-toplevel", "--show-prefix"], "", [])
+        ((asked.code == 0) == no) {
+            out error.NoProject
+        }
+
+        @said = str.lines(asked.output)
+        @root = group.get(said, 0)
+        @inner = group.get(said, 1)
+
+        out Place {
+            root = root,
+            file = "{inner}{name}",
+            path = "{root}/{inner}{name}",
+            language = language_of(root)
+        }
+    }
+
+    skill inside(area, file_path) {
+        out Place {
+            root = area.root,
+            file = file_path,
+            path = "{area.root}/{file_path}",
+            language = area.language
+        }
+    }
+
+    skill loose(path) {
+        @place = within(session, "") rescue |err| {
+            Place {
+                root = home,
+                language = home
+            }
+        }
+
+        place.file = path
+        place.path = path
+        out place
+    }
+
+    skill located(path) {
+        @parts = str.split(path, "/")
+        @last = group.count(parts) - 1
+        @name = group.get(parts, last)
+        @folder = str.join(group.slice(parts, 0, last), "/")
+
+        (str.starts_with(path, "/") == yes) {
+            @placed = within("{folder}/", name) rescue |err| {
+                out loose(path)
+            }
+            out placed
+        }
+
+        @near = within("{session}/{folder}", name) rescue |outside| {
+            @own = within("{home}/{folder}", name) rescue |err| {
+                out loose(path)
+            }
+            out own
+        }
+        out near
+    }
+
+    skill named(folder) {
+        (str.starts_with(folder, "/") == yes) {
+            out within(folder, "")
+        }
+        out within("{session}/{folder}", "")
+    }
+
+    skill ran(place, command) {
+        out process.capture(command, place.root, ["SALTIC_HOME={place.language}"])
+    }
+
+    skill lens(place, command, subject) {
+        @done = ran(place, ["{home}/{LENS}", command, subject])
+        @text = done.output
+
+        (str.ends_with(text, "\n") == yes) {
+            text = str.slice(text, 0, str.bytes(text) - 1)
+        }
+        out text
+    }
+}
