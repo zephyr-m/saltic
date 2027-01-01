@@ -4,25 +4,25 @@
 -- мягко: длинная печатается предупреждением и не роняет проверку.
 -- Смотрит файлы из git (git ls-files), кроме .archive/ и папок generated/; удалённые в рабочем
 -- дереве (ещё в git, уже нет на диске) — пропускает, как и checks реестра.
--- Известные нарушения — в KNOWN («путь строк_кода строк_шапки», правит
--- автор): им можно не расти, но не ухудшаться. Новое или выросшее — ошибка
--- LimitsBroken (код 1). Вместо workbench/limits.sh (в saltic-archive/saltic/); вызывается
+-- Навык — не больше SKILL_WALL строк кода (закон 29). Известные нарушения — в known/laws.txt,
+-- храповик один с архитектором (compiler.architect.ratchet): новое или выросшее — ошибка
+-- LimitsBroken (код 1); здесь он смотрит и файлы, которых нет ни в одной программе. Вместо workbench/limits.sh (в saltic-archive/saltic/); вызывается
 -- `just limits` и global-check.
 -- Немота запрещена (закон автора 16.11.2026): вывод программы в никуда — путь
 -- measure.MUTE в .saltic, justfile, скриптах .sh и workflows — ошибка Muted (код 1),
 -- без исключений и без KNOWN. Вывод — в журнал-файл или на экран.
 -- Столбиком (решения автора 19.11.2026): литерал Box с полями, тело цикла и
 -- out — на своих строках, известных нет (limits/columns).
--- Скобки (решение автора 21.11.2026): сравнение — в свои скобки; известные —
--- в limits-parens.txt (limits/parens).
+-- Скобки (решение автора 21.11.2026): сравнение — в свои скобки (compiler.architect.paren).
 --
 -- Законы (ZEP-350): таблица 0001-laws.md и коды ошибок сверяются в обе стороны —
 -- limits/laws; разошлись — ошибка LawsApart (код 1).
 --
--- Tally { checked, old, new, grown, long, mute } — итог; long — длинных шапок,
+-- Tally { checked, old, new, long, mute } — итог; long — длинных шапок,
 --     mute — файлов с немотой; замер и сверка — limits/canon
 -- program() — проверить все файлы, напечатать нарушения и итог
--- Внутри: check(tally, known, rows, bare, path); silent(tally, path) — поиск немоты
+-- Внутри: check(tally, pawl, rows, path); ruled(pawl, path, advice) — судит
+--     список своего проекта (пакет со своим tarantul.json отвечает сам); silent(tally, path) — поиск немоты
 -- Limits — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
 
 use io
@@ -32,16 +32,16 @@ use core.group
 use core.process
 use workbench.check.limits.canon
 use workbench.check.limits.columns
-use workbench.check.limits.parens
 use workbench.check.limits.laws
 use compiler.architect.measure
+use compiler.architect.paren
+use compiler.architect.ratchet
 use compiler.report.biome
 
 Tally = Box {
     checked = 0,
     old = 0,
     new = 0,
-    grown = 0,
     long = 0,
     mute = 0
 }
@@ -49,7 +49,9 @@ Tally = Box {
 SCRIPTS = ["justfile", "*.sh", ".github/workflows/*.yml"]
 Limits = Box {
     canon_ops = Canon {},
-    statutes = Biome {}
+    statutes = Biome {},
+    sizes = Measure {},
+    brackets = Paren {}
 
     skill silent(tally, path) {
         @text = file.read(path) rescue |err| {
@@ -72,24 +74,34 @@ Limits = Box {
         out none
     }
 
-    skill check(tally, known, rows, bare, path) {
+    skill ruled(pawl, path, advice) {
+        @project = pawl.project_of(path)
+        (str.bytes(project) == 0) {
+            out pawl.weighed(advice, [path])
+        }
+        @own_pawl = Ratchet {
+            root = project
+        }
+        own_pawl.read_lists()
+        own_pawl.live = yes
+        @inside = str.without_prefix(path, "{project}/")
+        drum (advice) {
+            @item = group.get(advice, beat)
+            item.place = inside
+        }
+        out own_pawl.weighed(advice, [inside])
+    }
+
+    skill check(tally, pawl, rows, path) {
         @text = file.read(path) rescue |err| {
             out none
         }
         tally.checked = tally.checked + 1
-        @flats = [rows.verdict(path, text), bare.verdict(path, text)]
-        @flat_codes = ["exit_in_row", "comparison_bare"]
-        drum (flats) {
-            @flat_law = statutes.law_of(group.get(flat_codes, beat))
-            @flat = group.get(flats, beat)
-            (str.starts_with(flat, "новое") == yes) {
-                io.show("лимиты канона: {path} — {flat} — {flat_law}")
-                tally.new = tally.new + 1
-            }
-            (str.starts_with(flat, "выросло") == yes) {
-                io.show("лимиты канона: {path} — {flat} — {flat_law}")
-                tally.grown = tally.grown + 1
-            }
+        @flat = rows.verdict(path, text)
+        (str.bytes(flat) > 0) {
+            @flat_law = statutes.law_of("exit_in_row")
+            io.show("лимиты канона: {path} — {flat} — {flat_law}")
+            tally.new = tally.new + 1
         }
         @note = canon_ops.header_note(text)
         (str.bytes(note) > 0) {
@@ -97,34 +109,29 @@ Limits = Box {
             io.show("лимиты канона: {path} — {note}, предупреждение — {head_law}")
             tally.long = tally.long + 1
         }
-        @said = canon_ops.code_verdict(path, text, known)
-        @code_law = statutes.law_of("file_long")
-        (str.starts_with(said, "новое") == yes) {
-            io.show("лимиты канона: {path} — {said} — {code_law}")
+        @sized = group.concat(sizes.file_sizes(path, str.lines(text)), sizes.skill_sizes(path, str.lines(text)))
+        @judged = ruled(pawl, path, group.concat(sized, brackets.paren_advice(path, text)))
+        drum (judged.errors) {
+            @item = group.get(judged.errors, beat)
+            io.show("лимиты канона: {item.message}")
             tally.new = tally.new + 1
-            out none
         }
-        (str.starts_with(said, "выросло") == yes) {
-            io.show("лимиты канона: {path} — {said} — {code_law}")
-            tally.grown = tally.grown + 1
-            out none
-        }
-        @size = canon_ops.measure(text)
-        (size.code > canon.LIMIT_CODE) {
-            tally.old = tally.old + 1
+        drum (judged.advice) {
+            (pawl.firm(group.get(judged.advice, beat)) == yes) {
+                tally.old = tally.old + 1
+            }
         }
         out none
     }
 }
 
 program() {
-    @canon_ops = Canon {}
     @limits_tool = Limits {}
-    io.show("лимиты канона: код до {canon.LIMIT_CODE} строк, шапка до {canon.LIMIT_HEADER} строк (мягко)")
-    @known = canon_ops.known()
+    io.show("лимиты канона: файл до {canon.LIMIT_CODE} строк кода, навык до {measure.SKILL_WALL}, шапка до {canon.LIMIT_HEADER} строк (мягко)")
+    @pawl = Ratchet {}
+    pawl.read_lists()
+    pawl.live = yes
     @rows = Columns {}
-    @bare = Parens {}
-    bare.load()
     @listed = process.capture(["git", "ls-files", "*.saltic"], "", [])
     @tally = Tally {}
     @paths_2 = group.without(str.lines(listed.output), "")
@@ -135,7 +142,7 @@ program() {
             skip = yes
         }
         (skip == no) {
-            limits_tool.check(tally, known, rows, bare, path)
+            limits_tool.check(tally, pawl, rows, path)
             limits_tool.silent(tally, path)
         }
     }
@@ -147,15 +154,12 @@ program() {
             limits_tool.silent(tally, line_2)
         }
     }
-    io.show("лимиты канона: файлов {tally.checked}, известных нарушений {tally.old}, новых {tally.new}, выросших {tally.grown}, длинных шапок {tally.long}, с немотой {tally.mute}")
+    io.show("лимиты канона: файлов {tally.checked}, известных нарушений {tally.old}, новых и выросших {tally.new}, длинных шапок {tally.long}, с немотой {tally.mute}")
     @ledger = Laws {}
     (ledger.disputes() > 0) {
         out error.LawsApart
     }
     (tally.new > 0) {
-        out error.LimitsBroken
-    }
-    (tally.grown > 0) {
         out error.LimitsBroken
     }
     (tally.mute > 0) {

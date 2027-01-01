@@ -1,0 +1,238 @@
+-- ratchet — храповик, один на все законы (решение автора 01.01.2027): старое нарушение
+-- записано в список проекта known/laws.txt и остаётся советом, новое или выросшее —
+-- ошибка сборки, исправленное — совет вычеркнуть. Список только убывает; пишет его
+-- `just baseline`. Нет списка — храповик выключен, законы говорят советами.
+--
+-- Строка списка — «путь код имя число»: имя — навык, Box или «-»; число — размер
+-- (строк, навыков, модулей), а где размера нет — сколько таких мест в файле.
+-- Мягкие законы (SOFT) сборку не ломают: шапка (13), навык длиннее 32 строк (29), ступень
+-- файла (12). Ступень спрашивают один раз: ответ — строка «путь ступень» в known/steps.txt.
+-- Списки законов 27–28 — по строкам use, у adapter: known/adapter.txt.
+--
+-- Ratchet — Box { root, known, steps, live, asking } — строки списков; live — список есть:
+--     Debt — Box { place, code, subject, count, items } — нарушения под одним ключом
+--     Verdict — Box { errors, advice }
+--     read_lists() — прочитать списки; weighed(advice, own) -> Verdict по советам сборки, own —
+--         свои файлы от корня; debts(advice) -> Debt по ключам, только законы храповика
+--     allowed(place, code, subject) -> число из списка, 0 — нет в списке
+--     settled(law, advice, own) -> то же после сборки: пути — от корня (law — Adapter), чужие
+--         пакеты-проекты и BUILD не судятся; firm(item) -> yes, если закон ломает сборку
+--     project_of(place) -> папка пакета-проекта (свой tarantul.json) под корнем или "":
+--         он отвечает за себя сам, из своей папки
+-- SHIFTING — коды, чей счёт зависит от всей программы: меньше — ещё не исправлено
+
+use core.str
+use core.group
+use compiler.report.building
+use compiler.architect.roster
+
+KNOWN = "known/laws.txt"
+STEPS = "known/steps.txt"
+MANIFEST = "tarantul.json"
+STEP = "file_step"
+SOFT = ["header_long", "skill_long", "file_step"]
+SHIFTING = ["skill_hollow", "param_idle"]
+NAMELESS = "-"
+CELLS = 4
+BUILD = ".cache/"
+
+Ratchet = Box {
+    root = ".",
+    known = [],
+    steps = [],
+    live = no,
+    asking = no,
+    folders = [],
+    projects = [],
+    lists = Roster {},
+    texts = Building {}
+
+    Debt = Box {
+        place = "",
+        code = "",
+        subject = "",
+        count = 0,
+        items = []
+    }
+
+    Verdict = Box {
+        errors = [],
+        advice = []
+    }
+
+    skill read_lists() {
+        live = lists.present("{root}/{KNOWN}")
+        asking = lists.present("{root}/{STEPS}")
+        known = lists.rows("{root}/{KNOWN}")
+        steps = lists.rows("{root}/{STEPS}")
+        out none
+    }
+
+    skill project_of(place) {
+        @parts = str.split(place, "/")
+        @folder = ""
+        @found = ""
+        drum (group.count(parts) - 1) {
+            folder = str.join(group.slice(parts, 0, beat + 1), "/")
+            (manifest_in(folder) == yes) {
+                found = folder
+            }
+        }
+        out found
+    }
+
+    skill manifest_in(folder) {
+        drum (folders) {
+            (group.get(folders, beat) == folder) {
+                out group.get(projects, beat)
+            }
+        }
+        @answer = lists.present("{root}/{folder}/{MANIFEST}")
+        folders = group.add(folders, folder)
+        projects = group.add(projects, answer)
+        out answer
+    }
+
+    skill firm(item) {
+        @lawful = (str.bytes(item.law) > 0)
+        out ((lawful == yes) ○ (group.contains(SOFT, item.code) == no))
+    }
+
+    skill debts(advice) {
+        @result = []
+        drum (advice) {
+            @item = group.get(advice, beat)
+            (firm(item) == yes) {
+                @debt = debt_for(result, item)
+                (debt.count == 0) {
+                    result = group.add(result, debt)
+                }
+                debt.items = group.add(debt.items, item)
+                (item.size == 0) {
+                    debt.count = debt.count + 1
+                }
+                (item.size > debt.count) {
+                    debt.count = item.size
+                }
+            }
+        }
+        out result
+    }
+
+    skill debt_for(found, item) {
+        drum (found) {
+            @debt = group.get(found, beat)
+            ((debt.place == item.place) ○ (debt.code == item.code) ○ (debt.subject == item.subject)) {
+                out debt
+            }
+        }
+        out Debt {
+            place = item.place,
+            code = item.code,
+            subject = item.subject
+        }
+    }
+
+    skill settled(law, advice, own) {
+        @places = []
+        drum (own) {
+            @place = law.from_root(group.get(own, beat))
+            @built = str.starts_with(place, BUILD)
+            ((built == no) ○ (str.bytes(project_of(place)) == 0)) {
+                @parts = str.split(place, "/")
+                @folder = str.join(group.slice(parts, 0, group.count(parts) - 1), "/")
+                places = group.add(places, place)
+                (group.contains(places, folder) == no) {
+                    places = group.add(places, folder)
+                }
+            }
+        }
+        drum (advice) {
+            @item = group.get(advice, beat)
+            item.place = law.from_root(item.place)
+        }
+        out weighed(advice, places)
+    }
+
+    skill allowed(place, code, subject) {
+        drum (known) {
+            @row = group.get(known, beat)
+            @whole = (group.count(row) == CELLS)
+            ((whole == yes) ○ (group.get(row, 0) == place) ○ (group.get(row, 1) == code) ○ (group.get(row, 2) == subject)) {
+                out lists.amount(group.get(row, 3))
+            }
+        }
+        out 0
+    }
+
+    skill step_answered(place) {
+        drum (steps) {
+            @row = group.get(steps, beat)
+            (group.get(row, 0) == place) {
+                out lists.amount(group.get(row, 1))
+            }
+        }
+        out 0
+    }
+
+    skill counted(advice, own) {
+        @firm_items = []
+        @kept = []
+        drum (advice) {
+            @item = group.get(advice, beat)
+            @mine = group.contains(own, item.place)
+            @judged_here = ((live == yes) ○ (mine == yes) ○ (firm(item) == yes))
+            @silent = ((item.code == STEP) ○ (((asking == no) ○○ (mine == no)) ○○ (step_answered(item.place) >= item.size)))
+            (judged_here == yes) {
+                firm_items = group.add(firm_items, item)
+            }
+            ((judged_here == no) ○ (silent == no)) {
+                kept = group.add(kept, item)
+            }
+        }
+        out [firm_items, kept]
+    }
+
+    skill weighed(advice, own) {
+        @split = counted(advice, own)
+        @said = group.get(split, 1)
+        @errors = []
+        @found = debts(group.get(split, 0))
+        drum (found) {
+            @debt = group.get(found, beat)
+            @before = allowed(debt.place, debt.code, debt.subject)
+            (debt.count > before) {
+                errors = group.concat(errors, texts.grown(debt.items, before, debt.count))
+            }
+            (debt.count <= before) {
+                said = group.concat(said, debt.items)
+            }
+        }
+        out Verdict {
+            errors = errors,
+            advice = group.concat(said, paid(found, own))
+        }
+    }
+
+    skill paid(found, own) {
+        @said = []
+        drum (known) {
+            @row = group.get(known, beat)
+            @here = ((group.count(row) == CELLS) ○ (group.contains(own, group.get(row, 0)) == yes))
+            ((here == yes) ○ (group.contains(SHIFTING, group.get(row, 1)) == no)) {
+                @now = 0
+                drum (found) {
+                    @debt = group.get(found, beat)
+                    ((debt.place == group.get(row, 0)) ○ (debt.code == group.get(row, 1)) ○ (debt.subject == group.get(row, 2))) {
+                        now = debt.count
+                    }
+                }
+                (now < lists.amount(group.get(row, 3))) {
+                    @less = texts.debt_paid(str.join(row, " "), now)
+                    said = group.add(said, less.placed_at("{root}/{KNOWN}", 0, 0))
+                }
+            }
+        }
+        out said
+    }
+}
