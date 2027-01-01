@@ -1,13 +1,13 @@
 -- edit — правка кода Saltic для сервера MCP, сразу с проверкой: после записи
 -- каждый тронутый файл проверяет lens (разбор, чекер, лимиты канона), и ответ
 -- говорит, что вышло. Не откатывает: промежуточная правка может быть сломанной.
---   apply(path, old, new) — old пусто — файл целиком становится new; иначе old
+--   apply(place, old, new) — old пусто — файл целиком становится new; иначе old
 --       должен встретиться ровно раз и заменяется на new
---   rename(old, new) — имя целиком (не часть другого слова) во всех *.saltic из
---       git, кроме .archive, вместе с комментариями; ответ — файлы и проверка
+--   rename(area, old, new) — имя целиком (не часть другого слова) во всех *.saltic из
+--       git проекта, кроме .archive, вместе с комментариями; ответ — файлы и проверка
 --
--- LENS — программа lens; check(path) -> текст проверки ("ok" или строки)
--- apply(path, old, new) / rename(old, new) -> [текст, ошибка yes/no]
+-- Edit { projects } — где чей файл (project); check(place) -> текст проверки ("ok" или строки)
+-- apply(place, old, new) / rename(area, old, new) -> [текст, ошибка yes/no]
 -- places(text, part) -> начала вхождений part в text
 -- Внутри: word_byte(byte), whole(text, at, size) -> yes, если вхождение — целое
 --     слово; swap(text, at, size, new) -> текст с заменой
@@ -17,18 +17,15 @@ use io.file
 use core.str
 use core.group
 use core.process
+use workbench.agent.mcp.project
 
-LENS = ".cache/build/workbench/lens"
 SHOWN = 40
 
 Edit = Box {
-    skill check(path) {
-        @done = process.capture([LENS, "check", path], "", [])
-        @text = done.output
-        (str.ends_with(text, "\n") == yes) {
-            text = str.slice(text, 0, str.bytes(text) - 1)
-        }
-        out text
+    projects = Project {}
+
+    skill check(place) {
+        out projects.lens(place, "check", place.file)
     }
 
     skill places(text, part) {
@@ -51,10 +48,14 @@ Edit = Box {
         out str.concat(str.concat(str.slice(text, 0, at), new), str.slice(text, at + size, str.bytes(text)))
     }
 
-    skill apply(path, old, new) {
+    skill apply(place, old, new) {
+        @path = place.path
+
         (str.bytes(old) == 0) {
-            file.write(path, new)
-            @checked = check(path)
+            file.write(path, new) rescue |err| {
+                out ["не записано: {path} — нет такой папки или нет прав", yes]
+            }
+            @checked = check(place)
             out ["записан целиком: {path}\n{checked}", ((checked == "ok") == no)]
         }
         @text = file.read(path) rescue |err| {
@@ -68,8 +69,10 @@ Edit = Box {
         (count > 1) {
             out ["в {path} кусок встречается {count} раз — нужен уникальный, правка не сделана", yes]
         }
-        file.write(path, swap(text, group.get(found, 0), str.bytes(old), new))
-        @checked = check(path)
+        file.write(path, swap(text, group.get(found, 0), str.bytes(old), new)) rescue |err| {
+            out ["не записано: {path} — нет прав на запись", yes]
+        }
+        @checked = check(place)
         out ["правка в {path}\n{checked}", ((checked == "ok") == no)]
     }
 
@@ -102,11 +105,11 @@ Edit = Box {
         out yes
     }
 
-    skill rename(old, new) {
+    skill rename(area, old, new) {
         (str.bytes(old) == 0) {
             out ["нужно старое имя", yes]
         }
-        @listed = process.capture(["git", "ls-files", "*.saltic"], "", [])
+        @listed = projects.ran(area, ["git", "ls-files", "*.saltic"])
         @report = []
         @broken = no
         @files = 0
@@ -115,7 +118,7 @@ Edit = Box {
         drum (paths_2) {
             @path = group.get(paths_2, beat)
             (str.starts_with(path, ".archive/") == no) {
-                @text = file.read(path) rescue |err| { "" }
+                @text = file.read("{area.root}/{path}") rescue |err| { "" }
                 @changed = text
                 @hits = 0
                 @found = places(text, old)
@@ -127,10 +130,11 @@ Edit = Box {
                     }
                 }
                 (hits > 0) {
-                    file.write(path, changed)
+                    @place = projects.inside(area, path)
+                    file.write(place.path, changed)
                     files = files + 1
                     total = total + hits
-                    @checked = check(path)
+                    @checked = check(place)
                     ((checked == "ok") == no) {
                         broken = yes
                     }
