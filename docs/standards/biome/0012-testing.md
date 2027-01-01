@@ -88,7 +88,7 @@
 - `panels`, `mrpc` — системная панель и mRPC агента (`mrpc` — всегда под
   x86_64: модули ОС UEFI — 61-битный мир).
 
-`platforms` — в `just global-check` (под rv32i):
+`platforms` — в `just global-check` (вливание в master — только `uefi`, остальные два про RISC-V, ZEP-472):
 
 - `qemu-virt` — ОС с графикой собирается и стартует в QEMU;
 - `uefi` — образ UEFI собирается и грузится под OVMF;

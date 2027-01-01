@@ -3,7 +3,7 @@
 -- родного хоста — тесты x86-64, ОС и все пытки памяти, кодировщики x86 и arm64, ESP32 (плата,
 -- без неё — кодировщик), wasm под Node WASI, и ветки чужих хостов под QEMU —
 -- тесты rv32i, rv64, arm64, программы под чужие процессоры (cross),
--- самосборка RV64 и ARM64 — только при SALTIC_FOREIGN (CI на каждый пуш; у автора — родная
+-- самосборка RV64 и ARM64 — только при SALTIC_FOREIGN (CI на каждый пуш, кроме SALTIC_WITHOUT — kit/without; у автора — родная
 -- машина, решение 08.12.2026; виртуалки — никогда в quick, решение 27.11.2026).
 -- Каждая ветка пишет журнал WORK/<имя>.log, конец — код в <имя>.log.code.
 -- Вид — карточки: пиксельный логотип, рамки «подготовка», «проверки разом»,
@@ -39,6 +39,7 @@ use core.time
 use core.group
 use core.process
 use workbench.check.kit
+use workbench.check.kit.without
 use workbench.check.global.view.cards
 use workbench.check.global.view.live
 use workbench.check.global.view.prep
@@ -50,7 +51,7 @@ WORK = ".cache/build/workbench"
 HEARTBEAT = 10
 FOREIGN_KEY = "SALTIC_FOREIGN"
 TOOLS = [["limits", "workbench/check/limits/main.saltic"], ["tests", "tests/run/main.saltic"], ["refresh", "bootstrap/refresh.saltic"], ["refresh-qemu", "bootstrap/refresh-qemu.saltic"], ["x86-encoder-golden", "workbench/check/golden/x86-encoder-golden.saltic"], ["arm64-encoder-golden", "workbench/check/golden/arm64-encoder-golden.saltic"], ["esp32", "workbench/check/esp32.saltic"], ["esp32-toolchain", "soul/toolchains/esp32/main.saltic"]]
-TESTS = [["rv32i", "all", "все тесты"], ["x86_64", "native", "все тесты"], ["x86_64", "os", "ОС"], ["x86_64", "cross", "чужие процессоры"], ["rv64", "all", "все тесты"], ["arm64", "all", "все тесты"], ["rv32i", "platforms", "платформы"], ["x86_64", "memory", "пытки памяти"]]
+TESTS = [["rv32i", "all", "все тесты"], ["x86_64", "native", "все тесты"], ["x86_64", "os", "ОС"], ["x86_64", "cross", "чужие процессоры"], ["rv64", "all", "все тесты"], ["arm64", "all", "все тесты"], ["x86_64", "platforms", "платформы"], ["x86_64", "memory", "пытки памяти"]]
 GOLDEN_STEPS = [["шаг 1:", "GNU as"], ["шаг 2:", "сборка команд"], ["шаг 3:", "сверка"]]
 ESP32_STEPS = [["шаг 1:", "плата или кодировщик"], ["шаг 2:", "сборка"], ["шаг 3:", "сверка"]]
 
@@ -330,20 +331,33 @@ GlobalCheck = Box {
         out branches
     }
 
-    skill check_branches() {
-        @result = []
-        @nix = "nix --extra-experimental-features \"nix-command flakes\" develop --command "
+    skill nix_entry() {
         @shelled = yes
         process.variable("IN_NIX_SHELL") rescue |err| {
             shelled = no
         }
         (shelled == yes) {
-            nix = ""
+            out ""
         }
+
+        @without_ops = Without {}
+        @shell = ""
+        (without_ops.dropped("rv64") == yes) {
+            shell = ".#without-riscv "
+        }
+        out "nix --extra-experimental-features \"nix-command flakes\" develop {shell}--command "
+    }
+
+    skill check_branches() {
+        @result = []
+        @without_ops = Without {}
+        @nix = nix_entry()
+
         @foreign = yes
         process.variable(FOREIGN_KEY) rescue |err| {
             foreign = no
         }
+
         drum (TESTS) {
             @test = group.get(TESTS, beat)
             @host = group.get(test, 0)
@@ -354,12 +368,13 @@ GlobalCheck = Box {
                 proc = "x86-64"
                 home = yes
             }
-            (suites == "cross") {
+            ((suites == "cross") ○○ (suites == "platforms")) {
                 home = no
             }
             @script = "{nix}{WORK}/tests {suites}"
             @env = ["SALTIC_TEST_HOST={host}", "SALTIC_STAMPED=1"]
-            ((foreign == yes) ○○ (home == yes)) {
+            @wanted = ((foreign == yes) ○○ (home == yes))
+            (wanted ○ (without_ops.dropped(host) == no)) {
                 result = group.add(result, Branch {
                     name = "{proc} {suites}",
                     proc = proc,
@@ -373,7 +388,7 @@ GlobalCheck = Box {
         }
         @entries = []
         (foreign == yes) {
-            entries = ["rv64", "arm64"]
+            entries = without_ops.kept_hosts(["rv64", "arm64"])
         }
         drum (entries) {
             @entry = group.get(entries, beat)
