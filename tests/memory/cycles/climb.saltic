@@ -1,0 +1,213 @@
+-- climb — подъём по хозяевам (memory/cycles, ZEP-233): у Box один хозяин, проверка цикла
+-- идёт от него вверх. Кольцо через брошенного: keeper бросил верхнего, верхний взяли в
+-- нижнего — рёбра верхнего вернулись и замкнули кольцо. Запись в брошенного: его ребёнка уже
+-- взял другой — OwnerTaken на этой записи, а брошенный снова отпущен (отказ повторяется, пока
+-- ребёнок чужой, и проходит, когда его бросили); если запись сама меняет чужого ребёнка на
+-- своего — ошибки нет. Готовый граф больше 4096 вещей переезжает из поля в поле без предела.
+-- Развилка: группу держат двое, вверх идти некуда — кольцо ищет обход вниз, тоже без предела.
+-- Глубокая цепочка: подъём на DEEP хозяев.
+--
+-- Link { child, items, name } — вещь
+-- Writes — записи и чтения через навык, чтобы чекер не увидел кольца в теле: below(item) -> ребёнок, child_name(item) -> его имя; linked(keeper, item) / listed(keeper, items) / named(item, text) — записи в долгое поле
+-- pair(name) — верхний с нижним; crowd(n) — n вещей группой
+-- CASES — случаи; run(exam, name) — один случай, чужое имя — ничего
+-- Climb — хозяин навыков файла; зовёт tests.memory.cycles
+
+use core.group
+
+CASES = ["кольцо через брошенного", "запись в брошенного", "брошенный меняет чужого ребёнка", "граф больше 4096 вещей", "развилка в группе", "глубокая цепочка"]
+MANY = 5000
+DEEP = 1000
+PASSED = "прошло"
+
+Link = Box {
+    child = none,
+    items = [],
+    name = ""
+}
+
+Climb = Box {
+    writes = Writes {}
+
+    Writes = Box {
+        skill linked(keeper, item) {
+            keeper.child = item
+            out PASSED
+        }
+
+        skill below(item) {
+            out item.child
+        }
+
+        skill child_name(item) {
+            @child = item.child
+            out child.name
+        }
+
+        skill listed(keeper, items) {
+            keeper.items = items
+            out PASSED
+        }
+
+        skill named(item, text) {
+            item.name = text
+            out PASSED
+        }
+
+        skill pair(name) {
+            out Link {
+                name = "верхний {name}",
+                child = Link {
+                    name = "нижний {name}"
+                }
+            }
+        }
+
+        skill crowd(n) {
+            @things = []
+
+            drum (n) {
+                things = group.add(things, Link {})
+            }
+
+            out things
+        }
+    }
+
+    skill through_dropped(exam) {
+        @keeper = Link {}
+        writes.linked(keeper, writes.pair("дом"))
+        @upper = writes.below(keeper)
+        @lower = writes.below(upper)
+
+        writes.linked(keeper, none)
+        @caught = writes.linked(lower, upper) rescue |err| { "{err}" }
+        exam.equal("брошенный: кольцо поймано", caught, "CycleForbidden")
+
+        writes.linked(keeper, upper)
+        @again = writes.below(keeper)
+        exam.equal("брошенный: граф цел", writes.child_name(again), "нижний дом")
+        out exam.equal("брошенный: поле нижнего не записано", writes.below(lower), none)
+    }
+
+    skill into_dropped(exam) {
+        @keeper = Link {}
+        @other = Link {}
+        writes.linked(other, writes.pair("временный"))
+        writes.linked(keeper, writes.pair("дом"))
+
+        @upper = writes.below(keeper)
+        writes.linked(keeper, none)
+        writes.linked(other, writes.below(upper))
+
+        @first = writes.named(upper, "новое имя") rescue |err| { "{err}" }
+        @second = writes.named(upper, "новое имя") rescue |err| { "{err}" }
+        exam.equal("запись в брошенного: второй хозяин пойман", first, "OwnerTaken")
+        exam.equal("запись в брошенного: отказ повторяется", second, "OwnerTaken")
+
+        exam.equal("запись в брошенного: имя прежнее", upper.name, "верхний дом")
+        exam.equal("запись в брошенного: ребёнок у нового хозяина", writes.child_name(other), "нижний дом")
+
+        writes.linked(other, none)
+        @third = writes.named(upper, "новое имя") rescue |err| { "{err}" }
+        out exam.equal("запись в брошенного: ребёнка бросили — можно", third, PASSED)
+    }
+
+    skill replaced_child(exam) {
+        @keeper = Link {}
+        @other = Link {}
+        writes.linked(other, writes.pair("временный"))
+        writes.linked(keeper, writes.pair("дом"))
+
+        @upper = writes.below(keeper)
+        writes.linked(keeper, none)
+        writes.linked(other, writes.below(upper))
+
+        @seen = writes.linked(upper, Link {
+            name = "свой"
+        }) rescue |err| { "{err}" }
+
+        exam.equal("смена чужого ребёнка: без ошибки", seen, PASSED)
+        exam.equal("смена чужого ребёнка: свой на месте", writes.child_name(upper), "свой")
+        out exam.equal("смена чужого ребёнка: чужой цел", writes.child_name(other), "нижний дом")
+    }
+
+    skill large(exam) {
+        @root = Link {}
+        writes.linked(root, writes.pair("дом"))
+        @store = Link {}
+        writes.linked(store, Link {
+            items = writes.crowd(MANY)
+        })
+
+        @full = writes.below(store)
+        writes.linked(store, none)
+
+        @seen = writes.linked(writes.below(root), full) rescue |err| { "{err}" }
+        exam.equal("большой граф: без ошибки", seen, PASSED)
+
+        @moved = writes.below(writes.below(root))
+        out exam.equal("большой граф: цел", group.count(moved.items), MANY)
+    }
+
+    skill forked(exam) {
+        @first = Link {}
+        @second = Link {}
+        writes.listed(first, writes.crowd(MANY))
+
+        @shared = first.items
+        @inner = group.get(shared, MANY - 1)
+
+        writes.listed(second, shared) rescue |err| { "{err}" }
+
+        @free = Link {}
+        writes.linked(free, writes.pair("дом"))
+        @moving = writes.below(free)
+        writes.linked(free, none)
+
+        @lawful = writes.linked(inner, moving) rescue |err| { "{err}" }
+        exam.equal("развилка: кольца нет — без ошибки", lawful, PASSED)
+
+        @closing = writes.linked(inner, second) rescue |err| { "{err}" }
+        out exam.equal("развилка: кольцо поймано", closing, "CycleForbidden")
+    }
+
+    skill deep(exam) {
+        @root = Link {}
+        @tip = root
+
+        drum (DEEP) {
+            writes.linked(tip, Link {})
+            tip = writes.below(tip)
+        }
+
+        @lawful = writes.linked(tip, writes.pair("дом")) rescue |err| { "{err}" }
+        exam.equal("глубина: без ошибки", lawful, PASSED)
+        @closing = writes.linked(tip, root) rescue |err| { "{err}" }
+        out exam.equal("глубина: кольцо поймано", closing, "CycleForbidden")
+    }
+
+    skill run(exam, name) {
+        pick {
+            (name == "кольцо через брошенного") {
+                through_dropped(exam)
+            }
+            (name == "запись в брошенного") {
+                into_dropped(exam)
+            }
+            (name == "брошенный меняет чужого ребёнка") {
+                replaced_child(exam)
+            }
+            (name == "граф больше 4096 вещей") {
+                large(exam)
+            }
+            (name == "развилка в группе") {
+                forked(exam)
+            }
+            (name == "глубокая цепочка") {
+                deep(exam)
+            }
+        }
+        out none
+    }
+}

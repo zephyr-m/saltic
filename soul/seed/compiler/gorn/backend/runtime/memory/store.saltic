@@ -9,7 +9,8 @@
 -- свой список свободных ячеек и счётчик занятых (заголовок STORE_PAGE_HEADER_BYTES:
 -- класс, занято, голова списка, prev и next в списке неполных страниц класса);
 -- опустевшая страница возвращается в карту. Крупные — прогон страниц (заголовок:
--- 0, число страниц), объект за заголовком.
+-- 0, число страниц), объект за заголовком. Перед каждым объектом — слово хозяев
+-- (STORE_OWNER_BYTES, memory/owner): адрес объекта — начало ячейки плюс оно.
 -- Команды — методами billet.executor (договор backend).
 --
 -- emit_store_init(billet) — rt_store_init: из STORE_BOTTOM = конец квоты делает
@@ -18,7 +19,8 @@
 -- emit_store_release_pages(billet) — rt_store_release_pages(VALUE адрес, ERROR страниц)
 -- emit_store_run / emit_store_cell(billet) — rt_store_run(VALUE страниц) -> прогон;
 --     rt_store_cell(VALUE байт объекта, кратно 8) -> адрес объекта; слово учёта —
---     метка текущего этажа (создатель держит)
+--     метка текущего этажа (создатель держит), хозяев нет (emit_newborn); крупный —
+--     emit_large_cell
 -- emit_store_free(billet) — rt_store_free(VALUE адрес объекта)
 -- Внутри: emit_class_lookup(billet, size, prefix) — SCRATCH3 = смещение класса,
 --     SCRATCH2 = байты класса; emit_unlink_partial(billet, page, prefix) — страница
@@ -232,6 +234,8 @@ Store = Box {
         @executor = billet.executor
         @words = billet.words
         executor.label("rt_store_cell")
+        executor.add_immediate(backend.VALUE, backend.VALUE, model.STORE_OWNER_BYTES)
+
         executor.load_immediate(backend.SCRATCH0, model.STORE_LARGE_LIMIT)
         executor.branch_less_unsigned(backend.SCRATCH0, backend.VALUE, ".L_store_cell_large")
         emit_class_lookup(billet, backend.VALUE, ".L_store_cell")
@@ -257,8 +261,8 @@ Store = Box {
         executor.store_zero(backend.VALUE, PAGE_PREV)
         executor.store_zero(backend.VALUE, PAGE_NEXT)
         executor.store(backend.VALUE, backend.SCRATCH4, 0)
-        executor.add_immediate(backend.SCRATCH1, backend.VALUE, model.STORE_PAGE_BYTES)
-        executor.add_immediate(backend.SCRATCH0, backend.VALUE, model.STORE_PAGE_HEADER_BYTES)
+        executor.add_immediate(backend.SCRATCH1, backend.VALUE, model.STORE_PAGE_BYTES + model.STORE_OWNER_BYTES)
+        executor.add_immediate(backend.SCRATCH0, backend.VALUE, model.STORE_PAGE_HEADER_BYTES + model.STORE_OWNER_BYTES)
         executor.label(".L_store_cell_carve")
         executor.add(backend.SCRATCH3, backend.SCRATCH0, backend.SCRATCH2)
         executor.branch_less_unsigned(backend.SCRATCH1, backend.SCRATCH3, ".L_store_cell_carved")
@@ -277,25 +281,47 @@ Store = Box {
         executor.add_immediate(backend.SCRATCH3, backend.SCRATCH3, 1)
         executor.store32(backend.SCRATCH3, backend.SCRATCH0, PAGE_LIVE)
         executor.move(backend.VALUE, backend.SCRATCH1)
-        walks.emit_floor_now(billet, backend.SCRATCH3, backend.SCRATCH1, ".L_store_cell_small")
-        executor.store(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+
+        emit_newborn(billet, ".L_store_cell_small")
+
         executor.branch_nonzero(backend.SCRATCH2, ".L_store_cell_ok")
         emit_unlink_partial(billet, backend.SCRATCH0, ".L_store_cell")
         executor.label(".L_store_cell_ok")
         endings.succeeded(billet)
+
+        emit_large_cell(billet)
+        out none
+    }
+
+    skill emit_newborn(billet, prefix) {
+        @executor = billet.executor
+        walks.emit_floor_now(billet, backend.SCRATCH3, backend.SCRATCH1, prefix)
+
+        executor.store(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        executor.store_zero(backend.VALUE, -model.STORE_OWNER_BYTES)
+        out none
+    }
+
+    skill emit_large_cell(billet) {
+        @executor = billet.executor
+        @words = billet.words
         executor.label(".L_store_cell_large")
+
         executor.add_immediate(backend.VALUE, backend.VALUE, model.STORE_PAGE_HEADER_BYTES + model.STORE_PAGE_BYTES - 1)
         executor.shift_right_unsigned(backend.VALUE, backend.VALUE, PAGE_SHIFT)
+
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.call("rt_store_run")
+
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
         executor.branch_nonzero(backend.ERROR, ".L_store_cell_refused")
-        executor.add_immediate(backend.VALUE, backend.VALUE, model.STORE_PAGE_HEADER_BYTES)
-        walks.emit_floor_now(billet, backend.SCRATCH3, backend.SCRATCH1, ".L_store_cell_large")
-        executor.store(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+
+        executor.add_immediate(backend.VALUE, backend.VALUE, model.STORE_PAGE_HEADER_BYTES + model.STORE_OWNER_BYTES)
+        emit_newborn(billet, ".L_store_cell_large")
         endings.succeeded(billet)
+
         executor.label(".L_store_cell_refused")
         executor.ret()
         out none
@@ -306,6 +332,8 @@ Store = Box {
         @words = billet.words
         executor.label("rt_store_free")
         walks.emit_object_size(billet, backend.SCRATCH1, backend.VALUE)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, model.STORE_OWNER_BYTES)
+
         executor.load_immediate(backend.SCRATCH0, model.STORE_LARGE_LIMIT)
         executor.branch_less_unsigned(backend.SCRATCH0, backend.SCRATCH1, ".L_store_free_large")
         executor.shift_right_unsigned(backend.ARG7, backend.VALUE, PAGE_SHIFT)
@@ -342,7 +370,7 @@ Store = Box {
         executor.load_immediate(backend.ERROR, 1)
         executor.jump("rt_store_release_pages")
         executor.label(".L_store_free_large")
-        executor.add_immediate(backend.VALUE, backend.VALUE, -model.STORE_PAGE_HEADER_BYTES)
+        executor.add_immediate(backend.VALUE, backend.VALUE, -model.STORE_PAGE_HEADER_BYTES - model.STORE_OWNER_BYTES)
         executor.load32(backend.ERROR, backend.VALUE, abi.OBJECT_HEADER_PAYLOAD_BYTES_OFFSET)
         executor.jump("rt_store_release_pages")
         out none
