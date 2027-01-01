@@ -1,7 +1,7 @@
 -- mcp — сервер MCP для агента по stdio, на Saltic вместо прежнего моста на
 -- Python (saltic-archive/saltic/workbench/agent/lens_bridge.py): запрос — строка JSON-RPC на
 -- вводе (io.read_line), ответ — строка JSON на выводе. Проверку, лицо модуля
--- и поиск делает программа lens (LENS) дочерним процессом: JSON из craft и
+-- и поиск делает программа lens (project) дочерним процессом: JSON из craft и
 -- разбор языка из compiler в одной программе не живут — их enum делят
 -- варианты NUMBER и STRING. Собирает и запускает just lens-serve. Инструменты:
 --   saltic_check — file или code (кусок пишется в SNIPPET) → lens check
@@ -15,11 +15,12 @@
 -- Конец ввода — выход. Запрос без id (уведомление) — без ответа.
 --
 -- Reading { ended } — флаг конца ввода для always
--- program() — цикл запросов
+-- program(home, session) — цикл запросов; папка saltic и папка агента (project)
 -- answer(line) -> строка ответа или "" (уведомление, не JSON)
 -- Внутри: tools — список инструментов; call(name, args) -> [текст, ошибка];
 --     протокол (разбор, initialize, tools/list, ответы) — craft.protocols.mcp (wire);
---     build(args), problems(output) — сборка
+--     build(args), problems(output) — сборка; language() -> Place дома языка;
+--     module_place(module), snippet(code) -> Place; checked(place) -> ответ проверки
 -- LensServer — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
 
 use io
@@ -29,44 +30,37 @@ use core.group
 use core.process
 use craft.protocols.mcp
 use workbench.agent.mcp.edit
+use workbench.agent.mcp.project
 use workbench.agent.mcp.run
 
 WORK = ".cache/build/workbench"
 SNIPPET = ".cache/build/workbench/lens-snippet.saltic"
 BUILT = ".cache/build/lens"
 COMPILER = "bootstrap/saltic"
-LENS = ".cache/build/workbench/lens"
 BUILD_HEAP = "67108864"
 TARGETS = ["x86_64", "x86_64-uefi", "rv64", "rv32i"]
+NO_AREA = "нет такого проекта: project — папка репозитория Saltic или его worktree; без project — проект, где открыт агент"
 
 Reading = Box {
     ended = no
 }
 LensServer = Box {
+    projects = Project {},
     edit_ops = Edit {},
     run_ops = Run {},
     wire = Mcp {}
 
-    skill lens(command, subject) {
-        @done = process.capture([LENS, command, subject], "", [])
-        @text = done.output
-        (str.ends_with(text, "\n") == yes) {
-            text = str.slice(text, 0, str.bytes(text) - 1)
-        }
-        out text
-    }
-
     skill tools() {
         out [
-            wire.tool("saltic_check", "Проверить Saltic без сборки (разбор и чекер, числа 61-битные): file — путь от корня репозитория или code — текст программы. Ответ: «ok» или строки «код|строка|столбец|текст».", wire.shape(["file", "code"], [])),
+            wire.tool("saltic_check", "Проверить Saltic без сборки (разбор и чекер, числа 61-битные): file — путь (полный или от папки, где открыт агент; проект берётся по файлу) или code — текст программы (модули — проекта агента). Ответ: «ok» или строки «код|строка|столбец|текст».", wire.shape(["file", "code"], [])),
             wire.tool("saltic_api", "Публичное лицо модуля: шапка (по канону в ней описан модуль) и все skill, Box и константы верхнего уровня. module — путь к файлу или имя через точки (core.group, os.screen.graphics).", wire.shape(["module"], ["module"])),
-            wire.tool("saltic_find", "Где определено имя (skill, Box, константа) и где встречается вызовом или полем, по *.saltic из git (кроме .archive).", wire.shape(["name"], ["name"])),
+            wire.tool("saltic_find", "Где определено имя (skill, Box, константа) и где встречается вызовом или полем, по *.saltic из git (кроме .archive) проекта project (папка; без неё — проект, где открыт агент).", wire.shape(["name", "project"], ["name"])),
             wire.tool("saltic_map", "Карта проекта по уровням — начинать поиск с неё, а не с чтения исходников: path — папка (registry, registry/libraries, registry/libraries/tls13, soul/seed, soft …; registry и soft ищутся и в соседних репозиториях). Ответ: строка на ребёнка — пакет (назначение из паспорта, сколько модулей, кого берёт), папка (сколько модулей, назначение её main) или модуль (хозяин, сколько навыков, первая строка шапки). Дальше — saltic_api на нужный модуль.", wire.shape(["path"], ["path"])),
-            wire.tool("saltic_build", "Собрать файл компилятором с полки: target — x86_64, x86_64-uefi, rv64, rv32i; output — куда (по умолчанию .cache/build/lens/<имя>); heap — куча в байтах. Ответ: путь собранного или ошибки списком.", wire.shape(["file", "target", "output", "heap"], ["file", "target"])),
+            wire.tool("saltic_build", "Собрать файл компилятором с полки (проект — по файлу): target — x86_64, x86_64-uefi, rv64, rv32i; output — куда, от корня проекта (по умолчанию .cache/build/lens/<имя>); heap — куча в байтах. Ответ: путь собранного или ошибки списком.", wire.shape(["file", "target", "output", "heap"], ["file", "target"])),
             wire.tool("saltic_edit", "Правка файла с проверкой: old — кусок, который встречается ровно раз, заменяется на new; old пусто — файл целиком становится new. После записи — проверка lens (разбор, чекер, лимиты канона) в ответе. Не откатывает.", wire.shape(["file", "old", "new"], ["file", "new"])),
-            wire.tool("saltic_rename", "Переименовать имя целиком (не часть другого слова) во всех *.saltic из git, кроме .archive, вместе с комментариями; каждый тронутый файл проверяется.", wire.shape(["old", "new"], ["old", "new"])),
-            wire.tool("saltic_run", "Собрать файл под Linux x86-64 и запустить (не дольше 20 с): input — что подать на ввод, heap — куча. Ответ: вывод и код выхода или ошибки сборки.", wire.shape(["file", "input", "heap"], ["file"])),
-            wire.tool("saltic_test", "Прогнать tests/<name>.saltic под Linux x86-64: сверка с tests/expected/<name>.txt, если он есть, иначе провалы [FAIL] и итог.", wire.shape(["name"], ["name"]))
+            wire.tool("saltic_rename", "Переименовать имя целиком (не часть другого слова) во всех *.saltic из git, кроме .archive, проекта project (папка; без неё — проект, где открыт агент), вместе с комментариями; каждый тронутый файл проверяется.", wire.shape(["old", "new", "project"], ["old", "new"])),
+            wire.tool("saltic_run", "Собрать файл под Linux x86-64 и запустить из корня его проекта (не дольше 20 с): input — что подать на ввод, heap — куча. Ответ: вывод и код выхода или ошибки сборки.", wire.shape(["file", "input", "heap"], ["file"])),
+            wire.tool("saltic_test", "Тест языка: прогнать tests/<name>.saltic под Linux x86-64: сверка с tests/expected/<name>.txt, если он есть, иначе провалы [FAIL] и итог.", wire.shape(["name"], ["name"]))
         ]
     }
 
@@ -90,7 +84,8 @@ LensServer = Box {
     }
 
     skill build(args) {
-        @source = wire.words(args, "file")
+        @place = projects.located(wire.words(args, "file"))
+        @source = place.file
         @target = wire.words(args, "target")
         (group.contains(TARGETS, target) == no) {
             @listed = str.join(TARGETS, ", ")
@@ -110,9 +105,9 @@ LensServer = Box {
         (str.bytes(heap) == 0) {
             heap = BUILD_HEAP
         }
-        process.run(["mkdir", "-p", BUILT], "", [])
+        process.run(["mkdir", "-p", BUILT], place.root, [])
         @part = "{output}.part"
-        @made = process.capture([COMPILER, source, part, heap, target], "", [])
+        @made = projects.ran(place, ["{projects.home}/{COMPILER}", source, part, heap, target])
         ((made.code == 0) == no) {
             @found = problems(made.output)
             (group.count(found) == 0) {
@@ -121,8 +116,31 @@ LensServer = Box {
             @listed = str.join(found, "\n")
             out ["сборка не прошла:\n{listed}", yes]
         }
-        process.run(["mv", part, output], "", [])
-        out ["собрано: {output}", no]
+        process.run(["mv", part, output], place.root, [])
+        out ["собрано: {output} (от {place.root})", no]
+    }
+
+    skill language() {
+        out projects.located("{projects.home}/")
+    }
+
+    skill module_place(module) {
+        (str.ends_with(module, ".saltic") == yes) {
+            out projects.located(module)
+        }
+        out projects.inside(language(), module)
+    }
+
+    skill snippet(code) {
+        @path = "{projects.home}/{SNIPPET}"
+        process.run(["mkdir", "-p", "{projects.home}/{WORK}"], "", [])
+        file.write(path, code)
+        out projects.loose(path)
+    }
+
+    skill checked(place) {
+        @text = projects.lens(place, "check", place.file)
+        out [text, ((text == "ok") == no)]
     }
 
     skill call(name, args) {
@@ -131,38 +149,42 @@ LensServer = Box {
                 @path = wire.words(args, "file")
                 @code = wire.words(args, "code")
                 (str.bytes(code) > 0) {
-                    process.run(["mkdir", "-p", WORK], "", [])
-                    file.write(SNIPPET, code)
-                    path = SNIPPET
+                    out checked(snippet(code))
                 }
                 (str.bytes(path) == 0) {
                     out ["нужен file или code", yes]
                 }
-                @text = lens("check", path)
-                out [text, ((text == "ok") == no)]
+                out checked(projects.located(path))
             }
             (name == "saltic_api") {
-                @text = lens("api", wire.words(args, "module"))
+                @module = module_place(wire.words(args, "module"))
+                @text = projects.lens(module, "api", module.file)
                 out [text, (str.starts_with(text, "модуль не найден") == yes)]
             }
             (name == "saltic_find") {
-                out [lens("find", wire.words(args, "name")), no]
+                @area = projects.named(wire.words(args, "project")) rescue |err| {
+                    out [NO_AREA, yes]
+                }
+                out [projects.lens(area, "find", wire.words(args, "name")), no]
             }
             (name == "saltic_map") {
-                @text = lens("map", wire.words(args, "path"))
+                @text = projects.lens(language(), "map", wire.words(args, "path"))
                 out [text, (str.starts_with(text, "нет папки") == yes)]
             }
             (name == "saltic_build") {
                 out build(args)
             }
             (name == "saltic_edit") {
-                out edit_ops.apply(wire.words(args, "file"), wire.words(args, "old"), wire.words(args, "new"))
+                out edit_ops.apply(projects.located(wire.words(args, "file")), wire.words(args, "old"), wire.words(args, "new"))
             }
             (name == "saltic_rename") {
-                out edit_ops.rename(wire.words(args, "old"), wire.words(args, "new"))
+                @area = projects.named(wire.words(args, "project")) rescue |err| {
+                    out [NO_AREA, yes]
+                }
+                out edit_ops.rename(area, wire.words(args, "old"), wire.words(args, "new"))
             }
             (name == "saltic_run") {
-                out run_ops.launch(wire.words(args, "file"), wire.words(args, "input"), wire.words(args, "heap"))
+                out run_ops.launch(projects.located(wire.words(args, "file")), wire.words(args, "input"), wire.words(args, "heap"))
             }
             (name == "saltic_test") {
                 out run_ops.test(wire.words(args, "name"))
@@ -196,8 +218,21 @@ LensServer = Box {
     }
 }
 
-program() {
-    @mcp_tool = LensServer {}
+program(home, session) {
+    @projects = Project {
+        home = home,
+        session = session
+    }
+
+    @mcp_tool = LensServer {
+        projects = projects,
+        edit_ops = Edit {
+            projects = projects
+        },
+        run_ops = Run {
+            projects = projects
+        }
+    }
     @reading = Reading {}
     always {
         @line = io.read_line() rescue |err| {

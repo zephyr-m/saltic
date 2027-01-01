@@ -28,7 +28,7 @@ global-check: _dirs
 lens-serve: _dirs
     @bootstrap/saltic workbench/agent/lens/main.saltic .cache/build/workbench/lens.part 1073741824 x86_64 >&2 && mv .cache/build/workbench/lens.part .cache/build/workbench/lens
     @bootstrap/saltic workbench/agent/mcp/main.saltic .cache/build/workbench/mcp.part 268435456 x86_64 >&2 && mv .cache/build/workbench/mcp.part .cache/build/workbench/mcp
-    @exec .cache/build/workbench/mcp
+    @exec .cache/build/workbench/mcp "{{justfile_directory()}}" "{{invocation_directory()}}"
 
 # Таблица лидеров по скорости: Saltic против языков, что есть на машине
 # (docs/numbers/benchmarks), итог — .cache/build/workbench/bench.md.
