@@ -1,0 +1,236 @@
+-- header — шапка не врёт коду (закон 24, решение автора 02.01.2027, ZEP-236): шапка называет
+-- навык, его параметры и поля Box — всё это есть в файле и зовётся так же.
+--
+-- Header { sources } — все файлы программы:
+--     header_advice(own) -> советы (Diagnostic с местом) по файлам, чьи пути в own: header_lies
+--         на каждую неправду, имя — навык или Box.поле
+-- Три неправды: строка «имя(параметры) …» — а такого навыка нет; параметров в коде другое
+-- число; «Имя { поля }» — а у этого Box нет такого поля. Остальное о шапке судят глазами.
+-- Чисто: в скобках многоточие; имя, которое код всё-таки пишет (событие машины, метка rt_…).
+-- Слова шапки читает reading. Внутри: known_in(node) -> Claim навыков узла; boxes_in(node) ->
+--     Claim его Box; mentioned(name) -> yes, если слово есть в коде файла; call_judged и
+--     box_judged(path, line, claim) — приговор одной строке
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.report.border
+use compiler.architect.trunk
+use compiler.architect.trunk.header.reading
+
+COMMENT = "--"
+LABEL = "rt_"
+
+Header = Box {
+    sources = [],
+    advice = [],
+    skills = [],
+    boxes = [],
+    code = "",
+    node_ops = Nodes {},
+    stem = Trunk {},
+    eyes = Reading {},
+    texts = Border {}
+
+    skill known_in(node) {
+        @found = []
+        @inside = stem.skills_in(node, "")
+
+        (node_ops.tag(node) == "native") {
+            @builtin = trunk.Skilled {
+                node = node
+            }
+            inside = [builtin]
+        }
+
+        drum (inside) {
+            @one = group.get(inside, beat)
+            @params = node_ops.part(one.node, 2)
+            @claim = reading.Claim {
+                name = node_ops.part(one.node, 1),
+                words = params
+            }
+
+            found = group.add(found, claim)
+        }
+
+        out found
+    }
+
+    skill boxes_in(node) {
+        @plain = node_ops.plain(node)
+
+        (group.get(plain, 0) == "box") {
+            @words = []
+            @found = []
+
+            drum (group.count(plain) - 2) {
+                @member = group.get(plain, beat + 2)
+
+                (node_ops.tag(member) == "field") {
+                    words = group.add(words, node_ops.part(member, 1))
+                }
+
+                found = group.concat(found, boxes_in(member))
+            }
+
+            @claim = reading.Claim {
+                name = group.get(plain, 1),
+                words = words
+            }
+            out group.add(found, claim)
+        }
+
+        out []
+    }
+
+    skill named(claims, name) {
+        drum (claims) {
+            @claim = group.get(claims, beat)
+
+            (claim.name == name) {
+                out [claim]
+            }
+        }
+
+        out []
+    }
+
+    skill mentioned(name) {
+        @around = str.split(code, name)
+
+        drum (group.count(around) - 1) {
+            @head = group.get(around, beat)
+            @tail = group.get(around, beat + 1)
+            @before = "({head}"
+            @after = "{tail})"
+
+            @left = str.byte(before, str.bytes(before) - 1)
+            @starts = ((str.is_name(left) == no) ○○ (left == 95))
+
+            ((starts == yes) ○ (str.is_name(str.byte(after, 0)) == no)) {
+                out yes
+            }
+        }
+
+        out no
+    }
+
+    skill lied(path, line, name, truth) {
+        @said = texts.header_lies(line, name, truth)
+        advice = group.add(advice, said.placed_at(path, line, 1))
+        out none
+    }
+
+    skill call_judged(path, line, claim) {
+        @real = named(skills, claim.name)
+        @said = group.count(claim.words)
+
+        (group.count(real) == 0) {
+            @label = str.starts_with(claim.name, LABEL)
+
+            ((label == no) ○ (mentioned(claim.name) == no)) {
+                lied(path, line, claim.name, "такого навыка в файле нет")
+            }
+
+            out none
+        }
+
+        @mine = group.get(real, 0)
+        @count = group.count(mine.words)
+
+        ((said == count) == no) {
+            @list = str.join(mine.words, ", ")
+            lied(path, line, claim.name, "в коде параметры другие: ({list})")
+        }
+
+        out none
+    }
+
+    skill box_judged(path, line, claim) {
+        @real = named(boxes, claim.name)
+
+        drum (real) {
+            @box = group.get(real, beat)
+
+            drum (claim.words) {
+                @word = group.get(claim.words, beat)
+
+                (group.contains(box.words, word) == no) {
+                    lied(path, line, "{claim.name}.{word}", "такого поля у Box нет")
+                }
+            }
+        }
+
+        out none
+    }
+
+    skill header_of(text) {
+        @lines = str.lines(text)
+        @head = []
+
+        drum (lines) {
+            @line = group.get(lines, beat)
+
+            (str.starts_with(line, COMMENT) == no) {
+                leave
+            }
+
+            head = group.add(head, str.trimmed(str.without_prefix(line, COMMENT)))
+        }
+
+        code = str.join(group.slice(lines, group.count(head), group.count(lines)), "\n")
+        out head
+    }
+
+    skill file_read(tree) {
+        skills = []
+        boxes = []
+
+        drum (group.count(tree) - 1) {
+            @node = group.get(tree, beat + 1)
+            skills = group.concat(skills, known_in(node))
+            boxes = group.concat(boxes, boxes_in(node))
+        }
+
+        out none
+    }
+
+    skill file_judged(source) {
+        @head = header_of(source.text)
+        file_read(source.ast)
+
+        drum (head) {
+            @text = group.get(head, beat)
+            @line = beat + 1
+            @calls = eyes.call_in(text)
+            @rest = str.join(group.slice(head, line, group.count(head)), " ")
+
+            drum (calls) {
+                call_judged(source.path, line, group.get(calls, beat))
+            }
+
+            @named_boxes = eyes.box_in(text, rest)
+
+            drum (named_boxes) {
+                box_judged(source.path, line, group.get(named_boxes, beat))
+            }
+        }
+
+        out none
+    }
+
+    skill header_advice(own) {
+        advice = []
+
+        drum (sources) {
+            @source = group.get(sources, beat)
+
+            (group.contains(own, source.path) == yes) {
+                file_judged(source)
+            }
+        }
+
+        out advice
+    }
+}
