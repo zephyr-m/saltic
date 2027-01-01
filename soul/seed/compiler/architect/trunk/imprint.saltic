@@ -1,0 +1,175 @@
+-- imprint — отпечаток тела навыка (закон 31, ZEP-236): поиск клонов по дереву разбора.
+-- Одинаковый отпечаток — один и тот же код, даже если копию переименовали.
+--
+-- Параметры, @локальные и имена после rescue и (x) |имя| — номера по порядку появления;
+-- каждое объявление берёт следующий номер. Имя модуля раскрыто до полного пути, путь пакета в
+-- реестре и в tarantul — один. Поля, вызовы, числа и строки — как есть. Имени навыка нет.
+--
+-- Imprint { aliases, modules } — псевдонимы use файла и их полные пути:
+--     opened(ast) — прочитать use файла; imprinted(node) -> отпечаток тела навыка, текст
+-- Внутри: marks — узлы тела снизу вверх, по строке «вид число-детей подпись»: по такой записи
+--     дерево восстанавливается однозначно; mark_all(node) — записать поддерево;
+--     caption(node) -> подпись узла: знак, имя, текст; said_text(text) -> текст со своей длиной
+--     real_name(parts) -> имя с номером вместо локальной и полным путём вместо псевдонима
+--     full_path(steps) -> путь модуля; registry.<полка>.….X — то же, что tarantul.X
+--     package_in(folders) -> имя пакета по папкам пути файла или ""
+-- DEEP — полка реестра, где пакет лежит на шаг глубже остальных (libraries/<раздел>/<тема>/X)
+
+use core.str
+use core.group
+use compiler.nodes
+
+REGISTRY = "registry"
+PACKAGES = "tarantul"
+DEEP = "libraries"
+DEEP_STEPS = 4
+STEPS = 3
+WORDS = ["string", "number", "wide-number", "fraction-number", "answer", "enum-value"]
+BINDING = ["rescue", "present"]
+
+Imprint = Box {
+    aliases = [],
+    modules = [],
+    names = [],
+    marks = [],
+    node_ops = Nodes {}
+
+    skill opened(ast) {
+        drum (group.count(ast) - 1) {
+            @plain = node_ops.plain(group.get(ast, beat + 1))
+            (group.get(plain, 0) == "use") {
+                @last = group.count(plain) - 1
+                aliases = group.add(aliases, group.get(plain, last))
+                modules = group.add(modules, full_path(group.slice(plain, 1, last + 1)))
+            }
+        }
+        out none
+    }
+
+    skill full_path(steps) {
+        @whole = str.join(steps, ".")
+        ((group.get(steps, 0) == REGISTRY) == no) {
+            out whole
+        }
+        @count = group.count(steps)
+        @from = STEPS
+        (group.get(steps, 1) == DEEP) {
+            from = DEEP_STEPS
+        }
+        (count <= from) {
+            out whole
+        }
+        @inside = str.join(group.slice(steps, from, count), ".")
+        out "{PACKAGES}.{inside}"
+    }
+
+    skill package_in(folders) {
+        @count = group.count(folders)
+        drum (folders) {
+            @folder = group.get(folders, beat)
+            ((folder == REGISTRY) ○○ (folder == PACKAGES)) {
+                @steps = str.split(full_path(group.slice(folders, beat, count)), ".")
+                @named = ((group.get(steps, 0) == PACKAGES) ○ (beat + 2 < count))
+                (named == yes) {
+                    out group.get(steps, 1)
+                }
+            }
+        }
+        out ""
+    }
+
+    skill imprinted(node) {
+        names = node_ops.part(node, 2)
+        marks = []
+        mark_all(node_ops.part(node, 3))
+        out str.join(marks, "\n")
+    }
+
+    skill mark_all(node) {
+        @kind = node_ops.tag(node)
+        @parts = node_ops.children(node)
+        @binding = group.contains(BINDING, kind)
+        drum (parts) {
+            ((beat == 1) ○ (binding == yes)) {
+                names = group.add(names, node_ops.part(node, 2))
+            }
+            mark_all(group.get(parts, beat))
+        }
+        @count = group.count(parts)
+        @signed = caption(node)
+        marks = group.add(marks, "{kind} {count} {signed}")
+        (kind == "var") {
+            names = group.add(names, node_ops.part(node, 1))
+        }
+        out none
+    }
+
+    skill caption(node) {
+        @plain = node_ops.plain(node)
+        @kind = group.get(plain, 0)
+        (group.contains(WORDS, kind) == yes) {
+            @word = group.get(plain, 1)
+            out said_text("{word}")
+        }
+        pick {
+            ((kind == "binary") ○○ (kind == "logic")) {
+                out group.get(plain, 1)
+            }
+            (kind == "path") {
+                out real_name(group.slice(plain, 1, group.count(plain)))
+            }
+            (kind == "assign") {
+                out real_name([group.get(plain, 1)])
+            }
+            (kind == "template") {
+                out template_texts(plain)
+            }
+            (kind == "box-new") {
+                out str.join(group.concat([real_name(str.split(group.get(plain, 1), "."))], first_parts(plain)), " ")
+            }
+            (kind == "switch") {
+                out str.join(first_parts(plain), " ")
+            }
+        }
+        out ""
+    }
+
+    skill said_text(text) {
+        @size = str.bytes(text)
+        out "{size}:{text}"
+    }
+
+    skill template_texts(plain) {
+        @texts = []
+        drum (group.count(plain) / 2) {
+            texts = group.add(texts, said_text(group.get(plain, beat * 2 + 1)))
+        }
+        out str.join(texts, " ")
+    }
+
+    skill first_parts(plain) {
+        @firsts = []
+        drum (group.count(plain) - 2) {
+            firsts = group.add(firsts, node_ops.part(group.get(plain, beat + 2), 1))
+        }
+        out firsts
+    }
+
+    skill real_name(parts) {
+        @head = group.get(parts, 0)
+        @tail = group.slice(parts, 1, group.count(parts))
+        @last = group.count(names) - 1
+        drum (names) {
+            @number = last - beat
+            (group.get(names, number) == head) {
+                out str.join(group.concat(["#{number}"], tail), ".")
+            }
+        }
+        drum (aliases) {
+            (group.get(aliases, beat) == head) {
+                out str.join(group.concat([group.get(modules, beat)], tail), ".")
+            }
+        }
+        out str.join(parts, ".")
+    }
+}

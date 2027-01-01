@@ -1,0 +1,184 @@
+-- copies — одно знание — одно место (закон 31, решение автора 01.01.2027, ZEP-236): навык
+-- пишут один раз; нужен ещё где-то — зовут готовый, а не копируют.
+--
+-- Копия — навык от SHORTEST строк кода, чей отпечаток (trunk/imprint) совпал с отпечатком
+-- другого навыка. Отпечатки лежат в словаре: одинаковые сами сходятся в одну стопку,
+-- каждого с каждым не сравнивают. Копию с правками закон не ловит; generated не в счёт.
+--
+-- Copies { sources } — все файлы, среди которых ищем:
+--     copies_advice(own) -> советы (Diagnostic с местом) по файлам, чьи пути в own:
+--         skill_twin — один на навык, размер — строк кода; имя — Box.навык
+--     twins_in(source) -> Twin навыков файла; twins_advice(found, own) -> советы по собранным Twin —
+--         этими двумя общая проверка делит работу между процессами (workbench/check/limits/doubles)
+-- Внутри: Twin — навык с местом, размером и домом; Pile — стопка одинаковых
+--     gathered_piles(found) -> стопки одинаковых отпечатков
+--     body_size(lines, start) -> строк кода тела, как в законе 29
+--     home_of_file(path) -> «core», имя пакета или "" — своё
+--     closest_twin(pile, mine) -> кого показать: из core, потом из чужого пакета, потом соседа — по
+--         rank_of(other, mine): 3, 2, 1; сам навык копией себе не бывает, даже если
+--         файл подключён дважды: как вход и через use (путь с ./)
+-- Дерево без мест (Architect { locations = no }) не судится: строк навыка не найти
+
+use core.str
+use core.group
+use core.dict
+use compiler.nodes
+use compiler.report.border
+use compiler.architect.measure
+use compiler.architect.trunk
+use compiler.architect.trunk.imprint
+
+SHORTEST = 4
+CORE = "core"
+
+Copies = Box {
+    sources = [],
+    node_ops = Nodes {},
+    stem = Trunk {},
+    sizes = Measure {},
+    texts = Border {}
+
+    Twin = Box {
+        path = "",
+        line = 0,
+        name = "",
+        size = 0,
+        home = "",
+        imprint_text = ""
+    }
+
+    Pile = Box {
+        twins = []
+    }
+
+    skill home_of_file(path) {
+        (str.contains(path, measure.KERNEL) == yes) {
+            out CORE
+        }
+        @reader = Imprint {}
+        out reader.package_in(str.split(path, "/"))
+    }
+
+    skill body_size(lines, start) {
+        (start < 0) {
+            out 0
+        }
+        @line = group.get(lines, start)
+        @indent = str.slice(line, 0, str.find(line, measure.SKILL, 0))
+        @closing = str.concat(indent, "\}")
+        @from = start + 1
+        drum (group.count(lines) - from) {
+            (group.get(lines, from + beat) == closing) {
+                out sizes.code_lines(group.slice(lines, from, from + beat))
+            }
+        }
+        out 0
+    }
+
+    skill twins_in(source) {
+        (str.contains(source.path, measure.GENERATED) == yes) {
+            out []
+        }
+        @reader = Imprint {}
+        reader.opened(source.ast)
+        @lines = str.lines(source.text)
+        @home = home_of_file(source.path)
+        @twins = []
+        drum (group.count(source.ast) - 1) {
+            @found = stem.skills_in(group.get(source.ast, beat + 1), "")
+            drum (found) {
+                @one = group.get(found, beat)
+                @place = node_ops.location(one.node)
+                @line = group.get(place, 0)
+                @size = body_size(lines, line - 1)
+                (size >= SHORTEST) {
+                    @name = node_ops.part(one.node, 1)
+                    (str.bytes(one.owner) > 0) {
+                        name = "{one.owner}.{name}"
+                    }
+                    twins = group.add(twins, Twin {
+                        path = source.path,
+                        line = line,
+                        name = name,
+                        size = size,
+                        home = home,
+                        imprint_text = reader.imprinted(one.node)
+                    })
+                }
+            }
+        }
+        out twins
+    }
+
+    skill gathered_piles(found) {
+        @table = dict.new()
+        @piles = []
+        drum (found) {
+            @twin = group.get(found, beat)
+            @known = dict.has(table, twin.imprint_text)
+            (known == no) {
+                @fresh = Pile {}
+                dict.set(table, twin.imprint_text, fresh)
+                piles = group.add(piles, fresh)
+            }
+            @pile = dict.get(table, twin.imprint_text)
+            pile.twins = group.add(pile.twins, twin)
+        }
+        out piles
+    }
+
+    skill closest_twin(pile, mine) {
+        @my_path = str.without_prefix(mine.path, "./")
+        @best = none
+        @best_rank = 0
+        drum (pile.twins) {
+            @other = group.get(pile.twins, beat)
+            @other_path = str.without_prefix(other.path, "./")
+            @same = ((other_path == my_path) ○ (other.line == mine.line))
+            @rank = rank_of(other, mine)
+            ((same == no) ○ (rank > best_rank)) {
+                best = other
+                best_rank = rank
+            }
+        }
+        out best
+    }
+
+    skill rank_of(other, mine) {
+        ((str.bytes(other.home) == 0) ○○ (other.home == mine.home)) {
+            out 1
+        }
+        (other.home == CORE) {
+            out 3
+        }
+        out 2
+    }
+
+    skill copies_advice(own) {
+        @found = []
+        drum (sources) {
+            found = group.concat(found, twins_in(group.get(sources, beat)))
+        }
+        out twins_advice(found, own)
+    }
+
+    skill twins_advice(found, own) {
+        @advice = []
+        @piles = gathered_piles(found)
+        drum (piles) {
+            @pile = group.get(piles, beat)
+            (group.count(pile.twins) > 1) {
+                drum (pile.twins) {
+                    @mine = group.get(pile.twins, beat)
+                    @other = closest_twin(pile, mine)
+                    (((other == none) == no) ○ (group.contains(own, mine.path) == yes)) {
+                        @foreign = (rank_of(other, mine) > 1)
+                        @said = texts.skill_twin(mine, other, foreign)
+                        advice = group.add(advice, said.placed_at(mine.path, mine.line, 1))
+                    }
+                }
+            }
+        }
+        out advice
+    }
+}
