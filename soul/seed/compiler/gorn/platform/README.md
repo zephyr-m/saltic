@@ -8,8 +8,8 @@
 ```
 ACTIONS — имена действий: write(fd, ptr, len) -> написано байт;
     exit(code) — не возвращается; key() -> строка: имя клавиши или байты,
-    "" — конец ввода; file_read(path) -> строка; File;
-    file_write(path, text) -> none; File; file_write_program(path, buffer) — то же
+    "" — конец ввода; file_read(path) -> строка;
+    file_write(path, text) -> none; отказ файла — FileMissing, FileDenied, FileNoRoom, прочее — File; file_write_program(path, buffer) — то же
     с правом исполнения (linux); now() -> такты (28 бит); today() -> дней с
     1970-01-01 UTC (linux; у прочих — NotSupported);
     wait() -> none; firmware(piece) -> число; call(hi, lo) -> число (16 бит);
