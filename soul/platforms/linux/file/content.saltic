@@ -11,15 +11,22 @@
 --     emit_file_error(billet) — метки; emit_seek(billet, whence, fail) -> VALUE =
 --     новое смещение, ошибка — на fail; emit_read_grow — буфер вдвое (размер
 --     неизвестен); emit_writer(billet, label_name, mode, executable) — общий ход
---     записи; кадр чтения — слоты READ_*
+--     записи; кадр чтения — слоты READ_*; emit_write_loop — write до последнего байта:
+--     ядро вправе записать меньше, а нехватку места называет только следующим вызовом
+--
+-- Отказ: до открытия — FILE_ERROR, после — FILE_BROKEN (закрыть файл), оба — в process.FILE_FAILED:
+-- VALUE = −errno → имя по CAUSES: ENOENT — FileMissing; EPERM, EACCES, EROFS — FileDenied;
+-- ENOSPC, EDQUOT — FileNoRoom; прочее — File. Туда же ведут folder и file (Process.refused)
 
 use core.system
 use compiler.contract.abi
 use compiler.gorn.backend
 use compiler.gorn.platform
 use compiler.gorn.backend.runtime.tails
+use platforms.linux.process
 
 FILE_ERROR = "rt_platform_file_error"
+FILE_BROKEN = "rt_platform_file_broken"
 READ_LOOP = ".L_file_read_loop"
 READ_DONE = ".L_file_read_done"
 READ_SIZED = ".L_file_read_sized"
@@ -29,15 +36,19 @@ READ_FULL = ".L_file_read_full"
 READ_COPY = ".L_file_read_copy"
 READ_CHUNK = 4096
 READ_KNOWN = 0
+BROKEN_ANSWER = 0
 READ_OFFSET = 1
 READ_SIZE = 3
 READ_TOTAL = 4
 READ_OBJECT = 5
 READ_FD = 6
+WRITE_TOTAL = 4
+WRITE_TEXT = 5
 FILE_MODE = 420
 PROGRAM_MODE = 493
 SEEK_SET = 0
 SEEK_END = 2
+CAUSES = [[2, abi.ERROR_FILE_MISSING], [1, abi.ERROR_FILE_DENIED], [13, abi.ERROR_FILE_DENIED], [30, abi.ERROR_FILE_DENIED], [28, abi.ERROR_FILE_NO_ROOM], [122, abi.ERROR_FILE_NO_ROOM]]
 
 Content = Box {
     skill emit_file_read(billet) {
@@ -62,8 +73,8 @@ Content = Box {
         executor.add_immediate(backend.ERROR, backend.STACK, words.bytes * READ_OBJECT)
         executor.load_immediate(backend.ARG2, 1)
         executor.syscall(system.SYSCALL_READ)
-        executor.branch_negative(backend.VALUE, FILE_ERROR)
-        emit_seek(billet, SEEK_SET, FILE_ERROR)
+        executor.branch_negative(backend.VALUE, FILE_BROKEN)
+        emit_seek(billet, SEEK_SET, FILE_BROKEN)
         executor.jump(READ_MEASURED)
         executor.label(READ_UNKNOWN)
         executor.store_zero(backend.STACK, words.bytes * READ_SIZE)
@@ -91,7 +102,7 @@ Content = Box {
         executor.sub(backend.ARG2, backend.SCRATCH1, backend.SCRATCH0)
         executor.load(backend.VALUE, backend.STACK, words.bytes * READ_FD)
         executor.syscall(system.SYSCALL_READ)
-        executor.branch_negative(backend.VALUE, FILE_ERROR)
+        executor.branch_negative(backend.VALUE, FILE_BROKEN)
         executor.branch_zero(backend.VALUE, READ_DONE)
         executor.load(backend.SCRATCH0, backend.STACK, words.bytes * READ_TOTAL)
         executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
@@ -180,7 +191,7 @@ Content = Box {
         executor.label(label_name)
         executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 8)
         executor.store(backend.RETURN, backend.STACK, words.bytes * 7)
-        executor.store(backend.ERROR, backend.STACK, words.bytes * 6)
+        executor.store(backend.ERROR, backend.STACK, words.bytes * WRITE_TEXT)
         executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
         executor.add_immediate(backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
         executor.load_immediate(backend.VALUE, -100)
@@ -188,19 +199,14 @@ Content = Box {
         executor.load_immediate(backend.ARG3, mode)
         executor.syscall(system.SYSCALL_OPENAT)
         executor.branch_negative(backend.VALUE, FILE_ERROR)
-        executor.store(backend.VALUE, backend.STACK, words.bytes * 5)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * READ_FD)
         (executable == yes) {
             executor.load_immediate(backend.ERROR, mode)
             executor.syscall(system.SYSCALL_FCHMOD)
-            executor.branch_negative(backend.VALUE, FILE_ERROR)
+            executor.branch_negative(backend.VALUE, FILE_BROKEN)
         }
-        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * 6)
-        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
-        executor.load(backend.ARG2, backend.SCRATCH0, words.payload)
-        executor.add_immediate(backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
-        executor.load(backend.VALUE, backend.STACK, words.bytes * 5)
-        executor.syscall(system.SYSCALL_WRITE)
-        executor.load(backend.VALUE, backend.STACK, words.bytes * 5)
+        emit_write_loop(billet)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * READ_FD)
         executor.syscall(system.SYSCALL_CLOSE)
         executor.load_immediate(backend.VALUE, abi.NONE)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 7)
@@ -209,15 +215,57 @@ Content = Box {
         out none
     }
 
-    skill emit_file_error(billet) {
+    skill emit_write_loop(billet) {
         @executor = billet.executor
         @words = billet.words
+        @more = billet.fresh_label("file_write_more")
+        @done = billet.fresh_label("file_write_done")
+
+        executor.store_zero(backend.STACK, words.bytes * WRITE_TOTAL)
+        executor.label(more)
+
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * WRITE_TEXT)
+        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+
+        executor.load(backend.SCRATCH2, backend.STACK, words.bytes * WRITE_TOTAL)
+        executor.branch_greater_equal(backend.SCRATCH2, backend.SCRATCH1, done)
+
+        executor.add_immediate(backend.ERROR, backend.SCRATCH0, words.payload + words.string_data)
+        executor.add(backend.ERROR, backend.ERROR, backend.SCRATCH2)
+        executor.sub(backend.ARG2, backend.SCRATCH1, backend.SCRATCH2)
+
+        executor.load(backend.VALUE, backend.STACK, words.bytes * READ_FD)
+        executor.syscall(system.SYSCALL_WRITE)
+        executor.branch_negative(backend.VALUE, FILE_BROKEN)
+        executor.branch_zero(backend.VALUE, FILE_BROKEN)
+
+        executor.load(backend.SCRATCH2, backend.STACK, words.bytes * WRITE_TOTAL)
+        executor.add(backend.SCRATCH2, backend.SCRATCH2, backend.VALUE)
+        executor.store(backend.SCRATCH2, backend.STACK, words.bytes * WRITE_TOTAL)
+
+        executor.jump(more)
+        executor.label(done)
+        out none
+    }
+
+    skill emit_file_error(billet) {
+        @endings = Tails {}
+        @executor = billet.executor
+        @words = billet.words
+
+        executor.label(FILE_BROKEN)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * BROKEN_ANSWER)
+
+        executor.load(backend.VALUE, backend.STACK, words.bytes * READ_FD)
+        executor.syscall(system.SYSCALL_CLOSE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * BROKEN_ANSWER)
+
         executor.label(FILE_ERROR)
-        executor.load_immediate(backend.VALUE, 0)
-        executor.load_immediate(backend.ERROR, abi.ERROR_FILE)
         executor.load(backend.RETURN, backend.STACK, words.bytes * 7)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 8)
-        executor.ret()
+
+        endings.cause_stub(billet, process.FILE_FAILED, CAUSES, abi.ERROR_FILE)
         out none
     }
 }

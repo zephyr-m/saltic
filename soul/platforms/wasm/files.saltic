@@ -1,6 +1,8 @@
 -- files — чтение и запись файла через WASI path_open. Каталог — fd 3,
 -- его даёт хост (preopen). Путь относительно этого каталога.
--- file_read -> строка; file_write -> none; ошибка — File.
+-- file_read -> строка; file_write -> none — пишет до последнего байта (emit_write_loop).
+-- Отказ — имя по номеру WASI (CAUSES): noent — FileMissing; acces, perm, rofs, notcapable —
+-- FileDenied; nospc, dquot — FileNoRoom; прочее — File.
 
 use compiler.contract.abi
 use compiler.gorn.backend
@@ -19,6 +21,8 @@ CHUNK = 4096
 IOV = 2048
 OPENED = 2064
 CREAT = 9
+WHY = 8
+CAUSES = [[44, abi.ERROR_FILE_MISSING], [2, abi.ERROR_FILE_DENIED], [63, abi.ERROR_FILE_DENIED], [69, abi.ERROR_FILE_DENIED], [76, abi.ERROR_FILE_DENIED], [51, abi.ERROR_FILE_NO_ROOM], [19, abi.ERROR_FILE_NO_ROOM]]
 
 Files = Box {
     skill emit_iov(billet, kind) {
@@ -52,17 +56,24 @@ Files = Box {
     }
 
     skill emit_fail(billet) {
+        @endings = Tails {}
         @executor = billet.executor
         executor.label(".L_wa_file_fail")
+        executor.store(backend.ERROR, backend.STACK, WHY)
+
         executor.load(backend.VALUE, backend.STACK, FD)
         executor.branch_negative(backend.VALUE, ".L_wa_file_closed")
         executor.wasi(asm.WASI_CLOSE)
         executor.label(".L_wa_file_closed")
-        executor.load_immediate(backend.VALUE, 0)
-        executor.load_immediate(backend.ERROR, abi.ERROR_FILE)
+
+        executor.load(backend.ERROR, backend.STACK, WHY)
+        executor.load_immediate(backend.SCRATCH0, 0)
+        executor.sub(backend.VALUE, backend.SCRATCH0, backend.ERROR)
+
         executor.load(backend.RETURN, backend.STACK, RET)
         executor.add_immediate(backend.STACK, backend.STACK, FRAME)
-        executor.ret()
+
+        endings.cause_stub(billet, ".L_wa_file_named", CAUSES, abi.ERROR_FILE)
         out none
     }
 
@@ -159,19 +170,46 @@ Files = Box {
         emit_file_open(billet, CREAT)
         executor.branch_nonzero(backend.ERROR, ".L_wa_file_fail")
         executor.store(backend.VALUE, backend.STACK, FD)
-        executor.load(backend.SCRATCH0, backend.STACK, TEXT)
-        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
-        executor.load(backend.ARG2, backend.SCRATCH0, words.payload)
-        executor.add_immediate(backend.ERROR, backend.SCRATCH0, at)
-        executor.load(backend.VALUE, backend.STACK, FD)
-        emit_iov(billet, asm.WASI_WRITE)
-        executor.branch_nonzero(backend.ERROR, ".L_wa_file_fail")
+        emit_write_loop(billet)
         executor.load(backend.VALUE, backend.STACK, FD)
         executor.wasi(asm.WASI_CLOSE)
         executor.load_immediate(backend.VALUE, abi.NONE)
         executor.load(backend.RETURN, backend.STACK, RET)
         executor.add_immediate(backend.STACK, backend.STACK, FRAME)
         endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_write_loop(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @at = words.payload + words.string_data
+
+        executor.store_zero(backend.STACK, TOTAL)
+        executor.label(".L_wa_write_more")
+
+        executor.load(backend.SCRATCH0, backend.STACK, TEXT)
+        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+
+        executor.load(backend.SCRATCH2, backend.STACK, TOTAL)
+        executor.branch_greater_equal(backend.SCRATCH2, backend.SCRATCH1, ".L_wa_write_done")
+
+        executor.add_immediate(backend.ERROR, backend.SCRATCH0, at)
+        executor.add(backend.ERROR, backend.ERROR, backend.SCRATCH2)
+        executor.sub(backend.ARG2, backend.SCRATCH1, backend.SCRATCH2)
+
+        executor.load(backend.VALUE, backend.STACK, FD)
+        emit_iov(billet, asm.WASI_WRITE)
+        executor.branch_nonzero(backend.ERROR, ".L_wa_file_fail")
+        executor.branch_zero(backend.VALUE, ".L_wa_file_fail")
+
+        executor.load(backend.SCRATCH2, backend.STACK, TOTAL)
+        executor.add(backend.SCRATCH2, backend.SCRATCH2, backend.VALUE)
+        executor.store(backend.SCRATCH2, backend.STACK, TOTAL)
+
+        executor.jump(".L_wa_write_more")
+        executor.label(".L_wa_write_done")
         out none
     }
 
