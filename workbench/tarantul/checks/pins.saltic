@@ -5,14 +5,15 @@
 -- get по коммиту замка привозит alpha 1, хотя в каталоге есть 2, и пишет
 -- замок; MANIFEST выше замка — VersionMismatch с советом update; update
 -- поднимает MANIFEST и LOCK до каталога; закрепление выше каталога — ошибка;
--- каталог-папка (TARANTUL_CATALOG): update — UpdateFromFolder, MANIFEST цел;
+-- папка (TARANTUL_CATALOG): снаружи целиком — FolderClosed, названный в TARANTUL_DEV
+-- пакет — из неё, остальные — с GitHub (dev_cases); update — UpdateFromFolder, MANIFEST цел;
 -- get печатает расхождение с замком и замок не трогает; второй get из папки не
 -- везёт, а правка в каталоге без новой версии, правка руками в tarantul/ и
--- новый список пакетов каталога — везут (folder_cases, 01.01.2027).
+-- новый список пакетов каталога — везут (folder_cases: проект внутри каталога, как у стража; 01.01.2027).
 -- Запуск — из корня Saltic: собирает tarantul с полки (bootstrap/saltic).
 --
--- Pins { work, tool, failed } — work — папка проверки (стирается), tool — tarantul
---     git(words) — шаг git в каталоге; ran(env) / ran_update(env) -> Capture
+-- Pins { work, tool, project, failed } — work — папка проверки (стирается), tool — tarantul, project — папка проекта
+--     git(words) — шаг git в каталоге; commit_all(what) -> коммит каталога; ran(env) / ran_update(env) -> Capture
 --     tarantul get / update в проекте; put(manifest_version, lock) — MANIFEST и
 --     LOCK проекта; lock_of(commit, entries) -> текст LOCK; saw(what, ok, output) — «+»/«−»
 --     с выводом tarantul при провале; has(text, part) -> yes/no
@@ -29,6 +30,7 @@ HEAP = "268435456"
 Pins = Box {
     work = "",
     tool = "",
+    project = "",
     failed = 0
 
     skill git(words) {
@@ -43,14 +45,18 @@ Pins = Box {
     skill commit(version) {
         file.write("{work}/catalog/registry/libraries/alpha/passport.json", "\{\"own_version\": \"{version}\"\}\n")
         file.write("{work}/catalog/registry/libraries/alpha/main.saltic", "-- alpha версии {version}\nVALUE = {version}\n")
+        out commit_all("alpha {version}")
+    }
+
+    skill commit_all(what) {
         git(["add", "-A"])
-        git(["commit", "-q", "-m", "alpha {version}"])
+        git(["commit", "-q", "-m", what])
         @made = process.capture(["git", "-C", "{work}/catalog", "rev-parse", "HEAD"], "", [])
         out str.slice(made.output, 0, 40)
     }
 
     skill ran(command, env) {
-        @made = process.capture([tool, command], "{work}/project", group.add(env, "HOME={work}/home"))
+        @made = process.capture([tool, command], project, group.add(env, "HOME={work}/home"))
         out made
     }
 
@@ -63,12 +69,12 @@ Pins = Box {
     }
 
     skill put(version, lock) {
-        file.write("{work}/project/tarantul.json", "\{\n  \"project\": \"pins\",\n  \"catalog\": \{\"from\": \"{work}/catalog\"\},\n  \"packages\": \{\n    \"alpha\": \"{version}\"\n  \}\n\}\n")
+        file.write("{project}/tarantul.json", "\{\n  \"project\": \"pins\",\n  \"catalog\": \{\"from\": \"{work}/catalog\"\},\n  \"packages\": \{\n    \"alpha\": \"{version}\"\n  \}\n\}\n")
         (lock == "") {
-            process.run(["rm", "-f", "{work}/project/tarantul.lock"], "", [])
+            process.run(["rm", "-f", "{project}/tarantul.lock"], "", [])
             out none
         }
-        out file.write("{work}/project/tarantul.lock", lock)
+        out file.write("{project}/tarantul.lock", lock)
     }
 
     skill has(text, part) {
@@ -127,7 +133,7 @@ Pins = Box {
         got = ran("get", [])
         saw("закрепление 3 выше каталога (2) — ошибка с именем и версией", ((got.code == 0) == no) ○ has(got.output, "«alpha» — нужна не ниже 3, в каталоге 2"), got.output)
 
-        @folder = ["TARANTUL_CATALOG={work}/catalog"]
+        @folder = ["TARANTUL_CATALOG={work}/catalog", "TARANTUL_DEV=alpha"]
         @held = lock_of(first, "1")
         put("2", held)
         got = ran("update", folder)
@@ -141,10 +147,55 @@ Pins = Box {
         out none
     }
 
+    skill dev_cases() {
+        @libraries = "{work}/catalog/registry/libraries"
+        @outside = ["TARANTUL_CATALOG={work}/catalog"]
+        @folder = group.add(outside, "TARANTUL_DEV=alpha")
+        @placed = "{work}/project/tarantul"
+
+        process.run(["mkdir", "-p", "{libraries}/beta"], "", [])
+        file.write("{libraries}/beta/passport.json", "\{\"own_version\": \"1\"\}\n")
+        file.write("{libraries}/beta/main.saltic", "VALUE = 5\n")
+        file.write("{libraries}/libraries.txt", "alpha registry/libraries/alpha\nbeta registry/libraries/beta\n")
+        file.write("{libraries}/alpha/main.saltic", "use registry.libraries.beta\nVALUE = 3\n")
+        commit_all("beta 1")
+        ran("update", [])
+        @held = file.read("{work}/project/tarantul.lock")
+        file.write("{libraries}/alpha/main.saltic", "use registry.libraries.beta\nVALUE = 33\n")
+        file.write("{libraries}/beta/main.saltic", "VALUE = 55\n")
+
+        @got = ran("get", outside)
+        saw("папка целиком снаружи — FolderClosed с советом", ((got.code == 0) == no) ○ has(got.output, "уберите TARANTUL_CATALOG"), got.output)
+
+        got = ran("get", folder)
+        @alpha = file.read("{placed}/alpha/main.saltic")
+        @beta = file.read("{placed}/beta/main.saltic")
+        @lock = file.read("{work}/project/tarantul.lock")
+        saw("в разработке alpha: она из папки, beta — с GitHub", (got.code == 0) ○ has(alpha, "VALUE = 33") ○ has(beta, "VALUE = 5\n"), got.output)
+        saw("в разработке alpha: замок не тронут", (lock == held), lock)
+
+        got = ran("get", folder)
+        saw("в разработке alpha: ничего не менялось — не везёт", (got.code == 0) ○ has(got.output, "привезено заново 0"), got.output)
+
+        got = ran("get", group.add(outside, "TARANTUL_DEV=alfa"))
+        saw("в разработке — имя с опечаткой: ошибка", ((got.code == 0) == no) ○ has(got.output, "«alfa» нет в каталоге"), got.output)
+
+        got = ran("get", ["TARANTUL_DEV=alpha"])
+        saw("в разработке — без папки: ошибка", ((got.code == 0) == no) ○ has(got.output, "а папки нет"), got.output)
+
+        got = ran("get", [])
+        alpha = file.read("{placed}/alpha/main.saltic")
+        saw("разработка кончилась: alpha снова с GitHub", (got.code == 0) ○ has(alpha, "VALUE = 3\n"), got.output)
+        out none
+    }
     skill folder_cases() {
         @folder = ["TARANTUL_CATALOG={work}/catalog"]
+        project = "{work}/catalog/project"
+        process.run(["mkdir", "-p", project], "", [])
+        put("2", "")
+        ran("get", folder)
         @libraries = "{work}/catalog/registry/libraries"
-        @placed = "{work}/project/tarantul/alpha/main.saltic"
+        @placed = "{project}/tarantul/alpha/main.saltic"
         @again = "привезено заново 1"
 
         @got = ran("get", folder)
@@ -160,7 +211,7 @@ Pins = Box {
         brought = file.read(placed) rescue |err| { "" }
         saw("папка: правка руками в tarantul/ — везёт", (got.code == 0) ○ has(got.output, again) ○ has(brought, "VALUE = 22"), got.output)
 
-        file.write("{libraries}/libraries.txt", "alpha registry/libraries/alpha\nbeta registry/libraries/beta\n")
+        file.write("{libraries}/libraries.txt", "alpha registry/libraries/alpha\ngamma registry/libraries/gamma\n")
         got = ran("get", folder)
         saw("папка: новый список пакетов каталога — везёт", (got.code == 0) ○ has(got.output, again), got.output)
         out none
@@ -170,11 +221,13 @@ Pins = Box {
 program(work) {
     @pins = Pins {
         work = work,
-        tool = "{work}/tarantul"
+        tool = "{work}/tarantul",
+        project = "{work}/project"
     }
     io.show("pins: tarantul и закрепления — {work}")
     pins.prepare()
     pins.cases()
+    pins.dev_cases()
     pins.folder_cases()
     (pins.failed > 0) {
         io.show("pins: не прошло {pins.failed}")

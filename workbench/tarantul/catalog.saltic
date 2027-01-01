@@ -5,14 +5,14 @@
 -- ("catalog": {"from", "commit"}): get держится его, update берёт последний.
 -- Пути каталога начинаются с registry/ — в копии та же папка registry/. Каждый шаг
 -- git печатается; нет сети и нет нужного коммита в копии — ошибка с причиной.
--- Переменная TARANTUL_CATALOG=<папка> (решение автора 04.12.2026) — каталог
--- из этой папки как есть, без git и без записи замка: проверки реестра перед
--- публикацией собирают пакеты против локальных, ещё не запушенных версий.
--- Только для стража реестра и только get: update с папкой — UpdateFromFolder
--- (07.12.2026); замок get читает (расхождение — на экран), но не пишет.
+-- TARANTUL_CATALOG=<папка> TARANTUL_DEV="<имена>" (решение автора 01.01.2027) — пакеты
+-- в разработке: названные берутся из папки как есть, остальные — с GitHub по замку.
+-- Папка целиком (04.12.2026) — только стражу реестра: он зовёт get из самой папки, до
+-- публикации. Снаружи она временно выключена, FolderClosed; включить — FOLDER_OPEN = yes.
+-- С папкой — только get: update — UpdateFromFolder (07.12.2026); замок get читает, но не пишет.
 --
--- Catalog { from, local, commit, folder } — адрес репозитория ("" — каталог
---     рядом), локальная папка-каталог (LOCAL) или "", коммит, папка копии
+-- Catalog { from, local, names, commit, folder } — адрес репозитория ("" — каталог
+--     рядом), папка-каталог (LOCAL) или "", имена в разработке (DEV), коммит, папка копии
 -- settle(manifest, lock) — адрес из MANIFEST и коммит из LOCK (значения JSON)
 -- bring(fresh) — копия на нужном коммите: нет копии — git clone, нет коммита
 --     или fresh — git fetch; fresh или коммита нет в замке — последний коммит
@@ -20,6 +20,8 @@
 -- where(path) -> путь файла каталога: в копии или рядом (в проекте, а при
 --     SALTIC_HOME — в доме Saltic, как selfhost.architect; загрузчик не
 --     подключается — Полигону он не нужен целиком)
+-- mine(root) -> yes, если пакет берётся из папки; opened() — можно ли ей пользоваться
+--     (inside() — зовут из неё самой); checked(packages) -> они же, имя DEV не из каталога — UnknownPackage
 -- origin(root) -> откуда привезён пакет из папки: отпечатки пакета и списков каталога
 --     (rules — от списков зависят переписанные пути), «…/…/»; с GitHub — "": хватает коммита
 -- Внутри: git(words, what) — шаг git с проверкой кода; has(commit) -> yes,
@@ -32,6 +34,7 @@ use core.process
 use craft.protocols.data.json.value
 use workbench.tarantul.passport
 use workbench.tarantul.stamp
+use workbench.tarantul.trails
 use compiler.architect.adapter
 
 PREFIX = "registry/"
@@ -39,24 +42,29 @@ SHELF = ".cache/tarantul"
 KEY = "catalog"
 SALTIC_HOME = "SALTIC_HOME"
 LOCAL = "TARANTUL_CATALOG"
+DEV = "TARANTUL_DEV"
+FOLDER_OPEN = no
 
 Catalog = Box {
     from = "",
     local = "",
+    names = [],
     commit = "",
     folder = "",
     rules = "",
     passport_ops = Passport {},
     value_ops = Value {},
-    stamp_ops = Stamp {}
+    stamp_ops = Stamp {},
+    trails_ops = Trails {}
 
     skill settle(manifest, lock) {
         local = process.variable(LOCAL) rescue |err| {
             ""
         }
-        ((local == "") == no) {
-            io.show("tarantul: каталог — папка {local} ({LOCAL}), без git; замок не трогаю")
+        @asked_names = process.variable(DEV) rescue |err| {
+            ""
         }
+        names = str.spaced(asked_names)
         @asked = value_ops.get(manifest, KEY)
         (asked.found == yes) {
             from = passport_ops.field(asked.value, "from")
@@ -116,7 +124,8 @@ Catalog = Box {
     }
 
     skill bring(fresh) {
-        ((from == "") ○○ ((local == "") == no)) {
+        opened()
+        ((from == "") ○○ (((local == "") == no) ○ (group.count(names) == 0))) {
             out none
         }
         @there = process.run(["test", "-d", "{folder}/.git"], "", [])
@@ -160,7 +169,7 @@ Catalog = Box {
     }
 
     skill where(path) {
-        (((local == "") == no) ○ (str.starts_with(path, PREFIX) == yes)) {
+        ((mine(path) == yes) ○ (str.starts_with(path, PREFIX) == yes)) {
             out "{local}/{path}"
         }
         (from == "") {
@@ -175,8 +184,69 @@ Catalog = Box {
         out path
     }
 
-    skill origin(root) {
+    skill mine(path) {
         (local == "") {
+            out no
+        }
+        (group.count(names) == 0) {
+            out yes
+        }
+        @root = path
+        (str.ends_with(path, ".json") == yes) {
+            root = trails_ops.parent(path)
+        }
+        @name = trails_ops.last(root)
+        out group.contains(names, name)
+    }
+
+    skill inside() {
+        @asked = process.capture(["realpath", local, "."], "", [])
+        @places = str.filled_lines(asked.output)
+        (group.count(places) < 2) {
+            out no
+        }
+        @catalog = group.get(places, 0)
+        @here = group.get(places, 1)
+        out str.starts_with("{here}/", "{catalog}/")
+    }
+
+    skill opened() {
+        @named = str.join(names, ", ")
+        (local == "") {
+            ((named == "") == no) {
+                io.show("tarantul: {DEV} ({named}) — а папки нет: рядом нужна {LOCAL}=<папка реестра>")
+                out error.NoCatalog
+            }
+            out none
+        }
+        ((named == "") == no) {
+            out io.show("tarantul: в разработке, из папки {local} — {named}; остальное — с GitHub; замок не трогаю")
+        }
+        ((FOLDER_OPEN == no) ○ (inside() == no)) {
+            io.show("tarantul: весь реестр из папки временно выключен (решение автора 01.01.2027) — пакеты едут с GitHub: уберите {LOCAL}; компонент в разработке — назовите: {DEV}=\"uiengine\"")
+            out error.FolderClosed
+        }
+        out io.show("tarantul: каталог — папка {local} ({LOCAL}), без git; замок не трогаю")
+    }
+
+    skill checked(packages) {
+        @known = []
+        drum (packages) {
+            @package = group.get(packages, beat)
+            known = group.add(known, package.name)
+        }
+        drum (names) {
+            @name = group.get(names, beat)
+            (group.contains(known, name) == no) {
+                io.show("tarantul: {DEV} — пакета «{name}» нет в каталоге")
+                out error.UnknownPackage
+            }
+        }
+        out packages
+    }
+
+    skill origin(root) {
+        (mine(root) == no) {
             out ""
         }
         (rules == "") {
