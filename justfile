@@ -30,6 +30,21 @@ lens-serve: _dirs
     @bootstrap/saltic workbench/agent/mcp/main.saltic .cache/build/workbench/mcp.part 268435456 x86_64 >&2 && mv .cache/build/workbench/mcp.part .cache/build/workbench/mcp
     @exec .cache/build/workbench/mcp "{{justfile_directory()}}" "{{invocation_directory()}}"
 
+# Хук Claude Code PostToolUse (~/.claude/settings.json, ZEP-467): правка *.saltic — saltic_check, ошибки
+# агенту (stderr, код 2); чисто или файл уже правят снова — молчит
+[no-exit-message]
+lens-hook:
+    #!/usr/bin/env bash
+    path=$(jq -r '.tool_input.file_path // ""')
+    [[ "$path" == *.saltic ]] || exit 0
+    edited=$(stat -c %y "$path")
+    request=$(jq -cn --arg file "$path" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "saltic_check", arguments: {file: $file}}}')
+    reply=$(.cache/build/workbench/mcp "$PWD" "{{invocation_directory()}}" <<< "$request")
+    said=$(jq -r '.result.content[0].text // empty' <<< "$reply")
+    [[ "$said" == ok || "$(stat -c %y "$path")" != "$edited" ]] && exit 0
+    echo "saltic_check, $path: ${said:-проверка не ответила}" >&2
+    exit 2
+
 # Таблица лидеров по скорости: Saltic против языков, что есть на машине
 # (docs/numbers/benchmarks), итог — .cache/build/workbench/bench.md.
 # Профиль программы x86-64: сборка с SALTIC_PROFILE=1, запуск, метки по тикам (тик — 1 мс
