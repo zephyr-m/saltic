@@ -1,0 +1,193 @@
+-- paren — сравнение в своих скобках (закон 15, решение автора 21.11.2026: порядок в
+-- языке только скобками): ==, ~=, >, <, >=, <= стоят корнем выражения в скобках —
+-- (a == b), условие (a == b) { … }, ((a == b) == no). Голое сравнение (@x = a == b,
+-- out a == b, f(a == b)) — совет comparison_bare. Рядом с ○ и ○○ это ошибка разбора.
+-- Токены — от лексера языка: строки и шапка не в счёт. Распознаёт здесь и для
+-- workbench/check/limits/parens (один способ).
+--
+-- Paren — без полей:
+--     bare_rows(path, text) -> строки голых сравнений, по номеру на каждое
+--     paren_advice(path, text) -> советы файла (Diagnostic с местом), один на строку
+-- Внутри: bare(stream, at) -> сравнение at без своих скобок; opener(stream, at) -> «(»,
+--     «[» парные слева для закрывающей at или -1; closer — то же вправо;
+--     grouping(stream, at) -> скобка at — скобки выражения, а не вызова или drum
+-- COMPARISONS, LEFT_EDGES, RIGHT_EDGES, CALLERS — виды токенов
+
+use core.group
+use compiler.parser.token
+use compiler.parser.lexer
+use compiler.report.building
+
+COMPARISONS = [Token.Kind.EQ, Token.Kind.NEAR, Token.Kind.GT, Token.Kind.LT, Token.Kind.GE, Token.Kind.LE]
+LEFT_EDGES = [Token.Kind.NEWLINE, Token.Kind.LPAREN, Token.Kind.LBRACKET, Token.Kind.LBRACE, Token.Kind.COMMA, Token.Kind.ASSIGN, Token.Kind.ARROW, Token.Kind.AND, Token.Kind.OR, Token.Kind.PIPE, Token.Kind.OUT, Token.Kind.RESCUE]
+RIGHT_EDGES = [Token.Kind.NEWLINE, Token.Kind.RPAREN, Token.Kind.RBRACKET, Token.Kind.RBRACE, Token.Kind.COMMA, Token.Kind.LBRACE, Token.Kind.AND, Token.Kind.OR, Token.Kind.PIPE, Token.Kind.ARROW, Token.Kind.RESCUE, Token.Kind.EOF]
+CALLERS = [Token.Kind.IDENT, Token.Kind.RPAREN, Token.Kind.RBRACKET, Token.Kind.DRUM]
+
+Paren = Box {
+    skill opener(stream, at) {
+        @depth = 0
+        @index = at
+        always {
+            (index < 0) {
+                leave
+            }
+            @item = group.get(stream, index)
+            pick {
+                (item.kind == Token.Kind.RPAREN) {
+                    depth = depth + 1
+                }
+                (item.kind == Token.Kind.RBRACKET) {
+                    depth = depth + 1
+                }
+                (item.kind == Token.Kind.LPAREN) {
+                    depth = depth - 1
+                }
+                (item.kind == Token.Kind.LBRACKET) {
+                    depth = depth - 1
+                }
+            }
+            (depth == 0) {
+                out index
+            }
+            index = index - 1
+        }
+        out -1
+    }
+
+    skill closer(stream, at) {
+        @depth = 0
+        @index = at
+        @total = group.count(stream)
+        always {
+            (index >= total) {
+                leave
+            }
+            @item = group.get(stream, index)
+            pick {
+                (item.kind == Token.Kind.LPAREN) {
+                    depth = depth + 1
+                }
+                (item.kind == Token.Kind.LBRACKET) {
+                    depth = depth + 1
+                }
+                (item.kind == Token.Kind.RPAREN) {
+                    depth = depth - 1
+                }
+                (item.kind == Token.Kind.RBRACKET) {
+                    depth = depth - 1
+                }
+            }
+            (depth == 0) {
+                out index
+            }
+            index = index + 1
+        }
+        out -1
+    }
+
+    skill grouping(stream, at) {
+        (at == 0) {
+            out yes
+        }
+        @before = group.get(stream, at - 1)
+        out (group.contains(CALLERS, before.kind) == no)
+    }
+
+    skill bare(stream, at) {
+        @left = at - 1
+        always {
+            (left < 0) {
+                leave
+            }
+            @item = group.get(stream, left)
+            @closing = (item.kind == Token.Kind.RPAREN)
+            (item.kind == Token.Kind.RBRACKET) {
+                closing = yes
+            }
+            pick {
+                (closing == yes) {
+                    left = opener(stream, left) - 1
+                }
+                (group.contains(LEFT_EDGES, item.kind) == yes) {
+                    leave
+                }
+                {
+                    left = left - 1
+                }
+            }
+        }
+        @right = at + 1
+        always {
+            (right >= group.count(stream)) {
+                leave
+            }
+            @item = group.get(stream, right)
+            @opening = (item.kind == Token.Kind.LPAREN)
+            (item.kind == Token.Kind.LBRACKET) {
+                opening = yes
+            }
+            pick {
+                (opening == yes) {
+                    right = closer(stream, right) + 1
+                    (right == 0) {
+                        out no
+                    }
+                }
+                (group.contains(RIGHT_EDGES, item.kind) == yes) {
+                    leave
+                }
+                {
+                    right = right + 1
+                }
+            }
+        }
+        (left < 0) {
+            out yes
+        }
+        (right >= group.count(stream)) {
+            out yes
+        }
+        @start = group.get(stream, left)
+        @end = group.get(stream, right)
+        ((start.kind == Token.Kind.LPAREN) == no) {
+            out yes
+        }
+        ((end.kind == Token.Kind.RPAREN) == no) {
+            out yes
+        }
+        out (grouping(stream, left) == no)
+    }
+
+    skill bare_rows(path, text) {
+        @reading = Lexer {
+            source = text,
+            path = path
+        }
+        @scanned = reading.scan()
+        @stream = scanned.tokens
+        @rows = []
+        drum (stream) {
+            @item = group.get(stream, beat)
+            ((group.contains(COMPARISONS, item.kind) == yes) ○ (bare(stream, beat) == yes)) {
+                rows = group.add(rows, item.line)
+            }
+        }
+        out rows
+    }
+
+    skill paren_advice(path, text) {
+        @advice = []
+        @texts = Building {}
+        @rows = bare_rows(path, text)
+        @told = 0
+        drum (rows) {
+            @row = group.get(rows, beat)
+            ((row == told) == no) {
+                @said = texts.comparison_bare(row)
+                advice = group.add(advice, said.placed_at(path, row, 1))
+            }
+            told = row
+        }
+        out advice
+    }
+}
