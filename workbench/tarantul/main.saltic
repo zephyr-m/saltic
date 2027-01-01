@@ -18,14 +18,14 @@
 -- с причиной, а не тихая подмена. get держится замка, update берёт версии
 -- каталога и переписывает MANIFEST и LOCK. Чужой проект берёт каталог из дома
 -- Saltic (SALTIC_HOME, как selfhost.architect). Версия в MANIFEST — минимум (versions).
--- Каталог-папка — только get стража (catalog); update с ней — UpdateFromFolder; проверки — checks/.
+-- Каталог-папка — только get стража (catalog); update с ней — UpdateFromFolder; что приехало из папки — записка storage.NOTE; проверки — checks/.
 --
--- Package { name, root, version } — пакет каталога: root — папка пакета, вход —
+-- Package { name, root, version, origin } — пакет каталога: origin — catalog.origin; root — папка пакета, вход —
 --     <root>/main.saltic, паспорт — <root>/passport.json (раскладка 24.12.2026)
 -- program(command) — get, update, list или check; навыки ниже — у хозяина Tarantul (СОП)
 -- Tarantul: shelf() -> Catalog из MANIFEST и LOCK; source(path) — путь в каталоге;
 --     listed / find — пакеты каталога; install(package, packages, asker, old) -> storage.Locked;
---     same(…) -> Locked без копии: get по коммиту замка, версия и отпечаток папки
+--     same(…) -> Locked без копии: get по коммиту замка или записке папки, версия и отпечаток папки
 --     совпали (иначе копия); папки пакета — одним mkdir; stamp.отпечаток — ребёнок stamp; closure(names,
 --     packages) -> [[имя, кто попросил]]; MANIFEST и LOCK на диске — ребёнок storage;
 --     copy — пути на tarantul (переписывает ребёнок trails); declared / locals — пакет-проект (use <проект> — его вход, на tarantul.<имя>)
@@ -60,7 +60,8 @@ PROJECT = storage.PROJECT
 Package = Box {
     name = "",
     root = "",
-    version = ""
+    version = "",
+    origin = ""
 }
 Tarantul = Box {
     passport_ops = Passport {},
@@ -283,9 +284,10 @@ Tarantul = Box {
             ((old.version == package.version) == no) {
                 out none
             }
-            @have = stamp_ops.fingerprint("{HOME}/{package.name}") rescue |err| {
+            @brought = stamp_ops.fingerprint("{HOME}/{package.name}") rescue |err| {
                 out none
             }
+            @have = str.concat(package.origin, brought)
             ((have == old.print) == no) {
                 out none
             }
@@ -327,7 +329,7 @@ Tarantul = Box {
         }
         @print = stamp_ops.fingerprint(fresh)
         (old) |old| {
-            ((old.version == package.version) ○ ((old.print == print) == no)) {
+            (((old.version == package.version) ○ ((old.print == print) == no)) ○ (package.origin == "")) {
                 must(process.run(["rm", "-rf", fresh], "", []), "убрать {fresh}")
                 io.show("tarantul: «{package.name}» версии {package.version} изменился без новой версии — в замке {old.print}, сейчас {print}; поднимите own_version в паспорте ({package.root}/{passport.FILE}) и `just tarantul update`")
                 out error.ChangedWithoutVersion
@@ -339,7 +341,7 @@ Tarantul = Box {
             name = package.name,
             version = package.version,
             source = package.root,
-            print = print,
+            print = str.concat(package.origin, print),
             asker = asker
         }
     }
@@ -370,13 +372,13 @@ Tarantul = Box {
         place.bring(fresh)
         @packages = listed()
         @wanted = storage_ops.manifest()
-        @previous = storage_ops.locks()
+        @previous = storage_ops.locks(LOCK)
         (fresh == yes) {
             previous = []
         }
         @held = previous
         ((place.local == "") == no) {
-            held = []
+            held = storage_ops.locks(storage.NOTE)
         }
         @names = []
         @kept = []
@@ -416,9 +418,10 @@ Tarantul = Box {
         drum (total) {
             @name = group.get(group.get(queue, beat), 0)
             @package = find(packages, name)
+            package.origin = place.origin(package.root)
             @number = beat + 1
             @pinned = no
-            (((fresh == no) ○ ((place.commit == "") == no)) ○ (place.local == "")) {
+            (((fresh == no) ○ ((place.commit == "") == no)) ○○ ((place.local == "") == no)) {
                 pinned = yes
             }
             @asker = group.get(group.get(queue, beat), 1)
@@ -434,9 +437,7 @@ Tarantul = Box {
                 made = group.add(made, install(package, packages, asker, old))
             }
         }
-        (place.local == "") {
-            storage_ops.save_lock(made, place)
-        }
+        storage_ops.save_lock(made, place)
         (fresh == yes) {
             storage_ops.save_manifest(kept, place)
             io.show("tarantul: {MANIFEST} — версии каталога")
@@ -446,7 +447,7 @@ Tarantul = Box {
     }
 
     skill list() {
-        @entries = storage_ops.locks()
+        @entries = storage_ops.locks(LOCK)
         @count = group.count(entries)
         io.show("tarantul: в замке {LOCK} — {count}")
         drum (entries) {
@@ -462,7 +463,7 @@ Tarantul = Box {
     }
 
     skill check() {
-        @entries = storage_ops.locks()
+        @entries = storage_ops.locks(LOCK)
         @problems = 0
         @place = shelf()
         ((place.from == "") == no) {
