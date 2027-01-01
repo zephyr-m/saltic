@@ -3,36 +3,37 @@
 --
 -- Параметры, @локальные и имена после rescue и (x) |имя| — номера по порядку появления;
 -- каждое объявление берёт следующий номер. Имя модуля раскрыто до полного пути, путь пакета в
--- реестре и в tarantul — один. Поля, вызовы, числа и строки — как есть. Имени навыка нет.
+-- реестре и в tarantul — один. Константа своего модуля — имя и отпечаток её значения: одно
+-- имя с разными значениями — разное знание. Поля, вызовы, числа и строки — как есть. Имени навыка нет.
 --
--- Imprint { aliases, modules } — псевдонимы use файла и их полные пути:
---     opened(ast) — прочитать use файла; imprinted(node) -> отпечаток тела навыка, текст
+-- Imprint { aliases, modules, constants, values } — псевдонимы use файла и их полные пути,
+-- константы файла и узлы их значений:
+--     opened(ast) — прочитать use и константы файла; imprinted(node) -> отпечаток тела навыка, текст
 -- Внутри: marks — узлы тела снизу вверх, по строке «вид число-детей подпись»: по такой записи
---     дерево восстанавливается однозначно; mark_all(node) — записать поддерево;
+--     дерево восстанавливается однозначно; mark_all(node) — записать поддерево; marked(node) -> его запись, текст;
 --     caption(node) -> подпись узла: знак, имя, текст, у текстов и списков — wordy_caption; said_text(text) -> текст со своей длиной
---     real_name(parts) -> имя с номером вместо локальной и полным путём вместо псевдонима
---     full_path(steps) -> путь модуля; registry.<полка>.….X — то же, что tarantul.X
---     package_in(folders) -> имя пакета по папкам пути файла или ""
--- DEEP — полка реестра, где пакет лежит на шаг глубже остальных (libraries/<раздел>/<тема>/X)
+--     real_name(parts) -> имя с номером вместо локальной, полным путём вместо псевдонима и
+--         valued вместо константы; valued(at) -> «имя=отпечаток значения» константы at; внутри неё
+--         самой она — просто имя: константы по кругу разбор не вешают
+-- places — адреса модулей (trunk/address)
 
 use core.str
 use core.group
 use compiler.nodes
+use compiler.architect.trunk.address
 
-REGISTRY = "registry"
-PACKAGES = "tarantul"
-DEEP = "libraries"
-DEEP_STEPS = 4
-STEPS = 3
 WORDS = ["string", "number", "wide-number", "fraction-number", "answer", "enum-value"]
 BINDING = ["rescue", "present"]
 
 Imprint = Box {
     aliases = [],
     modules = [],
+    constants = [],
+    values = [],
     names = [],
     marks = [],
-    node_ops = Nodes {}
+    node_ops = Nodes {},
+    places = Address {}
 
     skill opened(ast) {
         drum (group.count(ast) - 1) {
@@ -40,49 +41,37 @@ Imprint = Box {
             (group.get(plain, 0) == "use") {
                 @last = group.count(plain) - 1
                 aliases = group.add(aliases, group.get(plain, last))
-                modules = group.add(modules, full_path(group.slice(plain, 1, last + 1)))
+                modules = group.add(modules, places.full_path(group.slice(plain, 1, last + 1)))
+            }
+            (group.get(plain, 0) == "const") {
+                constants = group.add(constants, group.get(plain, 1))
+                values = group.add(values, group.get(plain, 2))
             }
         }
         out none
     }
 
-    skill full_path(steps) {
-        @whole = str.join(steps, ".")
-        ((group.get(steps, 0) == REGISTRY) == no) {
-            out whole
-        }
-        @count = group.count(steps)
-        @from = STEPS
-        (group.get(steps, 1) == DEEP) {
-            from = DEEP_STEPS
-        }
-        (count <= from) {
-            out whole
-        }
-        @inside = str.join(group.slice(steps, from, count), ".")
-        out "{PACKAGES}.{inside}"
-    }
-
-    skill package_in(folders) {
-        @count = group.count(folders)
-        drum (folders) {
-            @folder = group.get(folders, beat)
-            ((folder == REGISTRY) ○○ (folder == PACKAGES)) {
-                @steps = str.split(full_path(group.slice(folders, beat, count)), ".")
-                @named = ((group.get(steps, 0) == PACKAGES) ○ (beat + 2 < count))
-                (named == yes) {
-                    out group.get(steps, 1)
-                }
-            }
-        }
-        out ""
-    }
-
     skill imprinted(node) {
         names = node_ops.part(node, 2)
+        out marked(node_ops.part(node, 3))
+    }
+
+    skill marked(node) {
         marks = []
-        mark_all(node_ops.part(node, 3))
+        mark_all(node)
         out str.join(marks, "\n")
+    }
+
+    skill valued(at) {
+        @name = group.get(constants, at)
+        @inner = Imprint {
+            aliases = aliases,
+            modules = modules,
+            constants = group.replaced(constants, at, ""),
+            values = values
+        }
+        @said = said_text(inner.marked(group.get(values, at)))
+        out "{name}={said}"
     }
 
     skill mark_all(node) {
@@ -131,14 +120,18 @@ Imprint = Box {
                 out template_texts(plain)
             }
             (kind == "box-new") {
-                @box_name = real_name(str.split(group.get(plain, 1), "."))
-                out str.join(group.concat([box_name], first_parts(plain)), " ")
+                out box_caption(plain)
             }
             (kind == "switch") {
                 out str.join(first_parts(plain), " ")
             }
         }
         out ""
+    }
+
+    skill box_caption(plain) {
+        @box_name = real_name(str.split(group.get(plain, 1), "."))
+        out str.join(group.concat([box_name], first_parts(plain)), " ")
     }
 
     skill said_text(text) {
@@ -170,6 +163,11 @@ Imprint = Box {
             @number = last - beat
             (group.get(names, number) == head) {
                 out str.join(group.concat(["#{number}"], tail), ".")
+            }
+        }
+        drum (constants) {
+            (group.get(constants, beat) == head) {
+                out str.join(group.concat([valued(beat)], tail), ".")
             }
         }
         drum (aliases) {
