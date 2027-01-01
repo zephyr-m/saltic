@@ -13,6 +13,8 @@
 (*                                                                         *)
 (* Way: "after" — подъём после взятия рёбер; "before" — до взятия;         *)
 (*      "now" — как в рантайме сегодня: у p нет рёбер — проверки нет.      *)
+(*      "open" — after, но закон одного хозяина не держится (OwnerTaken не  *)
+(*      падает): второй хозяин у Box возможен.                             *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 CONSTANTS Obj, Box, Way
@@ -47,7 +49,7 @@ Born(o, S) == /\ o \notin live /\ S \subseteq live /\ (o \in Box => S = {})
               /\ LET K == [kids EXCEPT ![o] = S]
                      R == Retaken(S, K, released)
                      L == live \cup {o}
-                 IN /\ \A b \in Box \cap L : Cardinality({v \in L : v \notin R /\ b \in K[v]}) <= 1
+                 IN /\ Way = "open" \/ \A b \in Box \cap L : Cardinality({v \in L : v \notin R /\ b \in K[v]}) <= 1
                     /\ live' = L /\ kids' = K /\ released' = R
               /\ last' = None
 Link(p, o) ==
@@ -56,13 +58,13 @@ Link(p, o) ==
            R0 == Retaken({p}, kids, released)
            R == Retaken({p, o}, K, released)
            low == p \in Closure({o}, kids)
-           seen == CASE Way = "after" -> IF p = o THEN "ring" ELSE Climb(p, p, K, R, Cardinality(Obj))
+           seen == CASE Way \in {"after", "open"} -> IF p = o THEN "ring" ELSE Climb(p, p, K, R, Cardinality(Obj))
                      [] Way = "before" -> IF o \in {p} THEN "ring"
                                           ELSE Climb(p, o, kids, R0, Cardinality(Obj))
                      [] Way = "now" -> IF p = o THEN "ring"
                                        ELSE IF Owners(p, kids, R0) = {} THEN "root" ELSE "fork"
            ring == seen = "ring" \/ (seen = "fork" /\ low)
-           twice == TwoOwners(K, R)
+           twice == Way # "open" /\ TwoOwners(K, R)
        IN /\ last' = [kind |-> "write", cycle |-> low, refused |-> ring, fork |-> seen = "fork",
                       twice |-> twice, lost |-> seen = "lost"]
           /\ IF ring \/ twice
@@ -72,7 +74,7 @@ Link(p, o) ==
 Unlink(p, o) == /\ p \in live \cap Box /\ o \in kids[p]
                 /\ LET K == [kids EXCEPT ![p] = @ \ {o}]
                        R0 == Retaken({p}, kids, released)
-                   IN ~TwoOwners(kids, R0) /\ kids' = K /\ released' = Settle({o}, K, R0)
+                   IN (Way = "open" \/ ~TwoOwners(kids, R0)) /\ kids' = K /\ released' = Settle({o}, K, R0)
                 /\ last' = None /\ UNCHANGED live
 \* Метка этажа держит детей не меньше отпущенного: умирает вещь, на которую не смотрит ни одно поле.
 Collect(o) == /\ o \in live /\ \A v \in live : o \notin kids[v]
