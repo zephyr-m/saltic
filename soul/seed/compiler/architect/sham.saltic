@@ -1,0 +1,234 @@
+-- sham — без бутафории (закон 2, решение автора 01.01.2027: советом): код, который
+-- только притворяется, что работает. Смотрит дерево разбора своих файлов после сборки
+-- всей программы: имя навыка у двух Box — общий договор (один метод, одна арность),
+-- такой навык вправе быть пустым и не брать параметр.
+--
+-- Source — Box { path, ast } — файл и его дерево до подъёма вложенных Box
+-- Sham { sources } — все файлы программы (чужие — только ради имён):
+--     sham_advice(own) -> советы (Diagnostic с местом) по файлам, чьи пути в own:
+--         skill_hollow — тело навыка пустое или один out none;
+--         param_idle — параметр не нужен телу;
+--         error_swallowed — rescue гасит ошибку в пустоту (блок пустой или none); none,
+--         который навык потом смотрит (@link = … rescue, дальше link), — ответ, не совет;
+--         test_blind — проверка в checks/, которая не может упасть
+-- Внутри: skills_in(node) -> навыки Box и вложенных Box; shared(name) -> yes, если имя
+--     у двух навыков; hollow(body); reads(node, name) -> yes, если дерево читает имя; rescues_in(node, whole) -> узлы
+--     rescue, чей ответ никто не смотрит (whole — тело навыка); answered(node, whole) -> yes,
+--     если узел кладёт ответ rescue в имя, которое навык читает; judges(node) -> yes, если дерево может
+--     провалить проверку (error.… или итог экзамена)
+-- CHECKS — папка проверок; SMOKE — дымовые программы сборщиков: их вывод сверяет эталон
+--     снаружи, сами они приговора не выносят; VERDICTS — навыки, которые выносят приговор
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.report.building
+
+CHECKS = "/checks/"
+SMOKE = "soul/toolchains/"
+VERDICTS = ["done"]
+
+Source = Box {
+    path = "",
+    ast = []
+}
+
+Sham = Box {
+    sources = [],
+    names = [],
+    advice = [],
+    node_ops = Nodes {},
+    texts = Building {}
+
+    skill skills_in(node) {
+        @found = []
+        @plain = node_ops.plain(node)
+        @kind = group.get(plain, 0)
+        ((kind == "skill") ○○ (kind == "subject-skill")) {
+            out [node]
+        }
+        (kind == "box") {
+            drum (group.count(plain) - 2) {
+                found = group.concat(found, skills_in(group.get(plain, beat + 2)))
+            }
+        }
+        out found
+    }
+
+    skill shared(name) {
+        @count = 0
+        drum (names) {
+            (group.get(names, beat) == name) {
+                count = count + 1
+            }
+        }
+        out (count > 1)
+    }
+
+    skill nothing(node) {
+        @plain = node_ops.plain(node)
+        @kind = group.get(plain, 0)
+        ((kind == "out") ○○ (kind == "expr")) {
+            out (node_ops.tag(group.get(plain, 1)) == "none")
+        }
+        out (kind == "none")
+    }
+
+    skill hollow(body) {
+        @steps = node_ops.children(body)
+        (group.count(steps) == 0) {
+            out yes
+        }
+        out ((group.count(steps) == 1) ○ (nothing(group.get(steps, 0)) == yes))
+    }
+
+    skill answered(node, whole) {
+        @kind = node_ops.tag(node)
+        ((kind == "var") ○○ (kind == "assign")) {
+            @value = node_ops.part(node, 2)
+            (node_ops.tag(value) == "rescue") {
+                @steps = node_ops.children(node_ops.part(value, 3))
+                ((group.count(steps) == 1) ○ (node_ops.tag(group.get(steps, 0)) == "expr")) {
+                    out reads(whole, node_ops.part(node, 1))
+                }
+            }
+        }
+        out no
+    }
+
+    skill reads(node, name) {
+        @plain = node_ops.plain(node)
+        (group.get(plain, 0) == "path") {
+            out (group.get(plain, 1) == name)
+        }
+        @parts = node_ops.children(node)
+        drum (parts) {
+            (reads(group.get(parts, beat), name) == yes) {
+                out yes
+            }
+        }
+        out no
+    }
+
+    skill rescues_in(node, whole) {
+        (answered(node, whole) == yes) {
+            out rescues_in(node_ops.part(node_ops.part(node, 2), 1), whole)
+        }
+        @found = []
+        (node_ops.tag(node) == "rescue") {
+            found = [node]
+        }
+        @parts = node_ops.children(node)
+        drum (parts) {
+            found = group.concat(found, rescues_in(group.get(parts, beat), whole))
+        }
+        out found
+    }
+
+    skill judges(node) {
+        @plain = node_ops.plain(node)
+        (group.get(plain, 0) == "path") {
+            (group.get(plain, 1) == "error") {
+                out yes
+            }
+            out group.contains(VERDICTS, group.get(plain, group.count(plain) - 1))
+        }
+        @parts = node_ops.children(node)
+        drum (parts) {
+            (judges(group.get(parts, beat)) == yes) {
+                out yes
+            }
+        }
+        out no
+    }
+
+    skill told_at(path, node, said) {
+        @place = node_ops.location(node)
+        advice = group.add(advice, said.placed_at(path, group.get(place, 0), group.get(place, 1)))
+        out none
+    }
+
+    skill skill_judged(path, node) {
+        @name = node_ops.part(node, 1)
+        @params = node_ops.part(node, 2)
+        @body = node_ops.part(node, 3)
+        @line = group.get(node_ops.location(node), 0)
+        (hollow(body) == yes) {
+            (shared(name) == no) {
+                told_at(path, node, texts.skill_hollow(line, name))
+            }
+            out none
+        }
+        @idle = []
+        drum (params) {
+            @param = group.get(params, beat)
+            (reads(body, param) == no) {
+                idle = group.add(idle, param)
+            }
+        }
+        ((group.count(idle) > 0) ○ (shared(name) == no)) {
+            told_at(path, node, texts.param_idle(line, name, str.join(idle, ", ")))
+        }
+        out none
+    }
+
+    skill rescues_judged(path, body) {
+        @found = rescues_in(body, body)
+        drum (found) {
+            @node = group.get(found, beat)
+            (hollow(node_ops.part(node, 3)) == yes) {
+                told_at(path, node, texts.error_swallowed(group.get(node_ops.location(node), 0)))
+            }
+        }
+        out none
+    }
+
+    skill file_judged(source) {
+        @entry = []
+        @firm = no
+        @tree = source.ast
+        drum (group.count(tree) - 1) {
+            @node = group.get(tree, beat + 1)
+            @found = skills_in(node)
+            (node_ops.tag(node) == "entry") {
+                entry = node
+                rescues_judged(source.path, node_ops.part(node, 2))
+                firm = ((firm == yes) ○○ (judges(node_ops.part(node, 2)) == yes))
+            }
+            drum (found) {
+                @one = group.get(found, beat)
+                skill_judged(source.path, one)
+                rescues_judged(source.path, node_ops.part(one, 3))
+                firm = ((firm == yes) ○○ (judges(node_ops.part(one, 3)) == yes))
+            }
+        }
+        @smoke = str.contains(source.path, SMOKE)
+        @test = ((group.count(entry) > 0) ○ (str.contains(source.path, CHECKS) == yes) ○ (smoke == no))
+        ((test == yes) ○ (firm == no)) {
+            told_at(source.path, entry, texts.test_blind(group.get(node_ops.location(entry), 0)))
+        }
+        out none
+    }
+
+    skill sham_advice(own) {
+        names = []
+        advice = []
+        drum (sources) {
+            @source = group.get(sources, beat)
+            @tree = source.ast
+            drum (group.count(tree) - 1) {
+                @found = skills_in(group.get(tree, beat + 1))
+                drum (found) {
+                    names = group.add(names, node_ops.part(group.get(found, beat), 1))
+                }
+            }
+        }
+        drum (sources) {
+            @source = group.get(sources, beat)
+            (group.contains(own, source.path) == yes) {
+                file_judged(source)
+            }
+        }
+        out advice
+    }
+}
