@@ -1,0 +1,209 @@
+-- breath — код не слипается (закон 32, решение автора 02.01.2027, ZEP-236): пустая строка
+-- отделяет одну мысль от другой; больше LIMIT шагов подряд без неё — нарушение.
+--
+-- Шаг — одна инструкция блока, сколько бы строк она ни заняла. Цикл или развилка — один шаг,
+-- у их тел свой счёт. Ветки pick, поля литерала и элементы списка — не инструкции, в счёт не идут.
+-- Граница — пустая строка прямо над шагом: комментариев внутри кода в языке нет.
+--
+-- Breath { sources } — все файлы программы:
+--     breath_advice(own) -> советы (Diagnostic с местом) по файлам, чьи пути в own: один
+--         skill_solid на навык, размер — шагов в самом длинном куске; имя — Box.навык,
+--         program или Box.событие@СОСТОЯНИЕ (событие машины с телом)
+-- Внутри: Piece — кусок: строка первого шага и сколько шагов;
+--     first_line(node) -> строка, где узел начинается: место вызова — его скобка, а не имя;
+--     parted(line, lines) -> yes, если над строкой пусто;
+--     longest_piece(block, lines) -> самый длинный кусок блока; longest_in(node, lines) -> то же
+--     вместе с вложенными блоками; body_judged — приговор одному телу; events_judged — событиям машин
+-- generated не судится; дерево без мест (Architect { locations = no }) — тоже: строк не найти
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.report.border
+use compiler.architect.measure
+use compiler.architect.trunk
+
+LIMIT = 4
+ENTRY = "program"
+
+Breath = Box {
+    sources = [],
+    advice = [],
+    node_ops = Nodes {},
+    stem = Trunk {},
+    texts = Border {}
+
+    Piece = Box {
+        line = 0,
+        size = 0
+    }
+
+    skill first_line(node) {
+        @place = node_ops.location(node)
+        @line = group.get(place, 0)
+        @parts = node_ops.children(node)
+
+        (group.count(parts) > 0) {
+            @inner = first_line(group.get(parts, 0))
+            @earlier = ((inner > 0) ○ (inner < line))
+
+            ((line == 0) ○○ (earlier == yes)) {
+                out inner
+            }
+        }
+
+        out line
+    }
+
+    skill parted(line, lines) {
+        (line < 2) {
+            out yes
+        }
+
+        @above = str.trimmed(group.get(lines, line - 2))
+        out (str.bytes(above) == 0)
+    }
+
+    skill longest_piece(block, lines) {
+        @steps = node_ops.children(block)
+        @longest = Piece {}
+        @current = Piece {}
+
+        drum (steps) {
+            @line = first_line(group.get(steps, beat))
+
+            ((beat == 0) ○○ (parted(line, lines) == yes)) {
+                current = Piece {
+                    line = line
+                }
+            }
+
+            current.size = current.size + 1
+
+            (current.size > longest.size) {
+                longest = current
+            }
+        }
+
+        out longest
+    }
+
+    skill longest_in(node, lines) {
+        @longest = Piece {}
+
+        (node_ops.tag(node) == "block") {
+            longest = longest_piece(node, lines)
+        }
+
+        @parts = node_ops.children(node)
+
+        drum (parts) {
+            @inner = longest_in(group.get(parts, beat), lines)
+
+            (inner.size > longest.size) {
+                longest = inner
+            }
+        }
+
+        out longest
+    }
+
+    skill body_judged(path, lines, name, body) {
+        @longest = longest_in(body, lines)
+
+        (longest.size > LIMIT) {
+            @said = texts.skill_solid(longest.line, name, longest.size, LIMIT)
+            advice = group.add(advice, said.placed_at(path, longest.line, 1))
+        }
+
+        out none
+    }
+
+    skill events_judged(path, lines, node, owner) {
+        @plain = node_ops.plain(node)
+        @kind = group.get(plain, 0)
+
+        pick {
+            (kind == "box") {
+                @name = group.get(plain, 1)
+
+                drum (group.count(plain) - 2) {
+                    events_judged(path, lines, group.get(plain, beat + 2), name)
+                }
+            }
+            (kind == "machine") {
+                drum (group.count(plain) - 2) {
+                    state_judged(path, lines, group.get(plain, beat + 2), owner)
+                }
+            }
+        }
+
+        out none
+    }
+
+    skill state_judged(path, lines, state, owner) {
+        @plain = node_ops.plain(state)
+        @room = group.get(plain, 1)
+
+        drum (group.count(plain) - 3) {
+            @member = group.get(plain, beat + 3)
+
+            (node_ops.tag(member) == "event") {
+                @event = node_ops.part(member, 1)
+                body_judged(path, lines, "{owner}.{event}@{room}", node_ops.part(member, 4))
+            }
+        }
+
+        out none
+    }
+
+    skill skills_judged(path, lines, node) {
+        @found = stem.skills_in(node, "")
+
+        drum (found) {
+            @one = group.get(found, beat)
+            @name = node_ops.part(one.node, 1)
+
+            (str.bytes(one.owner) > 0) {
+                name = "{one.owner}.{name}"
+            }
+
+            body_judged(path, lines, name, node_ops.part(one.node, 3))
+        }
+
+        out none
+    }
+
+    skill file_judged(source) {
+        @lines = str.lines(source.text)
+        @tree = source.ast
+
+        drum (group.count(tree) - 1) {
+            @node = group.get(tree, beat + 1)
+
+            (node_ops.tag(node) == "entry") {
+                body_judged(source.path, lines, ENTRY, node_ops.part(node, 2))
+            }
+
+            skills_judged(source.path, lines, node)
+            events_judged(source.path, lines, node, "")
+        }
+
+        out none
+    }
+
+    skill breath_advice(own) {
+        advice = []
+
+        drum (sources) {
+            @source = group.get(sources, beat)
+            @handwritten = (str.contains(source.path, measure.GENERATED) == no)
+
+            ((handwritten == yes) ○ (group.contains(own, source.path) == yes)) {
+                file_judged(source)
+            }
+        }
+
+        out advice
+    }
+}
