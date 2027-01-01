@@ -1,0 +1,277 @@
+-- automaton — спрятанный автомат (закон 8, решение автора 02.01.2027, ZEP-236): поле хранит
+-- состояние, а навык сам проверяет, где он, и сам переводит дальше. Такое место — machine:
+-- переходы в одном месте, а неверный шаг — ошибка ForbiddenStep.
+--
+-- Automaton { sources } — все файлы программы:
+--     automaton_advice(own) -> советы (Diagnostic с местом) по файлам, чьи пути в own: один
+--         automaton_hidden на поле, имя — Box.поле, размер — сколько переходов с проверкой
+-- Нарушение — у поля от LEAST разных постоянных значений, и навык сначала сравнил поле (или
+-- свою копию: @phase = frame.phase) с постоянным, а ниже записал в поле постоянное. Запись без
+-- проверки и два значения — чисто.
+-- Внутри: Field — поле с постоянным началом: owner — Box, values — значения, moves — места
+--     переходов; Copy — локальное имя поля и откуда оно; constant(node) -> запись значения: строка или имя
+--     БОЛЬШИМИ (константа, вариант enum) без пути: Phase.WAIT и Web.Phase.WAIT — одно; у
+--     прочего — ""; fields_in(node) -> поля узла, вложенные Box — тоже; field_at(path, owner) ->
+--     [поле] или []: голое имя — поле своего Box, через точку — любого Box файла; asked_at — то
+--     же, но сначала среди копий; fields_compared(node, owner) -> поля, которые узел сравнил с
+--     постоянным; moves_followed(node, owner, seen) -> seen с новыми проверками; записи по пути
+--     отмечает move_written
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.report.border
+use compiler.architect.trunk
+
+LEAST = 3
+
+Automaton = Box {
+    sources = [],
+    advice = [],
+    fields = [],
+    copies = [],
+    node_ops = Nodes {},
+    stem = Trunk {},
+    texts = Border {}
+
+    Field = Box {
+        owner = "",
+        name = "",
+        values = [],
+        moves = []
+    }
+
+    Copy = Box {
+        name = "",
+        origin = []
+    }
+
+    skill constant(node) {
+        @plain = node_ops.plain(node)
+        @kind = group.get(plain, 0)
+
+        (kind == "string") {
+            @text = group.get(plain, 1)
+            out "«{text}»"
+        }
+
+        (kind == "path") {
+            @last = group.get(plain, group.count(plain) - 1)
+
+            (last == str.upper(last)) {
+                out last
+            }
+        }
+
+        out ""
+    }
+
+    skill fields_in(node) {
+        @plain = node_ops.plain(node)
+        @found = []
+
+        (group.get(plain, 0) == "box") {
+            @box = group.get(plain, 1)
+
+            drum (group.count(plain) - 2) {
+                @member = group.get(plain, beat + 2)
+                @first = ""
+
+                (node_ops.tag(member) == "field") {
+                    first = constant(node_ops.part(member, 2))
+                }
+
+                (str.bytes(first) > 0) {
+                    @field = Field {
+                        owner = box,
+                        name = node_ops.part(member, 1),
+                        values = [first]
+                    }
+                    found = group.add(found, field)
+                }
+
+                found = group.concat(found, fields_in(member))
+            }
+        }
+
+        out found
+    }
+
+    skill field_at(path, owner) {
+        @plain = node_ops.plain(path)
+        @bare = (group.count(plain) == 2)
+        @last = group.get(plain, group.count(plain) - 1)
+
+        (group.get(plain, 0) == "path") {
+            drum (fields) {
+                @field = group.get(fields, beat)
+                @near = ((bare == no) ○○ (field.owner == owner))
+
+                ((near == yes) ○ (field.name == last)) {
+                    out [field]
+                }
+            }
+        }
+
+        out []
+    }
+
+    skill asked_at(path, owner) {
+        @plain = node_ops.plain(path)
+
+        drum (copies) {
+            @copy = group.get(copies, beat)
+            @bare = (group.count(plain) == 2)
+
+            ((bare == yes) ○ (group.get(plain, 1) == copy.name)) {
+                out field_at(copy.origin, owner)
+            }
+        }
+
+        out field_at(path, owner)
+    }
+
+    skill copy_kept(node, owner) {
+        (node_ops.tag(node) == "var") {
+            @origin = node_ops.part(node, 2)
+            @held = field_at(origin, owner)
+
+            drum (held) {
+                @copy = Copy {
+                    name = node_ops.part(node, 1),
+                    origin = origin
+                }
+                copies = group.add(copies, copy)
+            }
+        }
+
+        out none
+    }
+
+    skill fields_compared(node, owner) {
+        @plain = node_ops.plain(node)
+        @kind = group.get(plain, 0)
+
+        (kind == "switch") {
+            out asked_at(group.get(plain, 1), owner)
+        }
+
+        ((kind == "binary") ○ (group.get(plain, 1) == "==")) {
+            (str.bytes(constant(group.get(plain, 3))) > 0) {
+                out asked_at(group.get(plain, 2), owner)
+            }
+        }
+
+        out []
+    }
+
+    skill move_written(field, value, place, seen) {
+        (group.contains(field.values, value) == no) {
+            field.values = group.add(field.values, value)
+        }
+
+        (group.contains(seen, "{field.owner}.{field.name}") == yes) {
+            field.moves = group.add(field.moves, place)
+        }
+
+        out none
+    }
+
+    skill target_of(node, owner) {
+        @kind = node_ops.tag(node)
+
+        (kind == "assign") {
+            out field_at(["path", node_ops.part(node, 1)], owner)
+        }
+
+        (kind == "field-assign") {
+            out field_at(node_ops.part(node, 1), owner)
+        }
+
+        out []
+    }
+
+    skill moves_followed(node, owner, seen) {
+        @passed = seen
+        @asked = fields_compared(node, owner)
+
+        drum (asked) {
+            @one = group.get(asked, beat)
+            passed = group.add(passed, "{one.owner}.{one.name}")
+        }
+
+        @parts = node_ops.children(node)
+
+        drum (parts) {
+            passed = moves_followed(group.get(parts, beat), owner, passed)
+        }
+
+        copy_kept(node, owner)
+        @targets = target_of(node, owner)
+
+        drum (targets) {
+            @value = constant(node_ops.part(node, 2))
+
+            (str.bytes(value) > 0) {
+                move_written(group.get(targets, beat), value, node_ops.location(node), passed)
+            }
+        }
+
+        out passed
+    }
+
+    skill file_walked(tree) {
+        fields = []
+
+        drum (group.count(tree) - 1) {
+            fields = group.concat(fields, fields_in(group.get(tree, beat + 1)))
+        }
+
+        drum (group.count(tree) - 1) {
+            @bodies = stem.bodies_in(group.get(tree, beat + 1))
+
+            drum (bodies) {
+                @body = group.get(bodies, beat)
+                @names = str.split(body.name, ".")
+
+                copies = []
+                moves_followed(body.block, group.get(names, 0), [])
+            }
+        }
+
+        out none
+    }
+
+    skill automaton_advice(own) {
+        advice = []
+
+        drum (sources) {
+            @source = group.get(sources, beat)
+
+            (group.contains(own, source.path) == yes) {
+                file_walked(source.ast)
+                fields_told(source.path)
+            }
+        }
+
+        out advice
+    }
+
+    skill fields_told(path) {
+        drum (fields) {
+            @field = group.get(fields, beat)
+            @moves = group.count(field.moves)
+            @values = group.count(field.values)
+
+            ((moves > 0) ○ (values >= LEAST)) {
+                @place = group.get(field.moves, 0)
+                @line = group.get(place, 0)
+                @said = texts.automaton_hidden(line, "{field.owner}.{field.name}", values, moves)
+
+                advice = group.add(advice, said.placed_at(path, line, group.get(place, 1)))
+            }
+        }
+
+        out none
+    }
+}
