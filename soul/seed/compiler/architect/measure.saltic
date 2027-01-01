@@ -2,15 +2,20 @@
 -- архитектора во всех трёх репозиториях, а не только лимитами языка): навык вне Box
 -- (закон 9 «навык всегда чей-то»; модули core.* и io.* — API языка, им можно), вывод
 -- в никуда MUTE (закон 3; комментарии не в счёт), больше
--- CODE_LIMIT строк кода (закон 12), шапка длиннее HEAD_LIMIT строк (закон 13). Ловится
+-- CODE_LIMIT строк кода и ступени файла (закон 12), шапка длиннее HEAD_LIMIT строк (закон 13),
+-- навык длиннее SKILL_LONG и SKILL_WALL (закон 29, 25.12.2026, норма 4–16 — 01.01.2027). Ловится
 -- по строкам файла, как «пиши столбиком» и тавтология.
 --
--- Measure — без полей:
+-- Measure { root, package } — root — корень проекта, package — yes: проект — пакет реестра (passport.json в корне):
 --     measure_advice(path, text, module) -> советы файла (Diagnostic с местом)
 --     code_lines(lines) -> строк кода: не пустых и не комментариев
 --     header_lines(lines) -> строк шапки: комментарии подряд с первой строки
---     free(module) -> yes, если модулю можно навыки вне Box (core, io и их дети)
--- MUTE — путь, куда вывод пропадает; CODE_LIMIT, HEAD_LIMIT — пределы законов 12 и 13; FREE — корни API языка; GENERATED —
+--     free(path, module) -> yes, если модулю можно навыки вне Box (core, io и их дети)
+--     file_sizes / skill_sizes / mutes / orphans(path, lines) -> советы по одной мерке
+--     skill_name(line) -> имя навыка из его строки
+-- Внутри: skill_sized — мера одного навыка (тело без строки skill и скобки); excused(path, lines, name) ->
+--     yes, если в шапке строка «цельный алгоритм имя: причина» — только в ядре и реестре
+-- FILE_STEPS — ступени файла; MUTE — путь, куда вывод пропадает; CODE_LIMIT, HEAD_LIMIT — пределы законов 12 и 13; FREE — корни API языка; GENERATED —
 --     область сгенерированного: лимиту строк кода не подчиняется (канон 0011)
 
 use core.str
@@ -22,8 +27,20 @@ CODE_LIMIT = 512
 HEAD_LIMIT = 32
 FREE = ["core", "io"]
 GENERATED = "/generated/"
+FILE_STEPS = [32, 64, 128, 256]
+SKILL = "skill "
+INDENT = 4
+SKILL_LONG = 32
+SKILL_WALL = 64
+WHOLE = "-- цельный алгоритм"
+KERNEL = "soul/seed/core/"
+REGISTRY = "registry/"
 
 Measure = Box {
+    root = ".",
+    package = no,
+    texts = Building {}
+
     skill code_lines(lines) {
         @count = 0
         drum (lines) {
@@ -46,10 +63,17 @@ Measure = Box {
         out count
     }
 
-    skill free(module) {
+    skill free(path, module) {
+        @relative = str.without_prefix(path, "./")
         drum (FREE) {
-            @root = group.get(FREE, beat)
-            ((module == root) ○○ (str.starts_with(module, "{root}.") == yes)) {
+            @corner = group.get(FREE, beat)
+            (str.starts_with(relative, "soul/seed/{corner}/") == yes) {
+                out yes
+            }
+        }
+        drum (FREE) {
+            @corner_2 = group.get(FREE, beat)
+            ((module == corner_2) ○○ (str.starts_with(module, "{corner_2}.") == yes)) {
                 out yes
             }
         }
@@ -57,20 +81,47 @@ Measure = Box {
     }
 
     skill measure_advice(path, text, module) {
-        @advice = []
-        @texts = Building {}
         @lines = str.lines(text)
+        @advice = group.concat(file_sizes(path, lines), mutes(path, lines))
+        (str.contains(path, GENERATED) == no) {
+            advice = group.concat(advice, skill_sizes(path, lines))
+        }
+        (free(path, module) == yes) {
+            out advice
+        }
+        out group.concat(advice, orphans(path, lines))
+    }
+
+    skill file_sizes(path, lines) {
+        @advice = []
         @head = header_lines(lines)
         (head > HEAD_LIMIT) {
             @long = texts.header_long(head)
             advice = group.add(advice, long.placed_at(path, 1, 1))
         }
-        @code = code_lines(lines)
-        @generated = str.contains(path, GENERATED)
-        ((code > CODE_LIMIT) ○ (generated == no)) {
-            @big = texts.file_long(code)
-            advice = group.add(advice, big.placed_at(path, 1, 1))
+        (str.contains(path, GENERATED) == yes) {
+            out advice
         }
+        @code = code_lines(lines)
+        (code > CODE_LIMIT) {
+            @big = texts.file_long(code)
+            out group.add(advice, big.placed_at(path, 1, 1))
+        }
+        @step = 0
+        drum (FILE_STEPS) {
+            (code > group.get(FILE_STEPS, beat)) {
+                step = group.get(FILE_STEPS, beat)
+            }
+        }
+        (step > 0) {
+            @asked = texts.file_step(step)
+            advice = group.add(advice, asked.placed_at(path, 1, 1))
+        }
+        out advice
+    }
+
+    skill mutes(path, lines) {
+        @advice = []
         drum (lines) {
             @row = group.get(lines, beat)
             @comment = str.starts_with(str.trimmed(row), "--")
@@ -79,18 +130,92 @@ Measure = Box {
                 advice = group.add(advice, silenced.placed_at(path, beat + 1, 1))
             }
         }
-        (free(module) == yes) {
-            out advice
-        }
+        out advice
+    }
+
+    skill orphans(path, lines) {
+        @advice = []
         drum (lines) {
             @line = group.get(lines, beat)
-            (str.starts_with(line, "skill ") == yes) {
-                @rest = str.slice(line, 6, str.bytes(line))
-                @name = group.get(str.split(rest, "("), 0)
-                @orphan = texts.skill_free(name)
+            (str.starts_with(line, SKILL) == yes) {
+                @orphan = texts.skill_free(skill_name(line))
                 advice = group.add(advice, orphan.placed_at(path, beat + 1, 1))
             }
         }
         out advice
+    }
+
+    skill skill_name(line) {
+        @rest = str.without_prefix(line, SKILL)
+        out group.get(str.split(rest, "("), 0)
+    }
+
+    skill skill_sizes(path, lines) {
+        @advice = []
+        @owners = []
+        @from = -1
+        @closing = ""
+        drum (lines) {
+            @line = group.get(lines, beat)
+            @bare = str.trimmed(line)
+            @opens = str.ends_with(bare, "\{")
+            @starts = ((opens == yes) ○ (str.starts_with(bare, SKILL) == yes))
+            ((from < 0) ○ (starts == yes)) {
+                from = beat
+                closing = str.concat(str.slice(line, 0, str.find(line, SKILL, 0)), "\}")
+            }
+            ((from < 0) ○ (opens == yes) ○ (starts == no)) {
+                @depth = str.find(line, bare, 0) / INDENT
+                (depth > group.count(owners)) {
+                    depth = group.count(owners)
+                }
+                owners = group.add(group.slice(owners, 0, depth), group.get(str.split(bare, " "), 0))
+            }
+            ((from >= 0) ○ (line == closing)) {
+                advice = group.concat(advice, skill_sized(path, lines, from, beat, owners))
+                from = -1
+            }
+        }
+        out advice
+    }
+
+    skill skill_sized(path, lines, from, end, owners) {
+        @count = code_lines(group.slice(lines, from + 1, end))
+        ((count > SKILL_LONG) == no) {
+            out []
+        }
+        @line = group.get(lines, from)
+        @name = skill_name(str.trimmed(line))
+        (excused(path, lines, name) == yes) {
+            out []
+        }
+        @depth = str.find(line, SKILL, 0) / INDENT
+        ((depth > 0) ○ (group.count(owners) >= depth)) {
+            @owner = group.get(owners, depth - 1)
+            name = "{owner}.{name}"
+        }
+        @said = texts.skill_long(name, count)
+        (count > SKILL_WALL) {
+            said = texts.skill_wall(name, count)
+        }
+        out [said.placed_at(path, from + 1, 1)]
+    }
+
+    skill excused(path, lines, name) {
+        @relative = str.without_prefix(str.without_prefix(path, "{root}/"), "./")
+        @kernel = str.starts_with(relative, KERNEL)
+        @registry = str.starts_with(relative, REGISTRY)
+        ((package == no) ○ (kernel == no) ○ (registry == no)) {
+            out no
+        }
+        @mark = "{WHOLE} {name}:"
+        drum (header_lines(lines)) {
+            @line = group.get(lines, beat)
+            (str.starts_with(line, mark) == yes) {
+                @reason = str.trimmed(str.without_prefix(line, mark))
+                out (str.bytes(reason) > 0)
+            }
+        }
+        out no
     }
 }
