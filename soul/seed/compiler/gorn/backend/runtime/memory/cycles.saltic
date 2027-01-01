@@ -7,6 +7,10 @@
 -- (рёбер нет или держит не объект). Пришли в сам Box — ERROR_CYCLE_FORBIDDEN. Колец
 -- до записи нет, поэтому подъём конечен: шагов не больше глубины Box.
 --
+-- Комната машины держит вещи через свою запись (ROOM_KIND), подъём идёт и через неё
+-- (ZEP-469). Список удержанного помнит и то, чего на полках уже нет (до сжатия), поэтому
+-- круг через комнату подтверждает спуск: он читает полки, как есть.
+--
 -- Спуск (emit_descent): у строки и группы хозяев бывает несколько — на такой развилке
 -- вверх идти некуда, и обход в ширину ищет Box под новым значением. Предела по числу
 -- объектов нет: очередь пар (объект, слово-тень) лежит над HEAP_TOP (и над списком
@@ -24,7 +28,8 @@
 -- минус объект, rt_reach_limit — конец тени (0 — тени нет).
 -- Команды — методами billet.executor (договор backend).
 --
--- emit_store_visit_reach(billet) — посетитель обхода
+-- emit_store_visit_reach(billet) — посетитель обхода; kept_pointer(billet, skip) — ARG7
+--     указывает в хранилище, полки комнаты тоже -> SCRATCH2 адрес
 -- emit_cycle_reach(billet) — rt_cycle_reach: emit_climb, на развилке emit_descent
 -- Спуск по шагам: emit_queue (кадр и место очереди), emit_old_front (старый фронт и
 --     новое значение в очередь), emit_scan (обход), emit_unmark (снять пометки)
@@ -46,11 +51,21 @@ Cycles = Box {
     walks = Walk {},
     cell_kit = Cell {}
 
+    skill kept_pointer(billet, skip) {
+        @executor = billet.executor
+        walks.emit_pointer_address(billet, skip)
+        executor.branch_less_unsigned(backend.SCRATCH2, backend.STORE_BOTTOM, skip)
+
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.STORE_TOP_LABEL)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH2, backend.SCRATCH1, skip)
+        out none
+    }
+
     skill emit_store_visit_reach(billet) {
         @executor = billet.executor
         @words = billet.words
         executor.label("rt_store_visit_reach")
-        walks.emit_store_pointer(billet, ".L_visit_reach_done")
+        kept_pointer(billet, ".L_visit_reach_done")
         cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.REACH_BOX_LABEL)
         executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, ".L_visit_reach_other")
         executor.load_address(backend.SCRATCH1, walk.REACH_FOUND_LABEL, 0)
@@ -96,7 +111,7 @@ Cycles = Box {
         @executor = billet.executor
         @words = billet.words
         executor.load(backend.ARG7, backend.ARG5, words.bytes)
-        walks.emit_store_pointer(billet, ".L_reach_bare")
+        kept_pointer(billet, ".L_reach_bare")
         executor.load32(backend.SCRATCH0, backend.SCRATCH2, abi.OBJECT_HEADER_KIND_OFFSET)
         executor.load32(backend.SCRATCH1, backend.ERROR, abi.OBJECT_HEADER_KIND_OFFSET)
         executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, ".L_reach_bare")
@@ -134,7 +149,15 @@ Cycles = Box {
     skill emit_climb(billet) {
         @executor = billet.executor
         executor.move(backend.SCRATCH2, backend.ERROR)
+        executor.load_immediate(backend.SCRATCH4, 0)
         executor.label(".L_climb_up")
+
+        executor.load32(backend.SCRATCH1, backend.SCRATCH2, abi.OBJECT_HEADER_KIND_OFFSET)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, -model.ROOM_KIND)
+        executor.branch_nonzero(backend.SCRATCH1, ".L_climb_object")
+
+        executor.load_immediate(backend.SCRATCH4, 1)
+        executor.label(".L_climb_object")
 
         executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
         walks.emit_count(billet, backend.SCRATCH1, backend.SCRATCH3)
@@ -147,6 +170,7 @@ Cycles = Box {
         executor.branch_zero(backend.SCRATCH2, ".L_climb_clear")
         executor.branch_not_equal(backend.SCRATCH2, backend.ERROR, ".L_climb_up")
 
+        executor.branch_nonzero(backend.SCRATCH4, ".L_climb_fork")
         executor.jump(".L_reach_cycle")
         executor.label(".L_climb_clear")
         executor.jump(".L_reach_ok")

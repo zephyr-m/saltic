@@ -27,6 +27,8 @@
 --     MemoryExhausted, CycleForbidden — вызывающему; кадр SET_*
 -- emit_edges_returned(billet) — отказ (код в ERROR): новое отдаёт ребро, Box, бывший до
 --     записи отпущенным, снова отпущен — граф тот же, что до записи
+-- emit_room_unchanged(billet, write) — значение легло на полки, а нового комната не
+--     удержала: кольцу взяться неоткуда, сразу write
 -- emit_missing_field(billet) — rt_missing_field: ERROR_MISSING_FIELD; emit_empty_touched — rt_empty_touched:
 --     ERROR_EMPTY_TOUCHED; only_box(billet, label) — у rt_box_get / rt_box_set: VALUE не Box — none → EmptyTouched, иначе MissingField
 
@@ -46,7 +48,7 @@ BOX_LIFT = "rt_box_lift"
 MISSING_FIELD = "rt_missing_field"
 EMPTY_TOUCHED = "rt_empty_touched"
 BOX_ROLE = backend.SCRATCH2
-SET_FRAME_WORDS = 8
+SET_FRAME_WORDS = 10
 SET_BOX = 0
 SET_CELL = 1
 SET_VALUE = 2
@@ -54,6 +56,8 @@ SET_NEW = 3
 SET_OLD = 4
 SET_RELEASED = 5
 SET_RETURN = 7
+SET_ROOM = 8
+SET_HELD = 9
 
 Members = Box {
     endings = Tails {},
@@ -303,7 +307,9 @@ Members = Box {
         executor.call("rt_store_unrelease")
 
         executor.load(backend.ARG7, backend.STACK, w * SET_NEW)
-        walks.emit_store_pointer(billet, write)
+        @on_shelf = billet.fresh_label("box_set_shelf")
+        @ring = billet.fresh_label("box_set_ring")
+        walks.emit_store_pointer(billet, on_shelf)
 
         executor.move(backend.VALUE, backend.SCRATCH2)
         executor.load(backend.ERROR, backend.STACK, w * SET_BOX)
@@ -311,6 +317,11 @@ Members = Box {
 
         cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.MOVE_OUTSIDE_LABEL)
         executor.branch_zero(backend.SCRATCH1, write)
+        executor.jump(ring)
+
+        executor.label(on_shelf)
+        emit_room_unchanged(billet, write)
+        executor.label(ring)
 
         executor.load(backend.VALUE, backend.STACK, w * SET_NEW)
         executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
@@ -346,8 +357,30 @@ Members = Box {
         executor.call("rt_store_abandon")
         executor.label(returned)
 
+        @forgotten = billet.fresh_label("box_set_forgotten")
+        executor.load(backend.VALUE, backend.STACK, w * SET_ROOM)
+        executor.branch_zero(backend.VALUE, forgotten)
+
+        executor.load(backend.ARG2, backend.STACK, w * SET_HELD)
+        executor.call("rt_room_forget")
+        executor.label(forgotten)
+
         executor.load_immediate(backend.VALUE, 0)
         executor.load(backend.ERROR, backend.STACK, w * SET_VALUE)
+        out none
+    }
+
+    skill emit_room_unchanged(billet, write) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+
+        executor.load(backend.SCRATCH1, backend.STACK, w * SET_ROOM)
+        executor.branch_zero(backend.SCRATCH1, write)
+
+        executor.load(backend.SCRATCH0, backend.SCRATCH1, words.payload + w * shelf.HELD)
+        executor.load(backend.SCRATCH1, backend.STACK, w * SET_HELD)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, write)
         out none
     }
 
@@ -357,6 +390,8 @@ Members = Box {
         @w = words.bytes
         @slot = words.payload + words.box_fields + words.box_field_value
         @stored = billet.fresh_label("box_set_stored")
+        executor.store_zero(backend.STACK, w * SET_ROOM)
+
         executor.load(backend.SCRATCH3, backend.STACK, w * SET_BOX)
         executor.load(backend.ARG7, backend.SCRATCH3, slot)
         walks.emit_store_pointer(billet, stored)
@@ -371,6 +406,11 @@ Members = Box {
         executor.load(backend.SCRATCH0, backend.SCRATCH2, words.payload + w * shelf.THINGS)
         executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.shift + 1)
         executor.branch_less_unsigned(backend.SCRATCH0, backend.SCRATCH1, stored)
+
+        executor.store(backend.SCRATCH2, backend.STACK, w * SET_ROOM)
+        executor.load(backend.SCRATCH0, backend.SCRATCH2, words.payload + w * shelf.HELD)
+        executor.store(backend.SCRATCH0, backend.STACK, w * SET_HELD)
+
         cell_kit.cell_store(executor, backend.SCRATCH2, backend.SCRATCH1, walk.ROOM_NOW_LABEL)
         executor.load(backend.VALUE, backend.STACK, w * SET_VALUE)
         executor.call("rt_room_put")

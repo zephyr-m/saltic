@@ -1,0 +1,173 @@
+-- room — кольцо через комнату машины (memory/cycles, ZEP-469). Вещь лежит в группе на полке
+-- комнаты хозяина Shop и ссылается на него: shop → комната → items → вещь → shop. Ловится и
+-- когда ссылка пишется после полки, и когда до; после отказа комната прежняя. Законное не
+-- задето: ссылка на чужого хозяина, на своего после выхода из комнаты и после того, как вещь
+-- сняли с полки. Отказы не копят память: TURNS колец — хранилище прежнее.
+--
+-- Thing { child, name }, Shop — хозяин с машиной Door: OPEN держит items
+-- tied(thing, target) — запись в долгое поле; opened(thing) — Shop с вещью на полке
+-- caught_rings(turns) — по кольцу на оборот: сколько поймано и рост хранилища в байтах
+-- CASES — случаи; run(exam, name) — один случай, чужое имя — ничего
+-- Room — хозяин навыков файла; зовёт tests.memory.cycles
+
+use core.mem
+use core.group
+
+CASES = ["вещь комнаты держит хозяина", "в комнату кладут держателя хозяина", "вещь много раз на полке", "вещь держит чужого хозяина", "из комнаты вышли", "вещь сняли с полки", "кольца не копят память"]
+TURNS = 5000
+MANY = 100
+PASSED = "прошло"
+RING = "CycleForbidden"
+
+Room = Box {
+    Thing = Box {
+        child = none,
+        name = ""
+    }
+
+    Shop = Box {
+        state = Door.SHUT
+
+        Door = machine {
+            SHUT {
+                open => OPEN
+            }
+            OPEN {
+                items = [],
+                shut => SHUT
+
+                skill hold(thing) {
+                    items = group.add(items, thing)
+                    out group.count(items)
+                }
+                skill clear() {
+                    items = []
+                    out none
+                }
+                skill count() {
+                    out group.count(items)
+                }
+            }
+        }
+    }
+
+    skill tied(thing, target) {
+        thing.child = target
+        out PASSED
+    }
+
+    skill opened(thing) {
+        @shop = Shop {}
+        shop.open()
+        shop.hold(thing)
+        out shop
+    }
+
+    skill tied_after(exam) {
+        @thing = Thing {}
+        @shop = opened(thing)
+        @seen = tied(thing, shop) rescue |err| { "{err}" }
+        exam.equal("после полки: кольцо поймано", seen, RING)
+
+        @again = tied(thing, shop) rescue |err| { "{err}" }
+        exam.equal("после полки: отказ повторяется", again, RING)
+        out exam.equal("после полки: поле не записано", thing.child, none)
+    }
+
+    skill tied_before(exam) {
+        @thing = Thing {}
+        @shop = opened(Thing {})
+        tied(thing, shop)
+
+        @seen = held(shop, thing) rescue |err| { "{err}" }
+        exam.equal("до полки: кольцо поймано", seen, RING)
+        exam.equal("до полки: в комнате прежнее", shop.count(), 1)
+
+        exam.equal("до полки: комната жива", held(shop, Thing {}), 2)
+        tied(thing, none)
+        out exam.equal("до полки: отвязали — можно", held(shop, thing), 3)
+    }
+
+    skill held(shop, thing) {
+        out shop.hold(thing)
+    }
+
+    skill crowded(exam) {
+        @thing = Thing {}
+        @shop = opened(thing)
+
+        drum (MANY) {
+            shop.hold(Thing {})
+        }
+
+        @seen = tied(thing, shop) rescue |err| { "{err}" }
+        out exam.equal("много раз: кольцо поймано", seen, RING)
+    }
+
+    skill lawful(exam, name) {
+        @thing = Thing {}
+        @shop = opened(thing)
+        @target = shop
+
+        pick {
+            (name == "вещь держит чужого хозяина") {
+                target = opened(Thing {})
+            }
+            (name == "из комнаты вышли") {
+                shop.shut()
+            }
+            (name == "вещь сняли с полки") {
+                shop.clear()
+            }
+        }
+
+        @seen = tied(thing, target) rescue |err| { "{err}" }
+        out exam.equal("{name}: без ошибки", seen, PASSED)
+    }
+
+    skill one_ring(n) {
+        @thing = Thing {
+            name = "вещь {n}"
+        }
+        @shop = opened(thing)
+        out tied(thing, shop)
+    }
+
+    skill caught_rings(turns) {
+        @before = mem.heap(1)
+        @caught = 0
+
+        drum (turns) {
+            @seen = one_ring(beat) rescue |err| { "{err}" }
+
+            (seen == RING) {
+                caught = caught + 1
+            }
+        }
+
+        @grown = mem.heap(1) - before
+        out "{caught} поймано, рост {grown}"
+    }
+
+    skill run(exam, name) {
+        pick {
+            (name == "вещь комнаты держит хозяина") {
+                tied_after(exam)
+            }
+            (name == "в комнату кладут держателя хозяина") {
+                tied_before(exam)
+            }
+            (name == "вещь много раз на полке") {
+                crowded(exam)
+            }
+            (name == "кольца не копят память") {
+                caught_rings(1)
+                exam.equal(name, caught_rings(TURNS), "{TURNS} поймано, рост 0")
+            }
+            (group.contains(CASES, name) == yes) {
+                lawful(exam, name)
+            }
+        }
+        out none
+    }
+}
