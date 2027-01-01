@@ -24,13 +24,27 @@ Saltic делается одним автором для себя и своих 
 
 ## В цифрах
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/numbers/radar-dark.svg">
+    <img src="docs/numbers/radar-light.svg" alt="Saltic относительно C: вызовы, массивы, мелкие объекты, память, сборка, запуск, размер" width="680">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/numbers/trend-dark.svg">
+    <img src="docs/numbers/trend-light.svg" alt="Скорость Saltic по замерам, во сколько раз медленнее C" width="680">
+  </picture>
+</p>
+
 - Самосборка родным x86-64 — **34 с и 168 МБ**, компилятор — 2,7 МБ
   (global-check 22.11.2026). Неподвижная точка: второе и третье поколения
   компилятора совпадают байт в байт (rv64, arm64; полка x86-64).
 - **15 ключевых слов** (у Lua — 22, у Go — 25, у C — 32).
-- fib(40) на родном x86-64 — 1,30 с (22.11.2026; 06.11.2026 было 0,88 с).
-  Таблицы среди других языков и методика —
-  [docs/numbers/BENCHMARKS.md](docs/numbers/BENCHMARKS.md).
+
+Картинки рисует `just bench` после каждого замера. Таблицы среди других языков
+и методика — [docs/numbers/BENCHMARKS.md](docs/numbers/BENCHMARKS.md).
 
 ## Как выглядит
 

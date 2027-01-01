@@ -47,7 +47,8 @@ workbench/
 
 | Программа | Что делает |
 |---|---|
-| `bench.saltic` | `just bench`: таблица лидеров по скорости — задачи из `docs/numbers/benchmarks` на Saltic и на всех языках, что есть на машине; лучшее из 3 запусков, пик памяти, вывод сверен с Си -O2. Итог — `.cache/build/workbench/bench.md` |
+| `bench.saltic` | `just leaders`: таблица лидеров по скорости — задачи из `docs/numbers/benchmarks` на Saltic и на всех языках, что есть на машине; лучшее из 3 запусков, пик памяти, вывод сверен с Си -O2. Итог — `.cache/build/workbench/bench.md` |
+| `axes/main.saltic` | `just bench [папка]`: оси языка — вызовы, массивы, мелкие объекты, память, сборка, запуск, размер рядом с C -O2. Строки — в `docs/numbers/history.csv`, картинки README — `docs/numbers/radar-*.svg`, `trend-*.svg`. Хуже прошлого замера больше чем на 10 % — ошибка Slowed. Идёт и после `just bootstrap-refresh` |
 | `registry.saltic` | `just registry`: реестр адаптеров `registry/adapters/adapters.txt` — паспорт и его поля, `lens check` кода, эффекты и идентификаторы против кода; индекс — `registry/adapters/index.json`. Устройство — `registry/adapters/README.md` |
 | `release-draft.saltic` | `just release-draft [F:B:C]`: черновик релиза по Football Versioning — коммиты с последнего тега по префиксам, счёт и раздел CHANGELOG в `.cache/build/release-draft.md` |
 | `stamp.saltic` | Время `[ЧЧ:ММ:СС]` у каждой строки вывода скриптов; провал команды — код 1 и «ошибка: StampedFailed» |

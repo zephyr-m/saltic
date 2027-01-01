@@ -1,0 +1,178 @@
+-- meter — замер Saltic рядом с C -O2 по всем осям; вывод программ сверяется.
+-- Время (часы ядра вокруг запуска) и память (пик RSS, GNU time %M) — из одних и тех же
+-- RUNS запусков, берётся меньшее. Запуск короче миллисекунды — меряется сериями по SERIES.
+--
+-- Meter { folder, work, date, version } — folder — корень языка (свой или старая
+--     копия), work — куда собирать; measure(log) — записать все оси в историю log;
+--     DifferentOutput — Saltic и C ответили разное, BuildFailed — не собралось
+-- Внутри: Twin { c, saltic } — одна мера у двоих; Cost { time, memory } — время и память одной
+--     программы; fastest — сборка, cost — работа, launches — запуск; race — Saltic против C;
+--     pair(name) — собрать задачу обоими, сложив время сборки и размер в build и size
+
+use io
+use io.file
+use core.str
+use core.num
+use core.time
+use core.group
+use core.process
+use workbench.check.kit
+use workbench.check.speed.axes.reading
+
+SOURCES = "docs/numbers/benchmarks"
+COMPILER = "bootstrap/saltic"
+HEAP = "268435456"
+RUNS = 5
+BUILDS = 15
+SERIES = 400
+WORST = 999999999
+
+Twin = Box {
+    c = 0,
+    saltic = 0
+}
+
+Cost = Box {
+    time = WORST,
+    memory = WORST
+}
+
+Meter = Box {
+    folder = "",
+    work = "",
+    date = "",
+    version = "",
+    build = Twin {},
+    size = Twin {},
+    kit_ops = Kit {}
+
+    skill spent(command) {
+        @before = time.now()
+        @done = process.capture(command, folder, [])
+        @after = time.now()
+        (after < before) {
+            after = after + time.DAY_MILLISECONDS
+        }
+
+        (done.code > 0) {
+            out error.BuildFailed
+        }
+        out after - before
+    }
+
+    skill fastest(command) {
+        @best = WORST
+        drum (BUILDS) {
+            @took = spent(command)
+            (took < best) {
+                best = took
+            }
+        }
+        out best * 1000
+    }
+
+    skill cost(binary) {
+        @stamp = "{work}/memory.txt"
+        @timer = process.locate("time")
+        @command = [timer, "-f", "%M", "-o", stamp, binary]
+        @best = Cost {}
+
+        drum (RUNS) {
+            @took = spent(command) * 1000
+            (took < best.time) {
+                best.time = took
+            }
+
+            @lines = str.lines(file.read(stamp))
+            @kilobytes = num.from_text(group.get(lines, 0))
+            (kilobytes < best.memory) {
+                best.memory = kilobytes
+            }
+        }
+        out best
+    }
+
+    skill launches(binary) {
+        @best = WORST
+        drum (RUNS) {
+            @before = time.now()
+            drum (SERIES) {
+                process.run([binary], folder, [])
+            }
+
+            @took = time.now() - before
+            ((took >= 0) ○ (took < best)) {
+                best = took
+            }
+        }
+        out best * 1000 / SERIES
+    }
+
+    skill record(log, key, twin) {
+        @taken = Reading {
+            date = date,
+            version = version,
+            axis = key,
+            value = twin.saltic,
+            c = twin.c
+        }
+        log.append(taken)
+
+        io.show("  {key}: Saltic {twin.saltic}, C {twin.c}")
+        out none
+    }
+
+    skill pair(name) {
+        @c_command = ["gcc", "-O2", "-o", "{work}/{name}-c", "{SOURCES}/{name}.c"]
+        @saltic_command = [COMPILER, "{SOURCES}/{name}.saltic", "{work}/{name}-saltic", HEAP, "x86_64"]
+        build.c = build.c + fastest(c_command)
+        build.saltic = build.saltic + fastest(saltic_command)
+
+        size.c = size.c + kit_ops.size("{work}/{name}-c")
+        size.saltic = size.saltic + kit_ops.size("{work}/{name}-saltic")
+        out none
+    }
+
+    skill agreed(name) {
+        @right = process.capture(["{work}/{name}-c"], folder, [])
+        @ours = process.capture(["{work}/{name}-saltic"], folder, [])
+        ((right.output == ours.output) == no) {
+            out error.DifferentOutput
+        }
+        out none
+    }
+
+    skill race(log, name, key) {
+        pair(name)
+        agreed(name)
+
+        @right = cost("{work}/{name}-c")
+        @ours = cost("{work}/{name}-saltic")
+        record(log, key, Twin {
+            c = right.time,
+            saltic = ours.time
+        })
+        out Twin {
+            c = right.memory,
+            saltic = ours.memory
+        }
+    }
+
+    skill measure(log) {
+        race(log, "fib", "calls")
+        @arrays = race(log, "fannkuch", "arrays")
+        @objects = race(log, "binary-trees", "objects")
+
+        record(log, "array_memory", arrays)
+        record(log, "object_memory", objects)
+        record(log, "build", build)
+        record(log, "size", size)
+
+        pair("empty")
+        record(log, "start", Twin {
+            c = launches("{work}/empty-c"),
+            saltic = launches("{work}/empty-saltic")
+        })
+        out none
+    }
+}
