@@ -7,8 +7,8 @@
 -- из collections (22.11.2026), когда он перерос 512 строк. Хозяин — Members (СОП).
 -- Поле-вещь комнаты (поле 0 хозяина — запись комнаты ROOM_KIND, номер поля не
 -- больше числа вещей в слове shelf.THINGS записи) пишется на полки комнаты:
--- rt_room_put вместо rt_store_move, без проверки цикла (emit_room_route).
--- Запись в долгое поле: новое значение берёт ребро (rt_store_take), старое его
+-- rt_room_put вместо rt_store_move (emit_room_route).
+-- Запись в долгое поле: сперва сам Box, если был отпущен, берёт детей обратно; новое значение берёт ребро (rt_store_take), старое его
 -- снимает и отпускает своё (rt_store_drop), потом закон одного хозяина —
 -- rt_owner_verify и само новое значение: Box с двумя рёбрами — OwnerTaken, поле
 -- возвращается к прежнему значению.
@@ -22,9 +22,11 @@
 --     указатель кучи — Box переезжает в хранилище (rt_store_move) и в список
 --     брошенного, потом путь хранилища; иначе простая запись. Путь хранилища:
 --     место в списке на два объекта, rt_store_move значения (rt_cycle_box = Box),
---     для Box с рёбрами — rt_cycle_reach (ARG2 — старое слово ячейки), счётчик
---     нового +1, запись, счётчик старого −1, ноль — в список брошенного. Ошибки
---     MemoryExhausted, CycleForbidden, CycleCheckExhausted — вызывающему; кадр SET_*
+--     потом рёбра (emit_edges_taken): отпущенный Box берёт своё обратно, новое — ребро,
+--     rt_cycle_reach (ARG2 — старое слово ячейки); запись, счётчик старого −1, ноль — в список брошенного. Ошибки
+--     MemoryExhausted, CycleForbidden — вызывающему; кадр SET_*
+-- emit_edges_returned(billet) — отказ (код в ERROR): новое отдаёт ребро, Box, бывший до
+--     записи отпущенным, снова отпущен — граф тот же, что до записи
 -- emit_missing_field(billet) — rt_missing_field: ERROR_MISSING_FIELD; emit_empty_touched — rt_empty_touched:
 --     ERROR_EMPTY_TOUCHED; only_box(billet, label) — у rt_box_get / rt_box_set: VALUE не Box — none → EmptyTouched, иначе MissingField
 
@@ -50,6 +52,7 @@ SET_CELL = 1
 SET_VALUE = 2
 SET_NEW = 3
 SET_OLD = 4
+SET_RELEASED = 5
 SET_RETURN = 7
 
 Members = Box {
@@ -138,13 +141,12 @@ Members = Box {
         @plain = billet.fresh_label("box_set_plain")
         @error_exit = billet.fresh_label("box_set_return")
         @set_long = billet.fresh_label("box_set_long")
-        @set_count = billet.fresh_label("box_set_count")
-        @edge = billet.fresh_label("box_set_edge")
+        @arrived = billet.fresh_label("box_set_arrived")
+        @refused = billet.fresh_label("box_set_refused")
         @write = billet.fresh_label("box_set_write")
         @verify = billet.fresh_label("box_set_verify")
         @undo = billet.fresh_label("box_set_undo")
         @undo_new = billet.fresh_label("box_set_undo_new")
-        @undone = billet.fresh_label("box_set_undone")
         @done = billet.fresh_label("box_set_done")
         executor.label(BOX_SET)
         only_box(billet, box)
@@ -214,49 +216,28 @@ Members = Box {
         executor.load_immediate(backend.VALUE, 2)
         executor.call("rt_abandoned_ensure")
         executor.jump_if_nonzero(backend.ERROR, error_exit)
-        executor.load(backend.VALUE, backend.STACK, w * SET_BOX)
-        executor.call("rt_store_unrelease")
         executor.load_address(backend.SCRATCH1, walk.SUSPECT_BASE_LABEL, 0)
         executor.store_zero(backend.SCRATCH1, 0)
         executor.load_address(backend.SCRATCH1, walk.SUSPECT_END_LABEL, 0)
         executor.store_zero(backend.SCRATCH1, 0)
-        emit_room_route(billet, write, edge, error_exit)
-        executor.load(backend.SCRATCH0, backend.STACK, w * SET_BOX)
-        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, walk.CYCLE_BOX_LABEL)
         executor.load_address(backend.SCRATCH1, walk.MOVE_OUTSIDE_LABEL, 0)
         executor.load_immediate(backend.SCRATCH0, 1)
         executor.store(backend.SCRATCH0, backend.SCRATCH1, 0)
+
+        emit_room_route(billet, arrived, error_exit)
+        executor.load(backend.SCRATCH0, backend.STACK, w * SET_BOX)
+        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, walk.CYCLE_BOX_LABEL)
         executor.load(backend.VALUE, backend.STACK, w * SET_VALUE)
         executor.call("rt_store_move")
         executor.jump_if_nonzero(backend.ERROR, error_exit)
         executor.store(backend.VALUE, backend.STACK, w * SET_NEW)
+
+        executor.label(arrived)
+        emit_edges_taken(billet, write, refused)
+        executor.label(write)
+
         cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH1, walk.SUSPECT_END_LABEL)
         cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, walk.STORE_FLOOR_LABEL)
-        executor.move(backend.ARG7, backend.VALUE)
-        walks.emit_store_pointer(billet, write)
-        executor.load(backend.ERROR, backend.STACK, w * SET_BOX)
-        executor.load(backend.SCRATCH3, backend.ERROR, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        walks.emit_count(billet, backend.SCRATCH3, backend.SCRATCH3)
-        executor.branch_zero(backend.SCRATCH3, set_count)
-        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.MOVE_OUTSIDE_LABEL)
-        executor.branch_zero(backend.SCRATCH1, set_count)
-        executor.move(backend.VALUE, backend.SCRATCH2)
-        executor.load(backend.ARG2, backend.STACK, w * SET_CELL)
-        executor.load(backend.ARG2, backend.ARG2, 0)
-        executor.call("rt_cycle_reach")
-        executor.branch_zero(backend.ERROR, set_count)
-        executor.load(backend.VALUE, backend.STACK, w * SET_NEW)
-        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
-        executor.store(backend.ERROR, backend.STACK, w * SET_VALUE)
-        executor.call("rt_abandoned_add")
-        executor.load(backend.ERROR, backend.STACK, w * SET_VALUE)
-        executor.jump(error_exit)
-        executor.label(set_count)
-        executor.label(edge)
-        executor.load(backend.VALUE, backend.STACK, w * SET_NEW)
-        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
-        executor.call("rt_store_take")
-        executor.label(write)
         executor.load(backend.VALUE, backend.STACK, w * SET_NEW)
         executor.load(backend.SCRATCH1, backend.STACK, w * SET_CELL)
         executor.load(backend.ARG7, backend.SCRATCH1, 0)
@@ -264,6 +245,7 @@ Members = Box {
         executor.store(backend.VALUE, backend.SCRATCH1, 0)
         walks.emit_store_pointer(billet, verify)
         executor.move(backend.VALUE, backend.SCRATCH2)
+        executor.load(backend.ERROR, backend.STACK, w * SET_BOX)
         executor.call("rt_store_drop")
         executor.label(verify)
         executor.call("rt_owner_verify")
@@ -290,15 +272,13 @@ Members = Box {
         executor.store(backend.ARG7, backend.SCRATCH1, 0)
         walks.emit_store_pointer(billet, undo_new)
         executor.move(backend.VALUE, backend.SCRATCH2)
+        executor.load(backend.ERROR, backend.STACK, w * SET_BOX)
         executor.call("rt_store_take")
+
         executor.label(undo_new)
-        executor.load(backend.ARG7, backend.STACK, w * SET_NEW)
-        walks.emit_store_pointer(billet, undone)
-        executor.move(backend.VALUE, backend.SCRATCH2)
-        executor.call("rt_store_drop")
-        executor.label(undone)
-        executor.load_immediate(backend.VALUE, 0)
         executor.load_immediate(backend.ERROR, abi.ERROR_OWNER_TAKEN)
+        executor.label(refused)
+        emit_edges_returned(billet)
         executor.jump(error_exit)
         executor.label(done)
         executor.load_immediate(backend.VALUE, abi.NONE)
@@ -312,7 +292,66 @@ Members = Box {
         out none
     }
 
-    skill emit_room_route(billet, write, edge, error_exit) {
+    skill emit_edges_taken(billet, write, refused) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        executor.load(backend.VALUE, backend.STACK, w * SET_BOX)
+        executor.load(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+
+        executor.and_immediate(backend.SCRATCH3, backend.SCRATCH3, model.STORE_RELEASED)
+        executor.store(backend.SCRATCH3, backend.STACK, w * SET_RELEASED)
+        executor.call("rt_store_unrelease")
+
+        executor.load(backend.ARG7, backend.STACK, w * SET_NEW)
+        walks.emit_store_pointer(billet, write)
+
+        executor.move(backend.VALUE, backend.SCRATCH2)
+        executor.load(backend.ERROR, backend.STACK, w * SET_BOX)
+        executor.call("rt_store_take")
+
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.MOVE_OUTSIDE_LABEL)
+        executor.branch_zero(backend.SCRATCH1, write)
+
+        executor.load(backend.VALUE, backend.STACK, w * SET_NEW)
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.load(backend.ERROR, backend.STACK, w * SET_BOX)
+
+        executor.load(backend.ARG2, backend.STACK, w * SET_CELL)
+        executor.load(backend.ARG2, backend.ARG2, 0)
+
+        executor.call("rt_cycle_reach")
+        executor.jump_if_nonzero(backend.ERROR, refused)
+        out none
+    }
+
+    skill emit_edges_returned(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        @dropped = billet.fresh_label("box_set_dropped")
+        @returned = billet.fresh_label("box_set_returned")
+
+        executor.store(backend.ERROR, backend.STACK, w * SET_VALUE)
+        executor.load(backend.ARG7, backend.STACK, w * SET_NEW)
+        walks.emit_store_pointer(billet, dropped)
+
+        executor.move(backend.VALUE, backend.SCRATCH2)
+        executor.load(backend.ERROR, backend.STACK, w * SET_BOX)
+        executor.call("rt_store_drop")
+        executor.label(dropped)
+
+        executor.load(backend.SCRATCH1, backend.STACK, w * SET_RELEASED)
+        executor.branch_zero(backend.SCRATCH1, returned)
+
+        executor.load(backend.VALUE, backend.STACK, w * SET_BOX)
+        executor.call("rt_store_abandon")
+        executor.label(returned)
+
+        executor.load_immediate(backend.VALUE, 0)
+        executor.load(backend.ERROR, backend.STACK, w * SET_VALUE)
+        out none
+    }
+
+    skill emit_room_route(billet, arrived, error_exit) {
         @executor = billet.executor
         @words = billet.words
         @w = words.bytes
@@ -339,9 +378,7 @@ Members = Box {
         executor.store_zero(backend.SCRATCH1, 0)
         executor.jump_if_nonzero(backend.ERROR, error_exit)
         executor.store(backend.VALUE, backend.STACK, w * SET_NEW)
-        executor.move(backend.ARG7, backend.VALUE)
-        walks.emit_store_pointer(billet, write)
-        executor.jump(edge)
+        executor.jump(arrived)
         executor.label(stored)
         out none
     }
