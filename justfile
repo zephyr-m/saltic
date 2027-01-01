@@ -14,6 +14,7 @@ native file="soul/canonical/main.saltic" output="/tmp/saltic-native" *args: _dir
 bootstrap-refresh source="soul/toolchains/saltic/main.saltic": _dirs
     bootstrap/saltic bootstrap/refresh.saltic .cache/build/workbench/refresh 536870912 x86_64
     .cache/build/workbench/refresh "$1"
+    just bench
 
 # Вся проверка родного хоста (решение автора 08.12.2026); чужие под QEMU (тесты rv32i, rv64, arm64,
 # платформы, самосборка RV64 и ARM64) — в CI на каждый пуш, локально — SALTIC_FOREIGN=1 just global-check. В nix develop — один раз на
@@ -45,8 +46,6 @@ lens-hook:
     echo "saltic_check, $path: ${said:-проверка не ответила}" >&2
     exit 2
 
-# Таблица лидеров по скорости: Saltic против языков, что есть на машине
-# (docs/numbers/benchmarks), итог — .cache/build/workbench/bench.md.
 # Профиль программы x86-64: сборка с SALTIC_PROFILE=1, запуск, метки по тикам (тик — 1 мс
 # процессорного времени), отчёт целиком — .cache/build/workbench/profile.txt
 profile file *args: _dirs
@@ -54,7 +53,15 @@ profile file *args: _dirs
     .cache/build/workbench/profiled "${@:2}" 2> .cache/build/workbench/profile.txt
     sort -rn .cache/build/workbench/profile.txt | head -30
 
-bench: _dirs
+# Оси языка: замер Saltic рядом с C, строка в docs/numbers/history.csv и картинки README.
+# Хуже прошлого замера больше чем на 10 % — ошибка Slowed. folder — старая копия языка.
+bench folder="": _dirs
+    bootstrap/saltic workbench/check/speed/axes/main.saltic .cache/build/workbench/axes-run 536870912 x86_64
+    .cache/build/workbench/axes-run "$1"
+
+# Таблица лидеров по скорости: Saltic против языков, что есть на машине
+# (docs/numbers/benchmarks), итог — .cache/build/workbench/bench.md.
+leaders: _dirs
     bootstrap/saltic workbench/check/speed/bench.saltic .cache/build/workbench/bench-run 268435456 x86_64
     .cache/build/workbench/bench-run
 
