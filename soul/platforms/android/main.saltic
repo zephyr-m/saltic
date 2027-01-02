@@ -25,10 +25,11 @@
 --
 -- Android { name, arena_bytes, default_heap_bytes } — append(billet)
 -- library() -> library.Library: libmain.so, нужны libandroid.so и liblog.so
--- Внутри: window(billet, to), lock(billet, dirty) — буфер (dirty — ARect грязной области или ""),
---     emit_create, emit_window, emit_wait (и cpu.repaint: кусок — live), emit_write, emit_exit,
+-- Внутри: lock(billet, dirty) — буфер (dirty — ARect грязной области или ""),
+--     emit_wait (и cpu.repaint: кусок — live), emit_write, emit_exit,
 --     emit_heap, emit_call, emit_data; window_calls — куски окна (firmware); calls — мост (bridge), touches —
---     касания (touch), live_calls — живые куски (live; в onCreate — труба будильника)
+--     касания (touch), live_calls — живые куски (live; в onCreate — труба будильника);
+--     activity_calls — окно до запуска программы (activity)
 
 use core.str
 use core.group
@@ -64,9 +65,9 @@ use platforms.android.touch
 use platforms.android.live
 use platforms.android.firmware
 use compiler.gorn.backend.cell
+use platforms.android.activity
 
 CREATE = "ANativeActivity_onCreate"
-WINDOW_CREATED = "android_window_created"
 GEOMETRY = "ANativeWindow_setBuffersGeometry"
 LOCK = "ANativeWindow_lock"
 POST = "ANativeWindow_unlockAndPost"
@@ -75,7 +76,6 @@ THREAD_START = "pthread_create"
 OPEN_LIBRARY = "dlopen"
 FIND_SYMBOL = "dlsym"
 PROGRAM = "android_program"
-DESTROYED = "android_destroyed"
 WINDOW = "android_window"
 BUFFER = "android_buffer"
 SAVED = "android_saved_sp"
@@ -85,13 +85,8 @@ TAG = "android_tag"
 FORMAT = "android_format"
 THREAD = "android_thread"
 STARTED = "android_started"
-DESTROY_SLOT = 40
-WINDOW_SLOT = 56
-QUEUE_CREATED_SLOT = 88
-QUEUE_DESTROYED_SLOT = 96
 STACK_BYTES = 1048576
 BUFFER_BYTES = 64
-RGBX_8888 = 2
 LOG_INFO = 4
 C_SAVED = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
 SAVE_BYTES = 96
@@ -131,15 +126,16 @@ Android = Box {
     live_calls = Live {},
     window_calls = Firmware {},
     wide_kit = Wide {},
-    cell_kit = Cell {}
+    cell_kit = Cell {},
+    activity_calls = Activity {}
 
     skill append(billet) {
-        emit_create(billet)
-        emit_window(billet)
+        activity_calls.emit_create(billet)
+        activity_calls.emit_window(billet)
         emit_program(billet)
         emit_wait(billet)
 
-        emit_destroyed(billet)
+        activity_calls.emit_destroyed(billet)
         touches.emit_queue(billet)
         live_calls.emit_content(billet)
         live_calls.emit_read(billet)
@@ -193,77 +189,9 @@ Android = Box {
         }
     }
 
-    skill window(billet, to) {
-        @executor = billet.executor
-        cell_kit.cell_load(executor, to, to, WINDOW)
-        out none
-    }
-
-    skill emit_create(billet) {
-        @executor = billet.executor
-        executor.label(CREATE)
-        executor.load(backend.SCRATCH0, backend.VALUE, 0)
-        executor.load_address(backend.SCRATCH1, WINDOW_CREATED, 0)
-
-        executor.store(backend.SCRATCH1, backend.SCRATCH0, WINDOW_SLOT)
-        executor.load_address(backend.SCRATCH1, touch.QUEUE_CREATED, 0)
-        executor.store(backend.SCRATCH1, backend.SCRATCH0, QUEUE_CREATED_SLOT)
-
-        executor.load_address(backend.SCRATCH1, touch.QUEUE_DESTROYED, 0)
-        executor.store(backend.SCRATCH1, backend.SCRATCH0, QUEUE_DESTROYED_SLOT)
-        executor.load_address(backend.SCRATCH1, DESTROYED, 0)
-        executor.store(backend.SCRATCH1, backend.SCRATCH0, DESTROY_SLOT)
-
-        executor.load_address(backend.SCRATCH1, live.CONTENT_CHANGED, 0)
-        executor.store(backend.SCRATCH1, backend.SCRATCH0, live.CONTENT_SLOT)
-        live_calls.emit_wake_open(billet)
-        executor.ret()
-
-        out none
-    }
-
-    skill emit_destroyed(billet) {
-        @executor = billet.executor
-        executor.label(DESTROYED)
-        executor.load_immediate(backend.VALUE, 0)
-        executor.syscall(system.SYSCALL_EXIT_GROUP)
-
-        out none
-    }
-
-    skill emit_window(billet) {
-        @executor = billet.executor
-        executor.label(WINDOW_CREATED)
-        calls.c_frame(billet, yes)
-        cell_kit.cell_store(executor, backend.ERROR, backend.SCRATCH0, WINDOW)
-
-        live_calls.emit_density(billet)
-        window(billet, backend.VALUE)
-
-        executor.load_immediate(backend.ERROR, 0)
-        executor.load_immediate(backend.ARG2, 0)
-        executor.load_immediate(backend.ARG3, RGBX_8888)
-        calls.direct(billet, GEOMETRY)
-
-        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, STARTED)
-        executor.branch_nonzero(backend.SCRATCH1, ".L_android_window_again")
-        executor.load_immediate(backend.SCRATCH1, 1)
-        executor.store(backend.SCRATCH1, backend.SCRATCH0, 0)
-
-        executor.load_address(backend.VALUE, THREAD, 0)
-        executor.load_immediate(backend.ERROR, 0)
-        executor.load_address(backend.ARG2, PROGRAM, 0)
-        executor.load_immediate(backend.ARG3, 0)
-
-        calls.direct(billet, THREAD_START)
-        executor.label(".L_android_window_again")
-        calls.c_frame(billet, no)
-        out none
-    }
-
     skill lock(billet, dirty) {
         @executor = billet.executor
-        window(billet, backend.VALUE)
+        activity_calls.window(billet, backend.VALUE)
         executor.load_address(backend.ERROR, BUFFER, 0)
         executor.load_immediate(backend.ARG2, 0)
 
@@ -304,7 +232,7 @@ Android = Box {
         @executor = billet.executor
         executor.label(platform.WAIT)
         executor.push(backend.ARG2)
-        window(billet, backend.VALUE)
+        activity_calls.window(billet, backend.VALUE)
 
         calls.c_call(billet, POST)
         lock(billet, "")
@@ -317,7 +245,7 @@ Android = Box {
         executor.push(backend.ARG3)
 
         live_calls.emit_dirty(billet)
-        window(billet, backend.VALUE)
+        activity_calls.window(billet, backend.VALUE)
         calls.c_call(billet, POST)
 
         lock(billet, live.DIRTY)
@@ -357,7 +285,7 @@ Android = Box {
     skill emit_exit(billet) {
         @executor = billet.executor
         executor.label(platform.EXIT)
-        window(billet, backend.VALUE)
+        activity_calls.window(billet, backend.VALUE)
         calls.c_call(billet, POST)
 
         cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, SAVED)

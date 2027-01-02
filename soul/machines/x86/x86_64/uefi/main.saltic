@@ -15,13 +15,12 @@
 -- append(machine) -> machine с входом и подпрограммами; entry = x86_efi_main
 -- Хозяин — Uefi { coder, linux } (СОП, 22.11.2026): навыки ниже — его методы.
 
-use core.group
 use compiler.gorn.machine.word
-use compiler.gorn.backend.buffer
 use compiler.gorn.backend.layout
 use compiler.gorn.backend.layout.patch
 use machines.x86.x86_64.encoder
 use machines.x86.x86_64.platform
+use machines.x86.x86_64.uefi.firmware_call
 
 IMAGE_RVA = 65536
 ARGUMENTS_MARK = "x86_arguments_immediate"
@@ -62,51 +61,14 @@ SAVED_CALL = [encoder.ECX, encoder.EDX, encoder.R8D, encoder.R9D, encoder.R10D, 
 Uefi = Box {
     coder = Encoder {},
     linux = Platform {},
-    word_kit = Word {}
-
-    skill push_all(code, items) {
-        drum (items) {
-            @item_2 = group.get(items, beat)
-            code = coder.register64(code, encoder.PUSH, item_2)
-        }
-        out code
-    }
-
-    skill pop_all(code, items) {
-        @count = group.count(items)
-        drum (count) {
-            code = coder.register64(code, encoder.POP, group.get(items, count - 1 - beat))
-        }
-        out code
-    }
-
-    skill land(code, from) {
-        code.set_word(from - REL32_BYTES, word_kit.from_signed(code.length - from))
-        out code
-    }
-
-    skill frame_begin(code) {
-        code = push_all(code, SAVED_CALL)
-        code = coder.operate(code, 8, encoder.MOVE, encoder.EBX, encoder.ESP)
-        code = coder.operate_immediate(code, 8, encoder.AND, encoder.ESP, -16)
-        out coder.operate_immediate(code, 8, encoder.SUB, encoder.ESP, SHADOW_BYTES - 8)
-    }
-
-    skill frame_end(code) {
-        code = coder.operate(code, 8, encoder.MOVE, encoder.ESP, encoder.EBX)
-        code = pop_all(code, SAVED_CALL)
-        out coder.single(code, encoder.RET)
-    }
-
-    skill system_table(code, target) {
-        out coder.memory(code, encoder.LOAD64, target, encoder.R14D, encoder.NONE, FIRMWARE_TABLE)
-    }
+    word_kit = Word {},
+    framing = firmware_call.FirmwareCall {}
 
     skill append_entry(machine) {
         machine.define_label(Layout.Section.CODE, "x86_efi_main")
 
         @code = machine.code
-        code = push_all(code, SAVED_ENTRY)
+        code = framing.push_all(code, SAVED_ENTRY)
         code = coder.relative(code, encoder.CALL, 0)
         @next = code.length
 
@@ -155,7 +117,7 @@ Uefi = Box {
         machine.define_label(Layout.Section.CODE, "x86_syscall_93")
         @code = machine.code
         code = coder.memory(code, encoder.LOAD64, encoder.ESP, encoder.R14D, encoder.NONE, FIRMWARE_STACK)
-        code = pop_all(code, SAVED_ENTRY)
+        code = framing.pop_all(code, SAVED_ENTRY)
 
         code = coder.operate(code, 4, encoder.XOR, encoder.EAX, encoder.EAX)
         machine.code = coder.single(code, encoder.RET)
@@ -172,7 +134,7 @@ Uefi = Box {
     }
 
     skill output_text(code) {
-        code = system_table(code, encoder.ECX)
+        code = framing.system_table(code, encoder.ECX)
         code = coder.memory(code, encoder.LOAD64, encoder.ECX, encoder.ECX, encoder.NONE, SYSTEM_CON_OUT)
         code = coder.memory(code, encoder.ADDRESS64, encoder.EDX, encoder.R14D, encoder.NONE, FIRMWARE_TEXT)
         out coder.memory(code, encoder.CALL_MEMORY, 0, encoder.ECX, encoder.NONE, OUTPUT_STRING)
@@ -181,7 +143,7 @@ Uefi = Box {
     skill append_write(machine) {
         machine.define_label(Layout.Section.CODE, "x86_syscall_64")
         @code = machine.code
-        code = frame_begin(code)
+        code = framing.frame_begin(code)
 
         code = coder.operate(code, 4, encoder.MOVE, encoder.ESI, encoder.EDX)
         code = coder.operate(code, 4, encoder.MOVE, encoder.EDI, encoder.ESI)
@@ -201,7 +163,7 @@ Uefi = Box {
         code = coder.operate_immediate(code, 4, encoder.CMP, encoder.EAX, 192)
         code = linux.backward(code, encoder.BELOW, loop)
         code = coder.operate_immediate(code, 4, encoder.MOVE, encoder.EAX, QUESTION)
-        code = land(code, ascii_from)
+        code = framing.land(code, ascii_from)
 
         code = coder.operate_immediate(code, 4, encoder.CMP, encoder.EAX, NEWLINE)
         code = coder.relative(code, encoder.NOT_EQUAL, 0)
@@ -214,18 +176,18 @@ Uefi = Box {
         code = coder.relative(code, encoder.JUMP, 0)
         @show_from = code.length
 
-        code = land(code, plain_from)
+        code = framing.land(code, plain_from)
         code = coder.memory(code, encoder.STORE_HALF, encoder.EAX, encoder.R14D, encoder.NONE, FIRMWARE_TEXT)
         code = coder.store_immediate(code, 2, encoder.R14D, encoder.NONE, FIRMWARE_TEXT + 2, 0)
-        code = land(code, show_from)
+        code = framing.land(code, show_from)
 
         code = output_text(code)
         code = linux.backward(code, encoder.JUMP, loop)
-        code = land(code, done_from)
+        code = framing.land(code, done_from)
         code = coder.operate(code, 8, encoder.MOVE, encoder.ESP, encoder.EBX)
 
         code = coder.memory(code, encoder.LOAD, encoder.EAX, encoder.ESP, encoder.NONE, POINTER_BYTES * 6)
-        code = pop_all(code, SAVED_CALL)
+        code = framing.pop_all(code, SAVED_CALL)
         machine.code = coder.single(code, encoder.RET)
         out machine
     }
@@ -233,10 +195,10 @@ Uefi = Box {
     skill append_read(machine) {
         machine.define_label(Layout.Section.CODE, "x86_syscall_63")
         @code = machine.code
-        code = frame_begin(code)
+        code = framing.frame_begin(code)
         @loop = code.length
 
-        code = system_table(code, encoder.ECX)
+        code = framing.system_table(code, encoder.ECX)
         code = coder.memory(code, encoder.LOAD64, encoder.ECX, encoder.ECX, encoder.NONE, SYSTEM_CON_IN)
         code = coder.memory(code, encoder.ADDRESS64, encoder.EDX, encoder.R14D, encoder.NONE, FIRMWARE_KEY)
         code = coder.memory(code, encoder.CALL_MEMORY, 0, encoder.ECX, encoder.NONE, READ_KEY_STROKE)
@@ -245,7 +207,7 @@ Uefi = Box {
         code = coder.relative(code, encoder.EQUAL, 0)
         @got_from = code.length
 
-        code = system_table(code, encoder.EAX)
+        code = framing.system_table(code, encoder.EAX)
         code = coder.memory(code, encoder.LOAD64, encoder.EDX, encoder.EAX, encoder.NONE, SYSTEM_CON_IN)
         code = coder.memory(code, encoder.ADDRESS64, encoder.EDX, encoder.EDX, encoder.NONE, WAIT_FOR_KEY)
         code = coder.memory(code, encoder.LOAD64, encoder.EAX, encoder.EAX, encoder.NONE, SYSTEM_BOOT_SERVICES)
@@ -255,7 +217,7 @@ Uefi = Box {
         code = coder.memory(code, encoder.CALL_MEMORY, 0, encoder.EAX, encoder.NONE, WAIT_FOR_EVENT)
 
         code = linux.backward(code, encoder.JUMP, loop)
-        code = land(code, got_from)
+        code = framing.land(code, got_from)
 
         code = coder.memory(code, encoder.LOAD_ZERO_HALF, encoder.EAX, encoder.R14D, encoder.NONE, FIRMWARE_KEY + KEY_CHAR_OFFSET)
         code = coder.operate(code, 4, encoder.TEST, encoder.EAX, encoder.EAX)
@@ -263,20 +225,20 @@ Uefi = Box {
         @have_from = code.length
 
         code = coder.operate_immediate(code, 4, encoder.MOVE, encoder.EAX, ESCAPE)
-        code = land(code, have_from)
+        code = framing.land(code, have_from)
 
         code = coder.operate_immediate(code, 4, encoder.CMP, encoder.EAX, 128)
         code = coder.relative(code, encoder.BELOW, 0)
         @plain_from = code.length
 
         code = coder.operate_immediate(code, 4, encoder.MOVE, encoder.EAX, QUESTION)
-        code = land(code, plain_from)
+        code = framing.land(code, plain_from)
         code = coder.operate(code, 8, encoder.MOVE, encoder.ESP, encoder.EBX)
 
         code = coder.memory(code, encoder.LOAD, encoder.ECX, encoder.ESP, encoder.NONE, POINTER_BYTES * 7)
         code = coder.memory(code, encoder.STORE_BYTE, encoder.EAX, encoder.R14D, encoder.ECX, 0)
         code = coder.operate_immediate(code, 4, encoder.MOVE, encoder.EAX, 1)
-        code = pop_all(code, SAVED_CALL)
+        code = framing.pop_all(code, SAVED_CALL)
 
         machine.code = coder.single(code, encoder.RET)
         out machine
@@ -300,8 +262,8 @@ Uefi = Box {
         @shift_from_table = code.length
 
         code = coder.memory(code, encoder.LOAD64, encoder.EAX, encoder.R14D, encoder.NONE, FIRMWARE_IMAGE)
-        code = land(code, shift_from_base)
-        code = land(code, shift_from_table)
+        code = framing.land(code, shift_from_base)
+        code = framing.land(code, shift_from_table)
         code = coder.operate_immediate(code, 4, encoder.AND, encoder.ECX, 3)
 
         code = coder.shift(code, 4, encoder.SHIFT_LEFT, encoder.ECX, 4)
@@ -316,7 +278,7 @@ Uefi = Box {
     skill append_call(machine) {
         machine.define_label(Layout.Section.CODE, "x86_syscall_503")
         @code = machine.code
-        code = push_all(code, SAVED_CALL)
+        code = framing.push_all(code, SAVED_CALL)
         code = coder.memory(code, encoder.ADDRESS64, encoder.EBX, encoder.R14D, encoder.EAX, 0)
 
         code = coder.operate(code, 8, encoder.MOVE, encoder.ESI, encoder.ESP)
@@ -337,7 +299,7 @@ Uefi = Box {
         code = coder.operate(code, 8, encoder.MOVE, encoder.ESP, encoder.ESI)
         code = coder.operate(code, 4, encoder.MOVE, encoder.EAX, encoder.EAX)
 
-        code = pop_all(code, SAVED_CALL)
+        code = framing.pop_all(code, SAVED_CALL)
         machine.code = coder.single(code, encoder.RET)
         out machine
     }

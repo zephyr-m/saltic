@@ -7,8 +7,7 @@
 --     loop_in_row(line) -> yes, если после drum (…) или always на той же строке есть тело
 --     literal_in_row(line) -> yes, если в строке Имя { поле = … }
 --     exit_in_row(line) -> yes, если out стоит сразу после «{»
---     branch_in_row(line) -> yes, если тело развилки ((…) { … }, (…) |x| { … }, ветка pick
---         { … }) стоит в одну строку (решение автора 29.11.2026; out — в exit_in_row)
+--     развилку в строке ищет branch_row (BranchRow)
 --     column_advice(path, text) -> советы по строкам файла (Diagnostic с местом); строка
 --         сперва unquoted — внутри кавычек не код
 --     unquoted(line) -> строка, где содержимое кавычек (и \-escape) заменено на «_»
@@ -17,7 +16,6 @@
 --     named_before(line, at) -> перед «{» на месте at имя, последняя часть которого (после
 --         точки, если есть: shapes.Point) — с заглавной
 --     closing_from(line, from) -> «}» от from или -1
--- Внутри: first_word, paren_end, body_brace — поиск тела развилки
 -- LOOP_MARKS, EXIT_MARK — склеены из кусочков, чтобы правило не ловило само себя;
 --     OPEN, CLOSE, SPACE, DOT, UNDER, QUOTE, SLASH — байты
 
@@ -25,6 +23,7 @@ use core.str
 use core.group
 use core.bytes
 use compiler.report.building
+use compiler.architect.sheet.branch_row
 
 OPEN = 123
 CLOSE = 125
@@ -32,14 +31,13 @@ SPACE = 32
 DOT = 46
 UNDER = 95
 QUOTE = 34
-LEFT = 40
-RIGHT = 41
-BAR = 124
 SLASH = 92
 LOOP_MARKS = [str.concat("drum", " ("), str.concat("always", " \{")]
 EXIT_MARK = str.concat("\{", " out ")
 
 Column = Box {
+    branch_rows = branch_row.BranchRow {}
+
     skill name_byte(ch) {
         pick {
             (ch == DOT) {
@@ -172,114 +170,6 @@ Column = Box {
         out str.contains(line, EXIT_MARK)
     }
 
-    skill first_word(line) {
-        @size = str.bytes(line)
-        @at = 0
-        always {
-            (at >= size) {
-                leave
-            }
-            ((str.byte(line, at) == SPACE) == no) {
-                leave
-            }
-            at = at + 1
-        }
-        out at
-    }
-
-    skill paren_end(line, start) {
-        @depth = 0
-        drum (str.bytes(line) - start) {
-            @ch = str.byte(line, start + beat)
-            pick {
-                (ch == LEFT) {
-                    depth = depth + 1
-                }
-                (ch == RIGHT) {
-                    depth = depth - 1
-                    (depth == 0) {
-                        out start + beat
-                    }
-                }
-            }
-        }
-        out -1
-    }
-
-    skill body_brace(line, start) {
-        @size = str.bytes(line)
-        (str.byte(line, start) == OPEN) {
-            out start
-        }
-        ((str.byte(line, start) == LEFT) == no) {
-            out -1
-        }
-
-        @end = paren_end(line, start)
-        (end < 0) {
-            out -1
-        }
-        (end + 3 > size) {
-            out -1
-        }
-        (str.slice(line, end + 1, end + 3) == " \{") {
-            out end + 2
-        }
-
-        (str.slice(line, end + 1, end + 3) == " |") {
-            drum (size - end - 3) {
-                (str.byte(line, end + 3 + beat) == BAR) {
-                    @after = end + 4 + beat
-                    (after + 2 > size) {
-                        out -1
-                    }
-                    (str.slice(line, after, after + 2) == " \{") {
-                        out after + 1
-                    }
-                    out -1
-                }
-            }
-        }
-        out -1
-    }
-
-    skill branch_in_row(line) {
-        (exit_in_row(line) == yes) {
-            out no
-        }
-        @size = str.bytes(line)
-
-        @start = first_word(line)
-        (start >= size) {
-            out no
-        }
-        @brace = body_brace(line, start)
-        (brace < 0) {
-            out no
-        }
-
-        @last = size - 1
-        always {
-            (last <= brace) {
-                leave
-            }
-            ((str.byte(line, last) == SPACE) == no) {
-                leave
-            }
-            last = last - 1
-        }
-        ((str.byte(line, last) == CLOSE) == no) {
-            out no
-        }
-
-        drum (last - brace - 1) {
-            ((str.byte(line, brace + 1 + beat) == SPACE) == no) {
-                out yes
-            }
-        }
-        out no
-    }
-
     skill unquoted(line) {
         @size = str.bytes(line)
         @plain = bytes.new(size)
@@ -330,7 +220,7 @@ Column = Box {
                     @literal_said = texts.literal_in_row_said(beat + 1)
                     advice = group.add(advice, literal_said.placed_at(path, beat + 1, 1))
                 }
-                (branch_in_row(line) == yes) {
+                (branch_rows.branch_in_row(line) == yes) {
                     @branch_said = texts.branch_in_row_said(beat + 1)
                     advice = group.add(advice, branch_said.placed_at(path, beat + 1, 1))
                 }
