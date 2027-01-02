@@ -22,7 +22,7 @@
 | 8 | Циклы `drum` и `always`, `beat`, `leave`; регион оборота | 14 | `turns`, `walk` | → SBL-0002 |
 | 9 | Операторы: арифметика, `○` и `○○` (останавливаются), сравнение | 15 | `checks/errors/operators` | — |
 | 10 | Строки и шаблоны `"{x}"` — без вызовов внутри | — | `edges` | — |
-| 11 | Ошибки: `error.Имя`, `rescue \|err\|`, путь ошибки, причина в лицо | 1, 4 | `edges`, `checks/errors/names` | — |
+| 11 | Ошибки: `error.Имя`, `rescue \|err\|`, путь ошибки, причина в лицо, журнал `io.trouble` | 1, 4 | `edges`, `checks/errors/names` | — |
 | 12 | Ссылки и циклы ссылок | — | `checks/errors/cycles`, `links`, `trees` | → SBL-0002 |
 | 13 | Автомат `machine` | 8 | `machine`, `checks/errors/machine` | → SBL-0003 |
 | 14 | Программа: `program(...)`, вход, `native` | — | `main.saltic`, `checks/errors/program` | — |

@@ -1,0 +1,219 @@
+-- log — журнал yamatakudasai.log в рантайме: одна запись — «когда  программа  что случилось».
+-- Где лежит журнал и как его открыть — дело платформы (rt_platform_log_open -> fd; у кого
+-- журнала нет — NotSupported). Пока пишется запись, rt_show и rt_newline идут в файл
+-- через crash.OUT_FD.
+--
+-- emit_report(billet) — rt_crash_report(VALUE ошибка): путь непойманной ошибки — на экран,
+--     в журнал — «ДД.ММ.ГГГГ ЧЧ:ММ:СС UTC  программа  ошибка: Имя» и путь; журнал не
+--     открылся — только экран
+-- emit_entry(billet) — rt_log_entry(VALUE когда, ERROR что): запись от самой программы
+--     (io.log_entry, её зовёт io.trouble); журнал не открылся — ошибка платформы
+-- emit_program_name(billet) — rt_program_name -> VALUE адрес имени программы (argv[0] после
+--     последнего «/», строка C), ERROR — его длина; имени нет — NAMELESS_TEXT
+-- append(billet) — все три и часы (ребёнок clock)
+-- ARGUMENTS_LABEL — слово с адресом [argc, argv…]; кладёт rt_environment_capture (host)
+-- Метки: rt_show, rt_newline, rt_trail_print, rt_failure_text — строками (их ведут host,
+--     trail и main); rt_program_name берёт и платформа — для папки журнала.
+
+use core.str
+use compiler.contract.abi
+use compiler.contract.intrinsic
+use compiler.gorn.backend
+use compiler.gorn.backend.cell
+use compiler.gorn.backend.runtime.crash
+use compiler.gorn.backend.runtime.log.clock
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.terminal
+use compiler.gorn.platform
+
+CRASH_REPORT = "rt_crash_report"
+PROGRAM_NAME = "rt_program_name"
+ARGUMENTS_LABEL = "saltic_arguments"
+GAP_TEXT = "rt_log_gap_text"
+NAMELESS = "rt_log_nameless"
+NAMELESS_TEXT = "saltic"
+SLASH = 47
+SLOTS = 4
+WHAT = 1
+FD = 2
+BACK = 3
+
+Log = Box {
+    endings = Tails {},
+    console = Terminal {},
+    crashes = Crash {},
+    cell_kit = Cell {},
+    dates = clock.LogClock {},
+    labels = Intrinsic {}
+
+    skill append(billet) {
+        @executor = billet.executor
+        dates.append(billet)
+
+        emit_program_name(billet)
+        emit_report(billet)
+        emit_entry(billet)
+
+        console.append_message(billet, GAP_TEXT, "  ")
+        executor.data_label(backend.RODATA, NAMELESS)
+        executor.data_text(backend.RODATA, NAMELESS_TEXT)
+        out none
+    }
+
+    skill emit_program_name(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
+        @next = billet.fresh_label("program_name_next")
+        @plain = billet.fresh_label("program_name_plain")
+        @done = billet.fresh_label("program_name_done")
+
+        executor.label(PROGRAM_NAME)
+        executor.load_address(backend.VALUE, NAMELESS, 0)
+        executor.load_immediate(backend.ERROR, str.bytes(NAMELESS_TEXT))
+
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, ARGUMENTS_LABEL)
+        executor.load(backend.SCRATCH0, backend.SCRATCH0, words.bytes)
+        executor.branch_zero(backend.SCRATCH0, done)
+
+        executor.move(backend.VALUE, backend.SCRATCH0)
+        executor.load_immediate(backend.ERROR, 0)
+
+        executor.label(next)
+        executor.load_byte(backend.SCRATCH1, backend.SCRATCH0, 0)
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, 1)
+        executor.branch_zero(backend.SCRATCH1, done)
+
+        executor.load_immediate(backend.SCRATCH2, SLASH)
+        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, plain)
+
+        executor.move(backend.VALUE, backend.SCRATCH0)
+        executor.load_immediate(backend.ERROR, 0)
+        executor.jump(next)
+
+        executor.label(plain)
+        executor.add_immediate(backend.ERROR, backend.ERROR, 1)
+        executor.jump(next)
+
+        executor.label(done)
+        executor.ret()
+        out none
+    }
+
+    skill emit_report(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @done = billet.fresh_label("crash_done")
+
+        executor.label(CRASH_REPORT)
+        open_frame(billet)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * WHAT)
+        executor.call("rt_trail_print")
+
+        open_log(billet, done)
+        executor.call(clock.LOG_CLOCK)
+        show_program(billet)
+        crashes.show_text(billet, "rt_failure_text")
+
+        executor.load(backend.VALUE, backend.STACK, words.bytes * WHAT)
+        executor.call("rt_show")
+        executor.call("rt_newline")
+        executor.call("rt_trail_print")
+
+        close_log(billet)
+
+        executor.label(done)
+        close_frame(billet)
+        out none
+    }
+
+    skill emit_entry(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @refused = billet.fresh_label("log_entry_refused")
+
+        executor.label(labels.target(intrinsic.Kind.IO_LOG_ENTRY))
+        open_frame(billet)
+        executor.store(backend.VALUE, backend.STACK, 0)
+        executor.store(backend.ERROR, backend.STACK, words.bytes * WHAT)
+
+        open_log(billet, refused)
+        executor.load(backend.VALUE, backend.STACK, 0)
+        executor.call("rt_show")
+        show_program(billet)
+
+        executor.load(backend.VALUE, backend.STACK, words.bytes * WHAT)
+        executor.call("rt_show")
+        executor.call("rt_newline")
+
+        close_log(billet)
+        close_frame(billet)
+
+        executor.label(refused)
+        executor.load(backend.RETURN, backend.STACK, words.bytes * BACK)
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * SLOTS)
+        executor.ret()
+
+        out none
+    }
+
+    skill open_frame(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * SLOTS)
+        executor.store(backend.RETURN, backend.STACK, words.bytes * BACK)
+
+        out none
+    }
+
+    skill close_frame(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.load(backend.RETURN, backend.STACK, words.bytes * BACK)
+
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * SLOTS)
+        executor.load_immediate(backend.VALUE, abi.NONE)
+
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill open_log(billet, refused) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.call(platform.LOG_OPEN)
+
+        executor.branch_nonzero(backend.ERROR, refused)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * FD)
+
+        cell_kit.cell_store(executor, backend.VALUE, backend.SCRATCH0, crash.OUT_FD)
+        out none
+    }
+
+    skill close_log(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        executor.load_address(backend.SCRATCH0, crash.OUT_FD, 0)
+        executor.store_zero(backend.SCRATCH0, 0)
+
+        executor.load(backend.VALUE, backend.STACK, words.bytes * FD)
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.call(platform.PROCESS_CLOSE)
+        out none
+    }
+
+    skill show_program(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        crashes.show_text(billet, GAP_TEXT)
+        executor.call(PROGRAM_NAME)
+
+        executor.move(backend.ARG2, backend.ERROR)
+        executor.move(backend.ERROR, backend.VALUE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * FD)
+        executor.call(platform.WRITE)
+
+        crashes.show_text(billet, GAP_TEXT)
+        out none
+    }
+}

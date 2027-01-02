@@ -1,0 +1,176 @@
+-- log — где лежит журнал ошибок программы в Linux и как его открыть: rt_platform_log_open.
+-- Место — ~/.local/state/<программа>/yamatakudasai.log (XDG: состояние программы): у каждой
+-- программы свой журнал, где бы её ни запустили. Папок нет — создаются (0700); «уже есть»
+-- у mkdir не ошибка: правду скажет открытие файла. HOME нет — File.
+-- Ничего не выделяет (журнал пишется и когда память кончилась): путь собирается в bss.
+--
+-- Зовут платформы linux и android. LogFile: append(billet) — emit_log_open — rt_platform_log_open -> fd на дозапись; отказ —
+--     причиной файла (FILE_FAILED: FileDenied, FileNoRoom…); emit_path_add — дописать в путь
+--     строку C из VALUE (длиннее PATH_ROOM — обрезается, имён такой длины в Linux нет)
+-- Внутри: find_home(billet) — VALUE = адрес значения HOME; log_path_text(billet, label) — дописать
+--     подпись; make_log_path(billet) — mkdir собранного пути, log_path_folder — и то и другое
+
+use core.group
+use core.system
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.backend.cell
+use compiler.gorn.backend.runtime.log
+use compiler.gorn.machine.wide
+use compiler.gorn.platform
+use platforms.linux.process
+
+LOCAL_TEXT = "rt_log_local_text"
+STATE_TEXT = "rt_log_state_text"
+SLASH_TEXT = "rt_log_slash_text"
+FILE_TEXT = "rt_log_file_text"
+TEXTS = [[LOCAL_TEXT, "/.local"], [STATE_TEXT, "/state"], [SLASH_TEXT, "/"], [FILE_TEXT, "/yamatakudasai.log"]]
+HOME_BYTES = [72, 79, 77, 69, 61]
+PATH = "saltic_log_path"
+PATH_END = "saltic_log_path_end"
+PATH_ADD = "rt_log_path_add"
+PATH_ROOM = 4096
+FLAGS = 1089
+FILE_MODE = 420
+FOLDER_MODE = 448
+FRAME = 2
+REFUSED = ".L_log_open_refused"
+HOMELESS = ".L_log_open_homeless"
+
+LogFile = Box {
+    calls = Process {},
+    wide_kit = Wide {},
+    cell_kit = Cell {}
+
+    skill append(billet) {
+        emit_log_open(billet)
+        emit_path_add(billet)
+        append_places(billet)
+        out none
+    }
+
+    skill emit_log_open(billet) {
+        @executor = billet.executor
+        executor.label(platform.LOG_OPEN)
+        calls.enter(billet, FRAME)
+
+        executor.load_address(backend.SCRATCH0, PATH, 0)
+        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, PATH_END)
+
+        find_home(billet)
+        executor.call(PATH_ADD)
+        log_path_folder(billet, LOCAL_TEXT)
+        log_path_folder(billet, STATE_TEXT)
+
+        log_path_text(billet, SLASH_TEXT)
+        executor.call(log.PROGRAM_NAME)
+        executor.call(PATH_ADD)
+        make_log_path(billet)
+
+        log_path_text(billet, FILE_TEXT)
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_address(backend.ERROR, PATH, 0)
+        executor.load_immediate(backend.ARG2, FLAGS)
+
+        executor.load_immediate(backend.ARG3, FILE_MODE)
+        executor.syscall(system.SYSCALL_OPENAT)
+        executor.branch_negative(backend.VALUE, REFUSED)
+        calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
+
+        calls.refused(billet, REFUSED, FRAME, process.FILE_FAILED)
+        calls.failure(billet, HOMELESS, FRAME, abi.ERROR_FILE)
+        out none
+    }
+
+    skill find_home(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @next = billet.fresh_label("log_home_next")
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, process.ENVIRONMENT_LABEL)
+
+        executor.label(next)
+        executor.load(backend.VALUE, backend.SCRATCH0, 0)
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, words.bytes)
+        executor.branch_zero(backend.VALUE, HOMELESS)
+
+        drum (HOME_BYTES) {
+            @letter = group.get(HOME_BYTES, beat)
+            executor.load_byte(backend.SCRATCH1, backend.VALUE, beat)
+            executor.load_immediate(backend.SCRATCH2, letter)
+            executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, next)
+        }
+        executor.add_immediate(backend.VALUE, backend.VALUE, group.count(HOME_BYTES))
+        out none
+    }
+
+    skill log_path_text(billet, label) {
+        @executor = billet.executor
+        executor.load_address(backend.VALUE, label, 0)
+        executor.call(PATH_ADD)
+        out none
+    }
+
+    skill log_path_folder(billet, label) {
+        log_path_text(billet, label)
+        out make_log_path(billet)
+    }
+
+    skill make_log_path(billet) {
+        @executor = billet.executor
+        executor.load_immediate(backend.VALUE, process.AT_FDCWD)
+        executor.load_address(backend.ERROR, PATH, 0)
+
+        executor.load_immediate(backend.ARG2, FOLDER_MODE)
+        executor.syscall(system.SYSCALL_MKDIRAT)
+        out none
+    }
+
+    skill emit_path_add(billet) {
+        @executor = billet.executor
+        @next = billet.fresh_label("log_path_next")
+        @done = billet.fresh_label("log_path_done")
+
+        executor.label(PATH_ADD)
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH3, PATH_END)
+
+        executor.load_address(backend.SCRATCH2, PATH, 0)
+        executor.load_immediate(backend.SCRATCH0, PATH_ROOM - 1)
+        executor.add(backend.SCRATCH2, backend.SCRATCH2, backend.SCRATCH0)
+
+        executor.label(next)
+        executor.load_byte(backend.SCRATCH0, backend.VALUE, 0)
+        executor.branch_zero(backend.SCRATCH0, done)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH1, backend.SCRATCH2, done)
+
+        executor.store_byte(backend.SCRATCH0, backend.SCRATCH1, 0)
+        executor.add_immediate(backend.VALUE, backend.VALUE, 1)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+        executor.jump(next)
+
+        executor.label(done)
+        executor.load_immediate(backend.SCRATCH0, 0)
+        executor.store_byte(backend.SCRATCH0, backend.SCRATCH1, 0)
+        cell_kit.cell_store(executor, backend.SCRATCH1, backend.SCRATCH3, PATH_END)
+
+        executor.ret()
+        out none
+    }
+
+    skill append_places(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        drum (TEXTS) {
+            @entry = group.get(TEXTS, beat)
+            executor.data_label(backend.RODATA, group.get(entry, 0))
+            executor.data_text(backend.RODATA, group.get(entry, 1))
+        }
+
+        executor.align(backend.BSS, words.bytes)
+        executor.data_label(backend.BSS, PATH_END)
+
+        executor.reserve(wide_kit.from_number(words.bytes))
+        executor.data_label(backend.BSS, PATH)
+        executor.reserve(wide_kit.from_number(PATH_ROOM))
+        out none
+    }
+}
