@@ -1,0 +1,98 @@
+-- escape — последовательности с обратной чертой в строке JSON.
+--
+-- escape_at(source, index) -> json.CodepointRead: точка и индекс после
+--     последовательности; index указывает на обратную черту
+-- unicode_at(source, index) -> то же для \uXXXX, вместе с парой суррогатов
+-- read_hex4(source, index) -> json.CodepointRead из 4 hex-цифр
+-- SHORT — знаки коротких последовательностей, CODES — их точки по порядку
+
+use core.str
+use core.group
+use core.num
+use craft.protocols.data.json
+use craft.protocols.data.json.text
+
+SHORT = "\"\\/bfnrt"
+CODES = [34, 92, 47, 8, 12, 10, 13, 9]
+
+Escape = Box {
+    text_ops = Text {}
+
+    skill read_hex4(source, index) {
+        (index + 4 > str.bytes(source)) {
+            out json.CodepointRead {
+                index = index,
+                message = "неполная escape-последовательность Unicode"
+            }
+        }
+        @unit = 0
+        @cursor = index
+        drum (4) {
+            @digit = num.hex_value(str.get(source, cursor)) rescue |err| {
+                out json.CodepointRead {
+                    index = cursor,
+                    message = "некорректная шестнадцатеричная цифра в escape-последовательности Unicode: {err}"
+                }
+            }
+            unit = unit * 16 + digit
+            cursor = cursor + 1
+        }
+
+        out json.CodepointRead {
+            ok = yes,
+            value = unit,
+            index = cursor
+        }
+    }
+
+    skill unicode_at(source, index) {
+        @read = read_hex4(source, index + 2)
+        (read.ok == no) {
+            out read
+        }
+        ((read.value > 56319) ○ (read.value < 57344)) {
+            out text_ops.codepoint_failure(index, "одиночный младший суррогат в строке JSON")
+        }
+        ((read.value < 55296) ○○ (read.value > 57343)) {
+            out read
+        }
+
+        (str.starts_at(source, "\\u", read.index) == no) {
+            out text_ops.codepoint_failure(read.index, "после старшего суррогата отсутствует младший")
+        }
+
+        @low = read_hex4(source, read.index + 2)
+        (low.ok == no) {
+            out low
+        }
+        ((low.value < 56320) ○○ (low.value > 57343)) {
+            out text_ops.codepoint_failure(read.index, "после старшего суррогата отсутствует младший")
+        }
+        out json.CodepointRead {
+            ok = yes,
+            value = 65536 + (read.value - 55296) * 1024 + low.value - 56320,
+            index = low.index
+        }
+    }
+
+    skill escape_at(source, index) {
+        (index + 1 == str.bytes(source)) {
+            out text_ops.codepoint_failure(index, "незавершённая escape-последовательность JSON")
+        }
+
+        @sign = str.get(source, index + 1)
+        (sign == "u") {
+            out unicode_at(source, index)
+        }
+
+        @place = str.find(SHORT, sign, 0)
+        (place < 0) {
+            out text_ops.codepoint_failure(index, "неизвестная escape-последовательность JSON")
+        }
+        out json.CodepointRead {
+            ok = yes,
+            value = group.get(CODES, place),
+            index = index + 2
+        }
+    }
+}

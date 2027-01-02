@@ -1,0 +1,202 @@
+-- preparation — подготовка global-check: сборка проверок, лимиты канона и самосборка полки, по очереди.
+--
+-- Preparation — prepare(run) — вся карточка «подготовка»; упал шаг — хвост журнала и GlobalCheckFailed
+-- Внутри: build_tools — собрать TOOLS разом, check_limits — лимиты, limits_counts(log) — их счёт;
+--     self_build — самосборка, self_numbers(run, log) — её числа против прошлого раза;
+--     prep_wait(run, label, batch) -> десятые секунды: пустить ветки и ждать с живой строкой
+
+use io
+use io.file
+use core.str
+use core.num
+use core.time
+use core.group
+use core.process
+use workbench.check.kit
+use workbench.check.global.branches
+use workbench.check.global.view.cards
+use workbench.check.global.view.live
+use workbench.check.global.view.prep
+use bootstrap.names
+
+HEARTBEAT = 10
+TOOLS = [["limits", "workbench/check/limits/main.saltic"], ["tests", "tests/run/main.saltic"], ["refresh", "bootstrap/refresh.saltic"], ["refresh-qemu", "bootstrap/refresh-qemu.saltic"], ["x86-encoder-golden", "workbench/check/golden/x86-encoder-golden.saltic"], ["arm64-encoder-golden", "workbench/check/golden/arm64-encoder-golden.saltic"], ["esp32", "workbench/check/esp32.saltic"], ["esp32-toolchain", "soul/toolchains/esp32/main.saltic"]]
+
+Preparation = Box {
+    prep_ops = Prep {},
+    branch_ops = Branches {},
+    cards_ops = Cards {},
+    live_ops = Live {},
+    names_ops = Names {},
+    kit_ops = Kit {}
+
+    skill prep_wait(run, label, batch) {
+        branch_ops.launch(batch)
+        @started = time.now()
+        (run.look.plain == no) {
+            live_ops.see(run, cards_ops.card_line(run.look, prep_ops.prep_row(run, "run", label, "", 0)))
+        }
+
+        @ticks = 0
+        always {
+            @left = 0
+            drum (batch) {
+                @branch_2 = group.get(batch, beat)
+                branch_ops.poll(branch_2)
+                (branch_2.done == no) {
+                    left = left + 1
+                }
+            }
+            (left == 0) {
+                leave
+            }
+
+            process.run(["sleep", "1"], "", [])
+            ticks = ticks + 1
+            run.look.tick = run.look.tick + 1
+
+            @spent = kit_ops.tenths_since(started)
+            (run.look.plain == no) {
+                live_ops.again(run, cards_ops.card_line(run.look, prep_ops.prep_row(run, "run", label, "", spent)))
+            }
+            ((run.look.plain == yes) ○ (ticks % HEARTBEAT == 0)) {
+                @whole = spent / 10
+                io.show(cards_ops.card_line(run.look, "⏳ {label} — идёт {whole} с"))
+            }
+        }
+
+        @failed = 0
+        drum (batch) {
+            @branch = group.get(batch, beat)
+            ((branch.code == 0) == no) {
+                failed = failed + 1
+            }
+        }
+        run.failed = run.failed + failed
+        out kit_ops.tenths_since(started)
+    }
+
+    skill prepare(run) {
+        live_ops.show(run, cards_ops.card_top(run.look, "подготовка"))
+        build_tools(run)
+        check_limits(run)
+        self_build(run)
+
+        live_ops.show(run, cards_ops.card_bottom(run.look))
+        out none
+    }
+
+    skill build_tools(run) {
+        @builds = []
+        @builder = names_ops.native_compiler()
+        drum (TOOLS) {
+            @tool = group.get(TOOLS, beat)
+            @name = group.get(tool, 0)
+            @source = group.get(tool, 1)
+            builds = group.add(builds, branches.Branch {
+                name = name,
+                script = "\"{builder}\" {source} {branches.WORK}/{name}.part 536870912 x86_64",
+                log = "{branches.WORK}/build-{name}.log"
+            })
+        }
+
+        @built = prep_wait(run, "сборка проверок", builds)
+        drum (builds) {
+            @build_3 = group.get(builds, beat)
+            (build_3.code == 0) {
+                @part = "{branches.WORK}/{build_3.name}.part"
+                names_ops.sealed_output(part, "x86_64")
+                process.run(["mv", "-f", part, "{branches.WORK}/{build_3.name}"], "", [])
+            }
+        }
+        (run.failed > 0) {
+            prep_ops.finish_prep(run, "fail", "сборка проверок", "", built)
+            drum (builds) {
+                @build_2 = group.get(builds, beat)
+                ((build_2.code == 0) == no) {
+                    prep_ops.show_lines(run, prep_ops.failure_lines(run, build_2.log))
+                }
+            }
+            live_ops.show(run, cards_ops.card_bottom(run.look))
+            out error.GlobalCheckFailed
+        }
+
+        prep_ops.finish_prep(run, "ok", "сборка проверок", "", built)
+        out none
+    }
+
+    skill check_limits(run) {
+        @limits = branches.Branch {
+            name = "limits",
+            script = "{branches.WORK}/limits",
+            log = "{branches.WORK}/limits.log"
+        }
+        prep_wait(run, "лимиты канона", [limits])
+
+        @counts = limits_counts(limits.log)
+        ((limits.code == 0) == no) {
+            prep_ops.finish_prep(run, "fail", "лимиты канона", counts, 0)
+            prep_ops.show_failure(run, limits.log)
+            out error.GlobalCheckFailed
+        }
+        prep_ops.finish_prep(run, "ok", "лимиты канона", counts, 0)
+        out none
+    }
+
+    skill limits_counts(log) {
+        @found = file.read(log) rescue |err| { "" }
+        @files = kit_ops.number_after(found, "файлов ")
+        @known = kit_ops.number_after(found, "нарушений ")
+        @fresh = kit_ops.number_after(found, "новых ")
+
+        @grown = kit_ops.number_after(found, "выросших ")
+        @counts = "новых {fresh} · известных {known} · файлов {files}"
+        ((str.bytes(grown) > 0) ○ ((grown == "0") == no)) {
+            counts = "{counts} · выросших {grown}"
+        }
+
+        @long = kit_ops.number_after(found, "длинных шапок ")
+        ((str.bytes(long) > 0) ○ ((long == "0") == no)) {
+            counts = "{counts} · длинных шапок {long}"
+        }
+        out counts
+    }
+
+    skill self_build(run) {
+        @refresh = branches.Branch {
+            name = "refresh",
+            script = "{branches.WORK}/refresh \"\"",
+            env = ["SALTIC_STAMPED=1"],
+            log = "{branches.WORK}/refresh.log"
+        }
+        @spent = prep_wait(run, "самосборка", [refresh])
+        ((refresh.code == 0) == no) {
+            prep_ops.finish_prep(run, "fail", "самосборка", "", spent)
+            prep_ops.show_failure(run, refresh.log)
+            out error.GlobalCheckFailed
+        }
+
+        self_numbers(run, refresh.log)
+        out none
+    }
+
+    skill self_numbers(run, log) {
+        @text = file.read(log) rescue |err| { "" }
+        @seconds = kit_ops.number_after(text, "новый компилятор собрал себя за ")
+        @memory = kit_ops.number_after(text, "память самосборки ")
+        @bytes = num.grouped(kit_ops.size(names_ops.bootstrap_compiler()))
+
+        @was_seconds = kit_ops.remembered("{branches.WORK}/self-build-seconds", seconds)
+        @was_memory = kit_ops.remembered("{branches.WORK}/self-build-memory", memory)
+        @was_bytes = kit_ops.remembered("{branches.WORK}/self-build-size", bytes)
+        prep_ops.finish_prep(run, "ok", "самосборка", "{seconds} с · {memory} МБ · {bytes} байт", 0)
+
+        @changed = ((was_seconds == seconds) == no) ○○ ((was_memory == memory) == no) ○○ ((was_bytes == bytes) == no)
+        (changed == yes) {
+            @before = cards_ops.paint(run.look, cards.GRAY, "было {was_seconds} с · {was_memory} МБ · {was_bytes} байт")
+            live_ops.show(run, cards_ops.card_line(run.look, "                    {before}"))
+        }
+        live_ops.show(run, cards_ops.card_line(run.look, cards_ops.compilers_row(run.look, text)))
+        out none
+    }
+}

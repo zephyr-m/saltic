@@ -1,0 +1,180 @@
+-- target — особые адресаты вызова: слово языка, фиксированные, память, Box,
+-- метод, диспетчер. Обычный навык и встроенный по метке — у calls.
+--
+-- seed_call(billet, name, seed_kind, args) -> yes, если это показ, преобразование,
+--     num.maximum или num.from; number_from — num.from от фиксированного
+-- typed_call(billet, seed_kind, args) -> yes, если метку выбирает тип первого
+--     аргумента: операция фиксированных или доступ к памяти
+-- owned_call(billet, name, callee, form, args) -> yes, если это пустой Box или метод
+--     Box известного типа (form); method_call — сам метод
+-- dispatched(billet, callee, args) -> yes, если метод зовут у переменной неизвестного типа
+-- lost(billet, callee, name) — навык не найден: сообщение и UnresolvedCall
+
+use io
+use core.str
+use core.group
+use compiler.contract.abi.value
+use compiler.nodes
+use compiler.contract.intrinsic.contract
+use compiler.gorn.backend
+use compiler.checker.types.shapes
+use compiler.report.building
+use compiler.report.meaning
+use compiler.gorn.codegen.lookup
+use compiler.gorn.codegen.failures
+use compiler.gorn.codegen.literals
+use compiler.gorn.state.labels
+
+Target = Box {
+    label_ops = Labels {},
+    contract_ops = Contract {},
+    build_errors = Building {},
+    meaning_errors = Meaning {},
+    node_ops = Nodes {},
+    resolver = Lookup {},
+    literal_ops = Literals {},
+    failure_ops = Failures {},
+    forms = Shapes {}
+
+    skill seed_call(billet, name, seed_kind, args) {
+        @call_ops = billet.call_ops
+        (contract_ops.is_show(seed_kind) == yes) {
+            call_ops.compile_show(billet, args)
+            out yes
+        }
+
+        @made = contract_ops.conversion(seed_kind)
+        (str.bytes(made) > 0) {
+            call_ops.compile_fixed_from(billet, made, group.get(args, 0))
+            out yes
+        }
+        (name == "core.num.from") {
+            number_from(billet, group.get(args, 0))
+            out yes
+        }
+        ((name == "core.num.maximum") == no) {
+            out no
+        }
+
+        (billet.words.bytes == 8) {
+            literal_ops.load_wide_number(billet, value.WIDE_NUMBER_MAXIMUM_TEXT)
+            out yes
+        }
+        literal_ops.load_number(billet, value.NUMBER_MAXIMUM)
+        out yes
+    }
+
+    skill number_from(billet, argument) {
+        @executor = billet.executor
+        @expressions = billet.expressions
+        @source_type = resolver.infer_type(billet, argument)
+        expressions.compile_expression(billet, argument)
+
+        (contract_ops.is_fixed_type(source_type) == yes) {
+            executor.load_immediate(backend.FIXED_SOURCE_KIND, contract_ops.fixed_kind(source_type))
+            executor.call("rt_fixed_to_number")
+            failure_ops.check(billet)
+        }
+        out none
+    }
+
+    skill typed_call(billet, seed_kind, args) {
+        @executor = billet.executor
+        @call_ops = billet.call_ops
+        (contract_ops.is_fixed_call(seed_kind) == yes) {
+            call_ops.compile_arguments(billet, args)
+            @fixed_type = resolver.infer_type(billet, group.get(args, 0))
+            executor.load_immediate(backend.FIXED_SOURCE_KIND, contract_ops.fixed_kind(fixed_type))
+
+            executor.call(contract_ops.target_for(seed_kind, "unknown"))
+            failure_ops.check(billet)
+            out yes
+        }
+
+        ((group.count(args) > 0) ○ (contract_ops.is_memory(seed_kind) == yes)) {
+            @label = contract_ops.target_for(seed_kind, resolver.infer_type(billet, group.get(args, 0)))
+            (str.bytes(label) == 0) {
+                out no
+            }
+            call_ops.compile_arguments(billet, args)
+            executor.call(label)
+
+            failure_ops.check(billet)
+            out yes
+        }
+        out no
+    }
+
+    skill owned_call(billet, name, callee, form, args) {
+        @expressions = billet.expressions
+        @resolved_box = resolver.resolve_symbol(billet.boxes, name)
+        (str.bytes(resolved_box) > 0) {
+            expressions.compile_box(billet, resolved_box, [])
+            out yes
+        }
+
+        @box_name = forms.box_name(form)
+        (str.bytes(box_name) > 0) {
+            method_call(billet, box_name, callee, args)
+            out yes
+        }
+        out no
+    }
+
+    skill method_call(billet, box_name, callee, args) {
+        @executor = billet.executor
+        @call_ops = billet.call_ops
+        @receiver = ["path", "$self"]
+
+        @method = group.get(callee, 1)
+        (group.count(callee) == 3) {
+            receiver = ["path", group.get(callee, 1)]
+            method = group.get(callee, 2)
+        }
+
+        call_ops.compile_arguments(billet, group.concat([receiver], args))
+        @label = label_ops.safe("{box_name}.{method}")
+        executor.call("saltic_{label}")
+
+        failure_ops.check(billet)
+        out none
+    }
+
+    skill dispatched(billet, callee, args) {
+        @executor = billet.executor
+        @call_ops = billet.call_ops
+        @slots = billet.current_function.slots
+
+        (group.count(callee) < 3) {
+            out no
+        }
+        (group.count(callee) > 3) {
+            out no
+        }
+        (slots.has(group.get(callee, 1)) == no) {
+            out no
+        }
+
+        @method = group.get(callee, 2)
+        call_ops.compile_arguments(billet, group.concat([["path", group.get(callee, 1)]], args))
+        (group.contains(billet.dispatches, method) == no) {
+            billet.dispatches = group.add(billet.dispatches, method)
+        }
+        executor.call(label_ops.dispatch_label(method))
+
+        failure_ops.check(billet)
+        out yes
+    }
+
+    skill lost(billet, callee, name) {
+        @natives = billet.natives
+        @call_text = node_ops.path_text(callee)
+        @problem = build_errors.unresolved_call(call_text, billet.current_function.name)
+        ((natives.has(name) == yes) ○ (contract_ops.is_known(name) == no)) {
+            problem = meaning_errors.native_not_in_contract(name)
+        }
+
+        io.show(problem.message)
+        out error.UnresolvedCall
+    }
+}

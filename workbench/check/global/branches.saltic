@@ -1,0 +1,200 @@
+-- branches — ветки global-check: что запустить, с каким окружением и куда писать журнал.
+--
+-- Branch { name, proc, what, script, env, log, done, code, tenths, cases, steps } — ветка;
+--     env — поверх своего
+-- Branches — check_branches() -> все ветки проверки: suites — тесты по процессорам (чужие — только при
+--         SALTIC_FOREIGN), self_builds — самосборка под QEMU, golden — кодировщик, devices — ESP32 и wasm
+--     launch(branches) — пустить разом: журнал — log, конец — код в log.code; poll(branch) -> yes, если
+--         ветка только что кончилась
+--     nix_entry() — вход в nix develop, при IN_NIX_SHELL пусто (девять входов разом портили .git/index
+--         на незакоммиченном дереве, 28.11.2026)
+-- WORK — папка журналов и собранных проверок
+
+use io.file
+use core.str
+use core.group
+use core.process
+use workbench.check.kit.without
+use workbench.check.global.journal
+
+WORK = ".cache/build/workbench"
+FOREIGN_KEY = "SALTIC_FOREIGN"
+TESTS = [["rv32i", "all", "все тесты"], ["x86_64", "native", "все тесты"], ["x86_64", "os", "ОС"], ["x86_64", "cross", "чужие процессоры"], ["rv64", "all", "все тесты"], ["arm64", "all", "все тесты"], ["x86_64", "platforms", "платформы"], ["x86_64", "memory", "пытки памяти"]]
+GOLDEN_STEPS = [["шаг 1:", "GNU as"], ["шаг 2:", "сборка команд"], ["шаг 3:", "сверка"]]
+ESP32_STEPS = [["шаг 1:", "плата или кодировщик"], ["шаг 2:", "сборка"], ["шаг 3:", "сверка"]]
+
+Branch = Box {
+    name = "",
+    proc = "",
+    what = "",
+    script = "",
+    env = [],
+    log = "",
+    done = no,
+    code = 0,
+    tenths = 0,
+    cases = no,
+    steps = []
+}
+
+Branches = Box {
+    journal_ops = Journal {}
+
+    skill launch(branches) {
+        drum (branches) {
+            @branch = group.get(branches, beat)
+            process.run(["rm", "-f", branch.log, "{branch.log}.code"], "", [])
+
+            @wrapped = "{branch.script} > \"$0\" 2>&1; echo $? > \"$0.code\""
+            @bash = process.locate("bash")
+            process.open(bash, ["bash", "-c", wrapped, branch.log], "", no, process.environment_with(branch.env), no)
+        }
+        out branches
+    }
+
+    skill poll(branch) {
+        (branch.done == yes) {
+            out no
+        }
+        @text = file.read("{branch.log}.code") rescue |err| {
+            out no
+        }
+        @lines = group.without(str.lines(text), "")
+        (group.count(lines) == 0) {
+            out no
+        }
+
+        @code = 0
+        @digits = group.get(lines, 0)
+        drum (str.bytes(digits)) {
+            code = code * 10 + str.byte(digits, beat) - 48
+        }
+
+        branch.code = code
+        branch.done = yes
+        out yes
+    }
+
+    skill nix_entry() {
+        @shelled = yes
+        process.variable("IN_NIX_SHELL") rescue |err| {
+            shelled = no
+        }
+        (shelled == yes) {
+            out ""
+        }
+
+        @without_ops = Without {}
+        @shell = ""
+        (without_ops.dropped("rv64") == yes) {
+            shell = ".#without-riscv "
+        }
+        out "nix --extra-experimental-features \"nix-command flakes\" develop {shell}--command "
+    }
+
+    skill suites(nix, foreign) {
+        @result = []
+        @without_ops = Without {}
+        drum (TESTS) {
+            @test = group.get(TESTS, beat)
+            @host = group.get(test, 0)
+            @suites = group.get(test, 1)
+
+            @proc = host
+            @home = no
+            (host == "x86_64") {
+                proc = "x86-64"
+                home = yes
+            }
+            ((suites == "cross") ○○ (suites == "platforms")) {
+                home = no
+            }
+
+            @script = "{nix}{WORK}/tests {suites}"
+            @env = ["SALTIC_TEST_HOST={host}", "SALTIC_STAMPED=1"]
+            @wanted = ((foreign == yes) ○○ (home == yes))
+            (wanted ○ (without_ops.dropped(host) == no)) {
+                result = group.add(result, Branch {
+                    name = "{proc} {suites}",
+                    proc = proc,
+                    what = group.get(test, 2),
+                    script = script,
+                    env = env,
+                    log = "{WORK}/check-{host}-{suites}.log",
+                    cases = yes
+                })
+            }
+        }
+        out result
+    }
+
+    skill self_builds(foreign) {
+        @result = []
+        (foreign == no) {
+            out result
+        }
+
+        @without_ops = Without {}
+        @entries = without_ops.kept_hosts(["rv64", "arm64"])
+        drum (entries) {
+            @entry = group.get(entries, beat)
+            result = group.add(result, Branch {
+                name = "{entry} самосборка",
+                proc = entry,
+                what = "самосборка",
+                script = "{WORK}/refresh-qemu {entry} \"\"",
+                env = ["SALTIC_STAMPED=1"],
+                log = "{WORK}/check-{entry}-self.log",
+                steps = journal_ops.self_steps(entry)
+            })
+        }
+        out result
+    }
+
+    skill golden(proc, tool) {
+        out Branch {
+            name = "{proc} кодировщик",
+            proc = proc,
+            what = "кодировщик",
+            script = "{WORK}/{tool}-encoder-golden \"\"",
+            env = ["SALTIC_STAMPED=1"],
+            log = "{WORK}/check-{tool}-golden.log",
+            steps = journal_ops.steps_of(GOLDEN_STEPS)
+        }
+    }
+
+    skill devices(nix) {
+        @result = []
+        result = group.add(result, Branch {
+            name = "esp32 плата",
+            proc = "esp32",
+            what = "плата или кодировщик",
+            script = "{WORK}/esp32",
+            env = ["SALTIC_STAMPED=1"],
+            log = "{WORK}/check-esp32.log",
+            steps = journal_ops.steps_of(ESP32_STEPS)
+        })
+        result = group.add(result, Branch {
+            name = "wasm WASI",
+            proc = "wasm",
+            what = "под Node",
+            script = "{nix}{WORK}/tests wasm",
+            env = ["SALTIC_TEST_HOST=x86_64", "SALTIC_STAMPED=1"],
+            log = "{WORK}/check-wasm.log",
+            cases = yes
+        })
+        out result
+    }
+
+    skill check_branches() {
+        @nix = nix_entry()
+        @foreign = yes
+        process.variable(FOREIGN_KEY) rescue |err| {
+            foreign = no
+        }
+
+        @encoders = [golden("x86-64", "x86"), golden("arm64", "arm64")]
+        @checks = group.concat(suites(nix, foreign), self_builds(foreign))
+        out group.concat(group.concat(checks, encoders), devices(nix))
+    }
+}

@@ -1,0 +1,157 @@
+-- deflate — сжатие для PNG: готовые коды Хаффмана (fixed); повторы ищутся только на расстоянии 1
+-- (тот же байт) и на ширине строки (строка выше) — ровным заливкам и тексту этого хватает.
+--
+-- Deflate — packed(raw, total, stride, buffer, bits) -> место после сжатого
+-- Bits { at, acc, count } — запись по битам: позиция, накопитель, сколько бит в нём
+-- Внутри: put_bits, put_symbol, put_match — запись кодов; symbol_codes — таблица кодов, slot — ступень
+--     длины или расстояния, match_length — длина повтора
+
+use core.bytes
+use core.group
+
+LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+POWERS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
+LONGEST = 258
+
+Bits = Box {
+    at = 0,
+    acc = 0,
+    count = 0
+}
+
+Deflate = Box {
+    skill put_bits(buffer, bits, value, length) {
+        bits.acc = bits.acc + value * group.get(POWERS, bits.count)
+        bits.count = bits.count + length
+        always {
+            (bits.count < 8) {
+                leave
+            }
+
+            bytes.set(buffer, bits.at, bits.acc % 256)
+            bits.at = bits.at + 1
+            bits.acc = bits.acc / 256
+            bits.count = bits.count - 8
+        }
+        out none
+    }
+
+    skill reversed(code, length) {
+        @result = 0
+        @rest = code
+        drum (length) {
+            result = result * 2 + rest % 2
+            rest = rest / 2
+        }
+        out result
+    }
+
+    skill symbol_codes() {
+        @result = []
+        drum (288) {
+            @code = [reversed(48 + beat, 8), 8]
+            (beat >= 144) {
+                code = [reversed(400 + beat - 144, 9), 9]
+            }
+            (beat >= 256) {
+                code = [reversed(beat - 256, 7), 7]
+            }
+
+            (beat >= 280) {
+                code = [reversed(192 + beat - 280, 8), 8]
+            }
+            result = group.add(result, code)
+        }
+        out result
+    }
+
+    skill put_symbol(buffer, bits, codes, symbol) {
+        @code = group.get(codes, symbol)
+        out put_bits(buffer, bits, group.get(code, 0), group.get(code, 1))
+    }
+
+    skill slot(bases, value) {
+        @result = 0
+        drum (bases) {
+            (group.get(bases, beat) <= value) {
+                result = beat
+            }
+        }
+        out result
+    }
+
+    skill put_match(buffer, bits, codes, length, distance) {
+        @kind = slot(LENGTH_BASE, length)
+        put_symbol(buffer, bits, codes, 257 + kind)
+        put_bits(buffer, bits, length - group.get(LENGTH_BASE, kind), group.get(LENGTH_EXTRA, kind))
+
+        @far = slot(DISTANCE_BASE, distance)
+        put_bits(buffer, bits, reversed(far, 5), 5)
+        out put_bits(buffer, bits, distance - group.get(DISTANCE_BASE, far), group.get(DISTANCE_EXTRA, far))
+    }
+
+    skill match_length(raw, total, at, distance) {
+        @limit = total - at
+        (limit > LONGEST) {
+            limit = LONGEST
+        }
+
+        @length = 0
+        always {
+            (length == limit) {
+                leave
+            }
+            ((bytes.get(raw, at + length) == bytes.get(raw, at + length - distance)) == no) {
+                leave
+            }
+            length = length + 1
+        }
+        out length
+    }
+
+    skill packed(raw, total, stride, buffer, bits) {
+        @codes = symbol_codes()
+        put_bits(buffer, bits, 1, 1)
+        put_bits(buffer, bits, 1, 2)
+
+        @at = 0
+        always {
+            (at >= total) {
+                leave
+            }
+            @best = 0
+            @distance = 0
+            (at >= 1) {
+                best = match_length(raw, total, at, 1)
+                distance = 1
+            }
+
+            (at >= stride) {
+                @above = match_length(raw, total, at, stride)
+                (above > best) {
+                    best = above
+                    distance = stride
+                }
+            }
+
+            @step = 1
+            (best >= 3) {
+                put_match(buffer, bits, codes, best, distance)
+                step = best
+            }
+            (best < 3) {
+                put_symbol(buffer, bits, codes, bytes.get(raw, at))
+            }
+            at = at + step
+        }
+        put_symbol(buffer, bits, codes, 256)
+
+        (bits.count > 0) {
+            put_bits(buffer, bits, 0, 8 - bits.count)
+        }
+        out bits.at
+    }
+}

@@ -1,0 +1,223 @@
+-- division — рантайм: деление чисел, rt_div и rt_mod (остаток со знаком делимого, как у
+-- деления к нулю); на ноль — rt_division_by_zero.
+--
+-- Division — emit_div / emit_mod(billet); на 8-байтном слове — emit_div_wide / emit_mod_wide
+--     командами процессора. Без них rt_div — emit_signs, потом сдвиг для степени двойки
+--     (emit_shifted) или столбик (emit_long), в конце знак (emit_encoded)
+
+use compiler.contract.abi
+use compiler.contract.abi.value
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.numbers
+
+MOD = "rt_mod"
+
+Division = Box {
+    endings = Tails {}
+
+    skill emit_div_wide(billet) {
+        @executor = billet.executor
+        executor.label(numbers.DIV)
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+
+        executor.branch_zero(backend.ERROR, numbers.DIVISION_BY_ZERO)
+        executor.divide(backend.SCRATCH0, backend.VALUE, backend.ERROR)
+        executor.shift_left(backend.VALUE, backend.SCRATCH0, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.SCRATCH1, backend.VALUE, abi.TAG_SHIFT)
+
+        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH0, numbers.NUMBER_OVERFLOW)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_mod(billet) {
+        (billet.words.bytes == 8) {
+            emit_mod_wide(billet)
+            out none
+        }
+        @executor = billet.executor
+        @mod_left = billet.fresh_label("mod_left")
+        @mod_right = billet.fresh_label("mod_right")
+
+        @mod_loop = billet.fresh_label("mod_loop")
+        @mod_next = billet.fresh_label("mod_next")
+        @mod_positive = billet.fresh_label("mod_positive")
+
+        executor.label(MOD)
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+        executor.branch_zero(backend.ERROR, numbers.DIVISION_BY_ZERO)
+
+        executor.load_immediate(backend.SCRATCH1, 0)
+        executor.branch_not_negative(backend.VALUE, mod_left)
+        executor.negate(backend.VALUE, backend.VALUE)
+        executor.load_immediate(backend.SCRATCH1, 1)
+
+        executor.label(mod_left)
+        executor.branch_not_negative(backend.ERROR, mod_right)
+        executor.negate(backend.ERROR, backend.ERROR)
+
+        executor.label(mod_right)
+        executor.load_immediate(backend.SCRATCH2, 0)
+        executor.load_immediate(backend.SCRATCH3, abi.VALUE_WORD_BITS)
+
+        executor.label(mod_loop)
+        executor.shift_right_unsigned(backend.SCRATCH4, backend.VALUE, abi.VALUE_WORD_BITS - 1)
+        executor.shift_left(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.or(backend.SCRATCH2, backend.SCRATCH2, backend.SCRATCH4)
+
+        executor.shift_left(backend.VALUE, backend.VALUE, 1)
+        executor.branch_less_unsigned(backend.SCRATCH2, backend.ERROR, mod_next)
+        executor.sub(backend.SCRATCH2, backend.SCRATCH2, backend.ERROR)
+
+        executor.label(mod_next)
+        executor.add_immediate(backend.SCRATCH3, backend.SCRATCH3, -1)
+        executor.branch_nonzero(backend.SCRATCH3, mod_loop)
+        executor.branch_zero(backend.SCRATCH1, mod_positive)
+
+        executor.negate(backend.SCRATCH2, backend.SCRATCH2)
+        executor.label(mod_positive)
+        executor.shift_left(backend.VALUE, backend.SCRATCH2, abi.TAG_SHIFT)
+        endings.succeeded(billet)
+
+        out none
+    }
+
+    skill emit_mod_wide(billet) {
+        @executor = billet.executor
+        executor.label(MOD)
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+
+        executor.branch_zero(backend.ERROR, numbers.DIVISION_BY_ZERO)
+        executor.remainder(backend.SCRATCH0, backend.VALUE, backend.ERROR)
+        executor.shift_left(backend.VALUE, backend.SCRATCH0, abi.TAG_SHIFT)
+        endings.succeeded(billet)
+
+        out none
+    }
+
+    skill emit_div(billet) {
+        (billet.words.bytes == 8) {
+            emit_div_wide(billet)
+            out none
+        }
+        emit_div_narrow(billet)
+        out none
+    }
+
+    skill emit_div_narrow(billet) {
+        @executor = billet.executor
+        @div_done = billet.fresh_label("div_done")
+        @div_long = billet.fresh_label("div_long")
+
+        executor.label(numbers.DIV)
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+        executor.branch_zero(backend.ERROR, numbers.DIVISION_BY_ZERO)
+
+        emit_signs(billet)
+
+        executor.branch_less_unsigned(backend.VALUE, backend.ERROR, div_done)
+
+        executor.add_immediate(backend.SCRATCH2, backend.ERROR, -1)
+        executor.and(backend.SCRATCH2, backend.SCRATCH2, backend.ERROR)
+        executor.branch_nonzero(backend.SCRATCH2, div_long)
+
+        emit_shifted(billet, div_done)
+        emit_long(billet, div_long)
+        emit_encoded(billet, div_done)
+
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_signs(billet) {
+        @executor = billet.executor
+        @div_left = billet.fresh_label("div_left")
+        @div_right = billet.fresh_label("div_right")
+
+        executor.load_immediate(backend.SCRATCH0, 0)
+        executor.load_immediate(backend.SCRATCH1, 0)
+        executor.branch_not_negative(backend.VALUE, div_left)
+
+        executor.negate(backend.VALUE, backend.VALUE)
+        executor.xor_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+
+        executor.label(div_left)
+        executor.branch_not_negative(backend.ERROR, div_right)
+        executor.negate(backend.ERROR, backend.ERROR)
+        executor.xor_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+
+        executor.label(div_right)
+        out none
+    }
+
+    skill emit_shifted(billet, div_done) {
+        @executor = billet.executor
+        @div_shift = billet.fresh_label("div_shift")
+        @div_shifted = billet.fresh_label("div_shifted")
+
+        executor.load_immediate(backend.SCRATCH2, 1)
+
+        executor.label(div_shift)
+        executor.branch_equal(backend.ERROR, backend.SCRATCH2, div_shifted)
+
+        executor.shift_right_unsigned(backend.ERROR, backend.ERROR, 1)
+        executor.shift_right_unsigned(backend.VALUE, backend.VALUE, 1)
+        executor.jump(div_shift)
+
+        executor.label(div_shifted)
+        executor.move(backend.SCRATCH0, backend.VALUE)
+        executor.jump(div_done)
+        out none
+    }
+
+    skill emit_long(billet, div_long) {
+        @executor = billet.executor
+        @div_loop = billet.fresh_label("div_loop")
+        @div_next = billet.fresh_label("div_next")
+
+        executor.label(div_long)
+        executor.load_immediate(backend.SCRATCH2, 0)
+        executor.load_immediate(backend.SCRATCH3, abi.VALUE_WORD_BITS)
+
+        executor.label(div_loop)
+        executor.shift_right_unsigned(backend.SCRATCH4, backend.VALUE, abi.VALUE_WORD_BITS - 1)
+        executor.shift_left(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.or(backend.SCRATCH2, backend.SCRATCH2, backend.SCRATCH4)
+
+        executor.shift_left(backend.VALUE, backend.VALUE, 1)
+        executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, 1)
+        executor.branch_less_unsigned(backend.SCRATCH2, backend.ERROR, div_next)
+
+        executor.sub(backend.SCRATCH2, backend.SCRATCH2, backend.ERROR)
+        executor.or_immediate(backend.SCRATCH0, backend.SCRATCH0, 1)
+
+        executor.label(div_next)
+        executor.add_immediate(backend.SCRATCH3, backend.SCRATCH3, -1)
+        executor.branch_nonzero(backend.SCRATCH3, div_loop)
+        out none
+    }
+
+    skill emit_encoded(billet, div_done) {
+        @executor = billet.executor
+        @div_positive = billet.fresh_label("div_positive")
+        @div_encode = billet.fresh_label("div_encode")
+
+        executor.label(div_done)
+        executor.branch_zero(backend.SCRATCH1, div_positive)
+        executor.negate(backend.SCRATCH0, backend.SCRATCH0)
+        executor.jump(div_encode)
+
+        executor.label(div_positive)
+        executor.load_immediate(backend.SCRATCH2, value.NUMBER_MAXIMUM)
+        executor.branch_less_unsigned(backend.SCRATCH2, backend.SCRATCH0, numbers.NUMBER_OVERFLOW)
+
+        executor.label(div_encode)
+        executor.shift_left(backend.VALUE, backend.SCRATCH0, abi.TAG_SHIFT)
+        out none
+    }
+}

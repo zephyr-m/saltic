@@ -13,6 +13,8 @@
 --     Scan — Box { tokens — группа токенов, diagnostics }; Lexeme — Box {
 --         token, next, line, col, diagnostics } — кусок разбора (слово, число,
 --         строка от Text)
+-- sign_lexeme(index, line, col) -> Lexeme знака, самый длинный из подходящих; lexeme_at(texts, index,
+--     line, col) -> Lexeme слова, числа, строки или знака
 
 use core.str
 use core.group
@@ -20,30 +22,14 @@ use compiler.report
 use compiler.report.writing
 use compiler.parser.token
 use compiler.parser.lexer.text
+use compiler.parser.lexer.signs
 
 NEWLINE = "\n"
 TAB = "\t"
 RING = "○"
 
-SIGNS = ["@", "\{", "\}", "[", "]", "(", ")", ",", ".", "|", "=", ">", "<", "+", "-", "*", "/", "%"]
-
-SIGN_KINDS = [
-    Token.Kind.AT, Token.Kind.LBRACE, Token.Kind.RBRACE,
-    Token.Kind.LBRACKET, Token.Kind.RBRACKET, Token.Kind.LPAREN, Token.Kind.RPAREN,
-    Token.Kind.COMMA, Token.Kind.DOT, Token.Kind.PIPE, Token.Kind.ASSIGN,
-    Token.Kind.GT, Token.Kind.LT, Token.Kind.PLUS, Token.Kind.MINUS, Token.Kind.STAR, Token.Kind.SLASH,
-    Token.Kind.PERCENT
-]
-
-KEYWORDS = ["skill", "program", "use", "Box", "out", "enum", "drum", "rescue", "yes", "no", "none", "leave", "pick", "native", "always"]
-
-KEYWORD_KINDS = [
-    Token.Kind.SKILL, Token.Kind.PROGRAM, Token.Kind.USE, Token.Kind.BOX,
-    Token.Kind.OUT, Token.Kind.ENUM, Token.Kind.DRUM, Token.Kind.RESCUE,
-    Token.Kind.YES, Token.Kind.NO, Token.Kind.NONE, Token.Kind.LEAVE, Token.Kind.PICK, Token.Kind.NATIVE, Token.Kind.ALWAYS
-]
-
 Lexer = Box {
+    signs = Signs {},
     writing_errors = Writing {},
     report_ops = report.Diagnostic {},
     source = "",
@@ -107,7 +93,7 @@ Lexer = Box {
             (ident_part(part) == no) {
                 @value = str.slice(source, start, index)
                 out Lexeme {
-                    token = token(word_kind(value), value, line, col),
+                    token = token(signs.word_kind(value), value, line, col),
                     next = index,
                     line = line,
                     col = next_col
@@ -119,7 +105,7 @@ Lexer = Box {
 
         @value = str.slice(source, start, index)
         out Lexeme {
-            token = token(word_kind(value), value, line, col),
+            token = token(signs.word_kind(value), value, line, col),
             next = index,
             line = line,
             col = next_col
@@ -159,15 +145,6 @@ Lexer = Box {
         }
     }
 
-    skill table_kind(values, kinds, value, fallback) {
-        drum (values) {
-            (group.get(values, beat) == value) {
-                out group.get(kinds, beat)
-            }
-        }
-        out fallback
-    }
-
     skill pair_at(index) {
         (index + 1 < str.bytes(source)) {
             out str.slice(source, index, index + 2)
@@ -185,12 +162,59 @@ Lexer = Box {
         out no
     }
 
-    skill word_kind(word) {
-        out table_kind(KEYWORDS, KEYWORD_KINDS, word, Token.Kind.IDENT)
+    skill sign_lexeme(index, line, col) {
+        @value = str.get(source, index)
+        @kind = signs.sign_kind(value)
+
+        @pair = pair_at(index)
+        @pair_kind = signs.pair_kind(pair)
+        pick {
+            (str.starts_at(source, "{RING}{RING}", index) == yes) {
+                value = "{RING}{RING}"
+                kind = Token.Kind.OR
+            }
+            (str.starts_at(source, RING, index) == yes) {
+                value = RING
+                kind = Token.Kind.AND
+            }
+            ((pair_kind == Token.Kind.INVALID) == no) {
+                value = pair
+                kind = pair_kind
+            }
+            (kind == Token.Kind.INVALID) {
+                @symbol = writing_errors.unexpected_symbol(value)
+                out Lexeme {
+                    next = index,
+                    line = line,
+                    col = col,
+                    diagnostics = [symbol.placed_at(path, line, col)]
+                }
+            }
+        }
+
+        @size = str.bytes(value)
+        out Lexeme {
+            token = token(kind, value, line, col),
+            next = index + size,
+            line = line,
+            col = col + size
+        }
     }
 
-    skill sign_kind(ch) {
-        out table_kind(SIGNS, SIGN_KINDS, ch, Token.Kind.INVALID)
+    skill lexeme_at(texts, index, line, col) {
+        @ch = str.get(source, index)
+        pick {
+            (ident_start(ch) == yes) {
+                out word(index, line, col)
+            }
+            (str.is_digit_code(str.byte(ch, 0)) == yes) {
+                out number(index, line, col)
+            }
+            (str.contains("#\"", ch) == yes) {
+                out texts.text(index, line, col)
+            }
+        }
+        out sign_lexeme(index, line, col)
     }
 
     skill scan() {
@@ -200,22 +224,20 @@ Lexer = Box {
         }
         @tokens = []
         @diagnostics = []
-        @index = 0
 
+        @index = 0
         @line = 1
         @col = 1
         @length = str.bytes(source)
+
         drum (length + 1) {
             (index >= length) {
                 leave
             }
+
             @ch = str.get(source, index)
             pick {
-                (ch == " ") {
-                    index = index + 1
-                    col = col + 1
-                }
-                (ch == TAB) {
+                ((ch == " ") ○○ (ch == TAB)) {
                     index = index + 1
                     col = col + 1
                 }
@@ -225,49 +247,7 @@ Lexer = Box {
                     line = line + 1
                     col = 1
                 }
-                (str.starts_at(source, RING, index) == yes) {
-                    @size = str.bytes(RING)
-                    pick {
-                        (str.starts_at(source, RING, index + size) == yes) {
-                            tokens = group.add(tokens, token(Token.Kind.OR, "{RING}{RING}", line, col))
-                            size = size * 2
-                        }
-                        {
-                            tokens = group.add(tokens, token(Token.Kind.AND, RING, line, col))
-                        }
-                    }
-                    index = index + size
-                    col = col + size
-                }
-                (ident_start(ch) == yes) {
-                    @lexeme = word(index, line, col)
-                    tokens = group.add(tokens, lexeme.token)
-                    index = lexeme.next
-
-                    line = lexeme.line
-                    col = lexeme.col
-                }
-                (str.is_digit_code(str.byte(ch, 0)) == yes) {
-                    @lexeme = number(index, line, col)
-                    tokens = group.add(tokens, lexeme.token)
-                    index = lexeme.next
-
-                    line = lexeme.line
-                    col = lexeme.col
-                }
-                (str.contains("#\"", ch) == yes) {
-                    @lexeme = texts.text(index, line, col)
-                    index = lexeme.next
-                    line = lexeme.line
-                    col = lexeme.col
-
-                    diagnostics = lexeme.diagnostics
-                    (report_ops.has(diagnostics) == yes) {
-                        leave
-                    }
-                    tokens = group.add(tokens, lexeme.token)
-                }
-                (pair_at(index) == "--") {
+                ((ch == "-") ○ (pair_at(index) == "--")) {
                     (has_code(tokens) == yes) {
                         @outside = writing_errors.comment_outside_header()
                         diagnostics = group.add(diagnostics, outside.placed_at(path, line, col))
@@ -277,40 +257,17 @@ Lexer = Box {
                     col = col + (end - index)
                     index = end
                 }
-                (pair_at(index) == "==") {
-                    tokens = group.add(tokens, token(Token.Kind.EQ, "==", line, col))
-                    index = index + 2
-                    col = col + 2
-                }
-                (pair_at(index) == ">=") {
-                    tokens = group.add(tokens, token(Token.Kind.GE, ">=", line, col))
-                    index = index + 2
-                    col = col + 2
-                }
-                (pair_at(index) == "<=") {
-                    tokens = group.add(tokens, token(Token.Kind.LE, "<=", line, col))
-                    index = index + 2
-                    col = col + 2
-                }
-                (pair_at(index) == "~=") {
-                    tokens = group.add(tokens, token(Token.Kind.NEAR, "~=", line, col))
-                    index = index + 2
-                    col = col + 2
-                }
-                (pair_at(index) == "=>") {
-                    tokens = group.add(tokens, token(Token.Kind.ARROW, "=>", line, col))
-                    index = index + 2
-                    col = col + 2
-                }
-                (sign_kind(ch) == Token.Kind.INVALID) {
-                    @symbol = writing_errors.unexpected_symbol(ch)
-                    diagnostics = group.add(diagnostics, symbol.placed_at(path, line, col))
-                    leave
-                }
                 {
-                    tokens = group.add(tokens, token(sign_kind(ch), ch, line, col))
-                    index = index + 1
-                    col = col + 1
+                    @lexeme = lexeme_at(texts, index, line, col)
+                    index = lexeme.next
+                    line = lexeme.line
+                    col = lexeme.col
+
+                    diagnostics = lexeme.diagnostics
+                    (report_ops.has(diagnostics) == yes) {
+                        leave
+                    }
+                    tokens = group.add(tokens, lexeme.token)
                 }
             }
         }
