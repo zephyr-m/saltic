@@ -92,8 +92,8 @@ limits: _dirs
     .cache/build/workbench/limits
 
 # Быстрая проверка на родном x86-64 (global-check — редко): лимиты канона, случаи
-# языка без машинных эталонов и чужих процессоров (links, rva23, rv64, arm64,
-# machine — в just global-check), весь набор ОС и лёгкие пытки памяти (forever, rooms,
+# языка без машинных эталонов и чужих процессоров (links, rva23, rv64, arm64 —
+# в just global-check; machine — без запуска под qemu), весь набор ОС и лёгкие пытки памяти (forever, rooms,
 # fragment — только в global-check, ~17 с). Тестовые программы — x86-64 на этом ноутбуке,
 # без Nix shell: qemu и riscv-утилиты нужны только чужим хостам.
 # Сначала собирается lens: на нём стоят just entries и saltic_check, а весь компилятор в
@@ -105,6 +105,7 @@ quick: lens
     .cache/build/workbench/limits
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
     SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests "checker fixed-types fraction wide modules json-rpc diagnostics laws groups bytes edges always x86-encoder arm64-encoder xtensa-encoder dict crypto apk seed-contract abi memory platform process mantis native mrpc memory-depth memory-width memory-tangle memory-breaks memory-quota memory-impostor memory-cycles memory-floors memory-owner memory-edges memory-stack memory-reads"
+    SALTIC_WITHOUT="rv32i" SALTIC_TEST_HOST=x86_64 .cache/build/workbench/tests machine
     @if [ -z "$(git status --porcelain)" ]; then echo "quick: зелёная — пушу на GitHub, там CI гоняет глобальную"; git push; else echo "quick: зелёная, но в дереве незакоммиченные правки — пуш не делаю (проверено не то, что в коммите)"; fi
 
 rv64: _dirs
