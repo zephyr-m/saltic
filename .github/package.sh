@@ -18,9 +18,9 @@ files=(
     CHANGELOG.md
     LICENSE
     LICENSE.ru
-    docs/os/OS-core.md
-    docs/laws/PRINCIPLES.md
-    docs/images
+    docs/ideas/os/OS-core.md
+    docs/why/PRINCIPLES.md
+    docs/site/images
     README.md
     VERSION
     bootstrap
@@ -31,7 +31,6 @@ files=(
     .vscode
     workbench/vscode
     workbench/tarantul
-    tarantul.json
     soul
     tests
 )
