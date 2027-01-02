@@ -1,0 +1,124 @@
+-- members — рантайм полей Box: чтение поля по id (rt_box_get; запись — ребёнок field_setting,
+-- поиск поля — rt_box_resolve), ошибки MissingField и EmptyTouched. Прочитанный
+-- указатель хранилища — в руках навыка: метка не глубже текущего этажа
+-- (walk.emit_lift, memory/turn); rt_box_lift — тот же подъём для поля, прочитанного
+-- прямо в цикле (emitters.loop_field_get). Простая запись в Box региона снимает с него
+-- пометку REGION_LIFTED (rt_beat_lift). Вынесено
+-- из collections (22.11.2026), когда он перерос 512 строк. Хозяин — Members (СОП).
+-- Метки: BOX_GET, BOX_LIFT, MISSING_FIELD, EMPTY_TOUCHED — константы сверху;
+--     внутри навыка — billet.fresh_label, помощникам — параметрами (only_box).
+-- emit_box_get(billet) — rt_box_get(VALUE box, ERROR id, ARG2 slot) -> VALUE;
+--     Box, переехавший в хранилище, читается по адресу переезда (emit_box_resolve)
+-- emit_missing_field(billet) — rt_missing_field: ERROR_MISSING_FIELD; emit_empty_touched — rt_empty_touched:
+--     ERROR_EMPTY_TOUCHED; only_box(billet, label) — у rt_box_get / rt_box_set: VALUE не Box — none → EmptyTouched, иначе MissingField
+
+use compiler.contract.abi
+use compiler.gorn.memory.model
+use compiler.gorn.constants
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.memory.walk
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.cell
+
+BOX_GET = "rt_box_get"
+BOX_LIFT = "rt_box_lift"
+MISSING_FIELD = "rt_missing_field"
+EMPTY_TOUCHED = "rt_empty_touched"
+
+Members = Box {
+    endings = Tails {},
+    walks = Walk {},
+    constant_ops = Constants {},
+    cell_kit = Cell {}
+
+    skill only_box(billet, box) {
+        @executor = billet.executor
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_BOX)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, box)
+
+        executor.load_immediate(backend.SCRATCH1, abi.NONE)
+        executor.jump_if_equal(backend.VALUE, backend.SCRATCH1, EMPTY_TOUCHED)
+        executor.jump(MISSING_FIELD)
+
+        executor.label(box)
+        out none
+    }
+
+    skill emit_box_get(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
+        @box = billet.fresh_label("box_get_box")
+        @here = billet.fresh_label("box_get_here")
+        @scan = billet.fresh_label("box_get_scan")
+        @scan_loop = billet.fresh_label("box_get_loop")
+
+        @found = billet.fresh_label("box_get_found")
+        @lift = billet.fresh_label("box_get_lift")
+        @get_done = billet.fresh_label("box_get")
+        @lift_done = billet.fresh_label("box_lift")
+
+        executor.label(BOX_GET)
+        only_box(billet, box)
+
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        emit_box_resolve(billet, backend.VALUE, here)
+        executor.load(backend.SCRATCH0, backend.VALUE, words.payload)
+        executor.branch_greater_equal_unsigned(backend.ARG2, backend.SCRATCH0, scan)
+
+        executor.shift_left(backend.SCRATCH1, backend.ARG2, words.shift + 1)
+        executor.add(backend.SCRATCH1, backend.VALUE, backend.SCRATCH1)
+        executor.load(backend.SCRATCH2, backend.SCRATCH1, words.payload + words.box_fields)
+        executor.branch_not_equal(backend.SCRATCH2, backend.ERROR, scan)
+
+        executor.load(backend.VALUE, backend.SCRATCH1, words.payload + words.box_fields + words.box_field_value)
+        executor.jump(lift)
+        executor.label(scan)
+        executor.add_immediate(backend.VALUE, backend.VALUE, words.payload + words.box_fields)
+
+        executor.label(scan_loop)
+        executor.branch_zero(backend.SCRATCH0, MISSING_FIELD)
+        executor.load(backend.SCRATCH1, backend.VALUE, 0)
+        executor.branch_equal(backend.SCRATCH1, backend.ERROR, found)
+
+        executor.add_immediate(backend.VALUE, backend.VALUE, words.box_field)
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, -1)
+        executor.jump(scan_loop)
+
+        executor.label(found)
+        executor.load(backend.VALUE, backend.VALUE, words.box_field_value)
+
+        executor.label(lift)
+        walks.emit_lift(billet, backend.VALUE, get_done)
+        endings.succeeded(billet)
+
+        executor.label(BOX_LIFT)
+        walks.emit_lift(billet, backend.VALUE, lift_done)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_box_resolve(billet, box, done) {
+        @executor = billet.executor
+        executor.load(backend.SCRATCH3, box, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        executor.and_immediate(backend.SCRATCH3, backend.SCRATCH3, model.FORWARDED)
+        executor.branch_zero(backend.SCRATCH3, done)
+
+        executor.load(backend.SCRATCH3, box, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        executor.and_immediate(box, backend.SCRATCH3, abi.PAYLOAD_MASK)
+        executor.label(done)
+        out none
+    }
+
+    skill emit_missing_field(billet) {
+        @executor = billet.executor
+        endings.error_stub(billet, MISSING_FIELD, abi.ERROR_MISSING_FIELD)
+        out none
+    }
+
+    skill emit_empty_touched(billet) {
+        endings.error_stub(billet, EMPTY_TOUCHED, abi.ERROR_EMPTY_TOUCHED)
+        out none
+    }
+}

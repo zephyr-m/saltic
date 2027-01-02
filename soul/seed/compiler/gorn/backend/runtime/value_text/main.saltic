@@ -1,0 +1,212 @@
+-- value_text — текст значения для "{…}" и io.show, один код на оба (канон
+-- «один способ»; решение автора 29.11.2026). Строка — как есть; число, yes/no,
+-- ошибка (имя) — как раньше; none — `none`; вариант enum — `Enum.ВАРИАНТ`, как в
+-- коде; дробное — core.fraction.text, если оно есть в программе; группа —
+-- `[1, "а", [2]]`; Box — `Point { x = 1, y = 2 }`, без полей — `Point {}`.
+-- Внутри группы и Box строка — в кавычках, как в коде; вложенность глубже
+-- DEEP — `…` (Box региона может замкнуться на себя). Имена вариантов, Box и
+-- полей — подряд статическими строками в rodata (rt_enum_names, rt_box_names,
+-- rt_field_names) в порядке номеров; поиск — шагом по размеру объекта. Слово
+-- без тега (фиксированные типы) не отличить — `<value>`, как раньше.
+-- Команды — методами billet.executor (договор backend).
+-- Метки: rt_number_text, rt_group_count, rt_group_at, rt_string_add — из договора
+--     (labels.target(intrinsic.Kind.…)); свои — константы сверху; внутри навыка —
+--     billet.fresh_label, помощникам — параметрами; rt_unknown_text, rt_yes_text,
+--     rt_no_text, rt_error_text — строками (их ведут runtime/main и host).
+--
+-- emit_value_text(billet) — rt_value_text(VALUE) -> строка; rt_value_inner(VALUE,
+--     ARG2 глубина) — то же, строка в кавычках; rt_name_at(SCRATCH0 первое имя,
+--     SCRATCH1 сколько, VALUE номер) -> строка или <value>
+-- Тексты и таблицы имён — ребёнок value_names, строка в кавычках, группа и Box — value_nested
+-- Кадр, общие метки и наращивание текста — value_frame; lookup — прыжок в rt_name_at по таблице
+-- Шаги emit_value_text: emit_tags — выбор по метке, emit_words — yes, no, none и глубже DEEP,
+--     emit_fraction, emit_name_at — rt_name_at
+
+use core.group
+use compiler.contract.abi
+use compiler.contract.intrinsic
+use compiler.gorn.backend
+use compiler.gorn.constants
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.memory.walk
+use compiler.gorn.backend.runtime.value_text.value_frame
+use compiler.gorn.backend.runtime.value_text.value_names
+use compiler.gorn.backend.runtime.value_text.value_nested
+
+DEEP = 16
+VALUE_TEXT = "rt_value_text"
+
+AT_TEXT_OTHER = ".L_value_text_other"
+AT_TEXT_YES = ".L_value_text_yes"
+AT_TEXT_NO = ".L_value_text_no"
+AT_TEXT_NONE = ".L_value_text_none"
+AT_TEXT_DEEP = ".L_value_text_deep"
+AT_TEXT_FRACTION = ".L_value_text_fraction"
+AT_TEXT_SMALL = ".L_value_text_small"
+AT_TEXT_UNKNOWN = ".L_value_text_unknown"
+AT_NAME_NEXT = ".L_name_at_next"
+AT_NAME_FOUND = ".L_name_at_found"
+AT_NAME_UNKNOWN = ".L_name_at_unknown"
+
+ValueText = Box {
+    endings = Tails {},
+    walks = Walk {},
+    labels = Intrinsic {},
+    frame_ops = value_frame.ValueFrame {},
+    tables = value_names.ValueNames {},
+    nested = value_nested.ValueNested {}
+
+    skill lookup(billet, label, count) {
+        @executor = billet.executor
+        executor.load_address(backend.SCRATCH0, label, 0)
+        executor.load_immediate(backend.SCRATCH1, count)
+        executor.jump(value_frame.NAME_AT)
+
+        out none
+    }
+
+    skill emit_value_text(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+
+        executor.label(VALUE_TEXT)
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_STRING)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, AT_TEXT_OTHER)
+
+        endings.succeeded(billet)
+        executor.label(AT_TEXT_OTHER)
+        executor.load_immediate(backend.ARG2, 0)
+
+        emit_tags(billet)
+        emit_words(billet)
+        emit_fraction(billet)
+        nested.emit_quoted(billet)
+
+        nested.emit_group(billet)
+        nested.emit_box(billet)
+
+        executor.label(value_frame.AT_TEXT_RETURN)
+        executor.load(backend.VALUE, backend.STACK, w * value_frame.SLOT_TEXT)
+        executor.load(backend.RETURN, backend.STACK, w * value_frame.SLOT_RETURN)
+
+        executor.add_immediate(backend.STACK, backend.STACK, w * value_frame.FRAME_WORDS)
+        endings.succeeded(billet)
+
+        emit_name_at(billet)
+        out none
+    }
+
+    skill emit_tags(billet) {
+        @executor = billet.executor
+
+        executor.label(value_frame.VALUE_INNER)
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_NUMBER)
+        executor.jump_if_equal(backend.SCRATCH0, backend.SCRATCH1, labels.target(intrinsic.Kind.NUM_TEXT))
+
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_ERROR)
+        executor.jump_if_equal(backend.SCRATCH0, backend.SCRATCH1, "rt_error_text")
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_ENUM)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, AT_TEXT_SMALL)
+
+        executor.shift_right_unsigned(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        lookup(billet, value_names.ENUM_NAMES, group.count(tables.enum_names(billet)))
+
+        executor.label(AT_TEXT_SMALL)
+        executor.load_immediate(backend.SCRATCH1, abi.YES)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH1, AT_TEXT_YES)
+
+        executor.load_immediate(backend.SCRATCH1, abi.NO)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH1, AT_TEXT_NO)
+        executor.load_immediate(backend.SCRATCH1, abi.NONE)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH1, AT_TEXT_NONE)
+
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_FRACTION)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, AT_TEXT_FRACTION)
+        executor.load_immediate(backend.SCRATCH1, DEEP)
+        executor.branch_less(backend.SCRATCH1, backend.ARG2, AT_TEXT_DEEP)
+
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_STRING)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, value_frame.AT_TEXT_QUOTED)
+
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_GROUP)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, value_frame.AT_TEXT_GROUP)
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_BOX)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, value_frame.AT_TEXT_BOX)
+
+        frame_ops.static(billet, "rt_unknown_text")
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_words(billet) {
+        @executor = billet.executor
+
+        executor.label(AT_TEXT_YES)
+        frame_ops.static(billet, "rt_yes_text")
+        endings.succeeded(billet)
+
+        executor.label(AT_TEXT_NO)
+        frame_ops.static(billet, "rt_no_text")
+        endings.succeeded(billet)
+
+        executor.label(AT_TEXT_NONE)
+        frame_ops.static(billet, value_names.NONE_TEXT)
+        endings.succeeded(billet)
+
+        executor.label(AT_TEXT_DEEP)
+        frame_ops.static(billet, value_names.DEEP_TEXT)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_fraction(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+
+        executor.label(AT_TEXT_FRACTION)
+        @billet_skills = billet.skills
+        @fraction = billet_skills.find(constants.FRACTION_TEXT_SKILL)
+        (fraction.name == constants.FRACTION_TEXT_SKILL) {
+            executor.add_immediate(backend.STACK, backend.STACK, -w * 4)
+            executor.store(backend.RETURN, backend.STACK, w * 3)
+            executor.call(constants.FRACTION_TEXT_LABEL)
+
+            executor.load(backend.RETURN, backend.STACK, w * 3)
+            executor.add_immediate(backend.STACK, backend.STACK, w * 4)
+            executor.branch_nonzero(backend.ERROR, AT_TEXT_UNKNOWN)
+            endings.succeeded(billet)
+        }
+
+        executor.label(AT_TEXT_UNKNOWN)
+        frame_ops.static(billet, "rt_unknown_text")
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_name_at(billet) {
+        @executor = billet.executor
+
+        executor.label(value_frame.NAME_AT)
+        executor.branch_zero(backend.VALUE, AT_NAME_UNKNOWN)
+        executor.branch_less_unsigned(backend.SCRATCH1, backend.VALUE, AT_NAME_UNKNOWN)
+
+        executor.label(AT_NAME_NEXT)
+        executor.add_immediate(backend.VALUE, backend.VALUE, -1)
+        executor.branch_zero(backend.VALUE, AT_NAME_FOUND)
+
+        walks.emit_object_size(billet, backend.SCRATCH1, backend.SCRATCH0)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.SCRATCH1)
+        executor.jump(AT_NAME_NEXT)
+
+        executor.label(AT_NAME_FOUND)
+        executor.or_immediate(backend.VALUE, backend.SCRATCH0, abi.TAG_STRING)
+        endings.succeeded(billet)
+
+        executor.label(AT_NAME_UNKNOWN)
+        frame_ops.static(billet, "rt_unknown_text")
+        endings.succeeded(billet)
+        out none
+    }
+}

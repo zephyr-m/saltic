@@ -8,6 +8,7 @@
 -- read_memory(image, form, to, base, offset, firmware) — form: encoder.LOAD /
 --     LOAD_ZERO_BYTE / LOAD_ZERO_HALF
 -- write_memory(image, form, from, base, offset) — encoder.STORE / STORE_BYTE / STORE_HALF
+--     Случаи: write_stack — пишем сам STACK, write_to_stack — в стек, write_by_memory — база в памяти
 -- clear_memory(image, size, base, offset) — size 4 или 1
 -- push_on(image, from) / pop_on(image, to) — ячейка в слово (4 или 8 байт) на стеке
 -- Хозяин — Access { coder, places } (СОП, 22.11.2026): навыки ниже — его методы.
@@ -86,81 +87,100 @@ Access = Box {
     }
 
     skill write_memory(image, form, from, base, offset) {
-        @size = image.word_bytes
-        @code = image.code
-
         @source = places.register(from)
         @bases = places.register(base)
-        (from == backend.STACK) {
-            @x = places.temp(bases, encoder.NONE, encoder.NONE)
-            code = coder.register64(code, encoder.PUSH, x)
-            code = coder.memory(code, encoder.ADDRESS64, x, encoder.RSP, encoder.NONE, TEMP_BYTES)
-            code = coder.operate(code, 8, encoder.SUB, x, encoder.R14)
-
-            pick {
-                (base == backend.STACK) {
-                    code = coder.memory(code, form, x, encoder.RSP, encoder.NONE, offset + TEMP_BYTES)
-                }
-                (bases == roles.MEMORY) {
-                    @y = places.temp(x, encoder.NONE, encoder.NONE)
-                    code = coder.register64(code, encoder.PUSH, y)
-                    code = places.move_into(code, size, y, base)
-
-                    code = coder.memory(code, form, x, encoder.R14, y, offset)
-                    code = coder.register64(code, encoder.POP, y)
-                }
-                {
-                    code = coder.memory(code, form, x, encoder.R14, bases, offset)
-                }
+        pick {
+            (from == backend.STACK) {
+                write_stack(image, form, base, offset)
             }
-            places.emit_on(image, coder.register64(code, encoder.POP, x))
-            out none
-        }
-        (base == backend.STACK) {
+            (base == backend.STACK) {
+                write_to_stack(image, form, from, offset)
+            }
+            (bases == roles.MEMORY) {
+                write_by_memory(image, form, from, base, offset)
+            }
             (source == roles.MEMORY) {
-                @x = places.temp(encoder.NONE, encoder.NONE, encoder.NONE)
-                code = coder.register64(code, encoder.PUSH, x)
+                @size = image.word_bytes
+                @x = places.temp(bases, encoder.NONE, encoder.NONE)
+
+                @code = coder.register64(image.code, encoder.PUSH, x)
                 code = places.move_into(code, size, x, from)
-                code = coder.memory(code, form, x, encoder.RSP, encoder.NONE, offset + TEMP_BYTES)
-
+                code = coder.memory(code, form, x, encoder.R14, bases, offset)
                 places.emit_on(image, coder.register64(code, encoder.POP, x))
-                out none
             }
-            places.emit_on(image, coder.memory(code, form, source, encoder.RSP, encoder.NONE, offset))
-            out none
-        }
-
-        (bases == roles.MEMORY) {
-            @x = places.temp(source, encoder.NONE, encoder.NONE)
-            code = coder.register64(code, encoder.PUSH, x)
-            code = places.move_into(code, size, x, base)
-            pick {
-                (source == roles.MEMORY) {
-                    @y = places.temp(x, encoder.NONE, encoder.NONE)
-                    code = coder.register64(code, encoder.PUSH, y)
-                    code = places.move_into(code, size, y, from)
-
-                    code = coder.memory(code, form, y, encoder.R14, x, offset)
-                    code = coder.register64(code, encoder.POP, y)
-                }
-                {
-                    code = coder.memory(code, form, source, encoder.R14, x, offset)
-                }
+            {
+                places.emit_on(image, coder.memory(image.code, form, source, encoder.R14, bases, offset))
             }
-
-            places.emit_on(image, coder.register64(code, encoder.POP, x))
-            out none
         }
+        out none
+    }
+
+    skill write_stack(image, form, base, offset) {
+        @size = image.word_bytes
+        @bases = places.register(base)
+        @x = places.temp(bases, encoder.NONE, encoder.NONE)
+
+        @code = coder.register64(image.code, encoder.PUSH, x)
+        code = coder.memory(code, encoder.ADDRESS64, x, encoder.RSP, encoder.NONE, TEMP_BYTES)
+        code = coder.operate(code, 8, encoder.SUB, x, encoder.R14)
+
+        pick {
+            (base == backend.STACK) {
+                code = coder.memory(code, form, x, encoder.RSP, encoder.NONE, offset + TEMP_BYTES)
+            }
+            (bases == roles.MEMORY) {
+                @y = places.temp(x, encoder.NONE, encoder.NONE)
+                code = coder.register64(code, encoder.PUSH, y)
+                code = places.move_into(code, size, y, base)
+
+                code = coder.memory(code, form, x, encoder.R14, y, offset)
+                code = coder.register64(code, encoder.POP, y)
+            }
+            {
+                code = coder.memory(code, form, x, encoder.R14, bases, offset)
+            }
+        }
+        places.emit_on(image, coder.register64(code, encoder.POP, x))
+        out none
+    }
+
+    skill write_to_stack(image, form, from, offset) {
+        @source = places.register(from)
         (source == roles.MEMORY) {
-            @x = places.temp(bases, encoder.NONE, encoder.NONE)
-            code = coder.register64(code, encoder.PUSH, x)
-            code = places.move_into(code, size, x, from)
-            code = coder.memory(code, form, x, encoder.R14, bases, offset)
+            @x = places.temp(encoder.NONE, encoder.NONE, encoder.NONE)
+            @code = coder.register64(image.code, encoder.PUSH, x)
+            code = places.move_into(code, image.word_bytes, x, from)
+            code = coder.memory(code, form, x, encoder.RSP, encoder.NONE, offset + TEMP_BYTES)
 
             places.emit_on(image, coder.register64(code, encoder.POP, x))
             out none
         }
-        places.emit_on(image, coder.memory(code, form, source, encoder.R14, bases, offset))
+        places.emit_on(image, coder.memory(image.code, form, source, encoder.RSP, encoder.NONE, offset))
+        out none
+    }
+
+    skill write_by_memory(image, form, from, base, offset) {
+        @size = image.word_bytes
+
+        @source = places.register(from)
+        @x = places.temp(source, encoder.NONE, encoder.NONE)
+        @code = coder.register64(image.code, encoder.PUSH, x)
+        code = places.move_into(code, size, x, base)
+
+        pick {
+            (source == roles.MEMORY) {
+                @y = places.temp(x, encoder.NONE, encoder.NONE)
+                code = coder.register64(code, encoder.PUSH, y)
+                code = places.move_into(code, size, y, from)
+
+                code = coder.memory(code, form, y, encoder.R14, x, offset)
+                code = coder.register64(code, encoder.POP, y)
+            }
+            {
+                code = coder.memory(code, form, source, encoder.R14, x, offset)
+            }
+        }
+        places.emit_on(image, coder.register64(code, encoder.POP, x))
         out none
     }
 

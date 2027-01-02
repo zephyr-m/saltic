@@ -1,0 +1,281 @@
+-- numbers — рантайм чисел: арифметика, сравнения, число в текст.
+-- Каждый навык берёт книжку (billet) и ничего не отдаёт, определяя метку rt_* в коде.
+-- Команды — методами billet.executor (договор backend), регистры — его роли.
+-- Аргументы — помеченные значения в VALUE/ERROR, результат в VALUE, ERROR = CALL_NO_ERROR.
+-- mul/div — сдвигами и сложением, переполнение — NUMBER_OVERFLOW (rt_number_overflow).
+--
+-- Имена меток без голых строк: метки операций core.num и core.group — из договора
+-- (labels.target(intrinsic.Kind.<ВИД>)); rt_alloc — memory.ALLOC; свои метки модуля —
+-- константы ниже (MUL, DIV, EQUAL, VALUE_EQUAL, NUMBER_OVERFLOW, DIVISION_BY_ZERO);
+-- метки внутри навыка — billet.fresh_label (подсказка — прежнее имя без .L_).
+--
+-- emit_mul(billet) — rt_mul; на 8-байтном слове — emit_mul_wide на mul, mulh
+--     (переполнение — по 61 биту числа)
+-- emit_number_overflow / emit_division_by_zero(billet) — метки ошибок
+-- emit_equal(billet) — rt_equal: слова, строки побайтно -> yes/no
+-- emit_value_equal(billet) — rt_value_equal: то, что зовёт `==`; группы
+--     вглубь (число элементов, затем каждый элемент им же), остальное —
+--     rt_equal; Box и bytes — по памяти. Нужны rt_group_count и rt_group_at
+-- EQUAL_YES / EQUAL_NO — метки ответов rt_equal, в них прыгает и fixed
+--     (rt_fixed_equal / rt_fixed_less / rt_fixed_greater)
+-- GROUP_* — кадр rt_value_equal на стеке в словах; GROUP_STEP — единица в числе с
+--     тегом (1 << abi.TAG_SHIFT), шаг индекса
+-- Деление — ребёнок division, число в текст — number_text, биты — number_bits
+
+use compiler.contract.abi
+use compiler.contract.abi.value
+use compiler.contract.intrinsic
+use compiler.gorn.memory.model
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.cell
+
+EQUAL_YES = ".L_equal_yes"
+EQUAL_NO = ".L_equal_no"
+GROUP_FRAME_WORDS = 8
+GROUP_RETURN = 0
+GROUP_LEFT = 1
+GROUP_RIGHT = 2
+GROUP_COUNT = 3
+GROUP_INDEX = 4
+GROUP_ITEM = 5
+GROUP_STEP = 8
+MUL = "rt_mul"
+DIV = "rt_div"
+NUMBER_OVERFLOW = "rt_number_overflow"
+DIVISION_BY_ZERO = "rt_division_by_zero"
+EQUAL = "rt_equal"
+VALUE_EQUAL = "rt_value_equal"
+
+Numbers = Box {
+    endings = Tails {},
+    cell_kit = Cell {},
+    labels = Intrinsic {}
+
+    skill emit_mul_wide(billet) {
+        @executor = billet.executor
+        executor.label(MUL)
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+
+        executor.multiply(backend.SCRATCH0, backend.VALUE, backend.ERROR)
+        executor.multiply_high(backend.SCRATCH1, backend.VALUE, backend.ERROR)
+        executor.shift_right_signed(backend.SCRATCH2, backend.SCRATCH0, billet.words.bits - 1)
+        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, NUMBER_OVERFLOW)
+
+        executor.move(backend.VALUE, backend.SCRATCH0)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_mul(billet) {
+        (billet.words.bytes == 8) {
+            emit_mul_wide(billet)
+            out none
+        }
+
+        @executor = billet.executor
+        @mul_left = billet.fresh_label("mul_left")
+        @mul_right = billet.fresh_label("mul_right")
+        @mul_loop = billet.fresh_label("mul_loop")
+
+        @mul_skip = billet.fresh_label("mul_skip")
+        @mul_done = billet.fresh_label("mul_done")
+        @mul_positive = billet.fresh_label("mul_positive")
+        @mul_encode = billet.fresh_label("mul_encode")
+
+        executor.label(MUL)
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.SCRATCH1, backend.ERROR, abi.TAG_SHIFT)
+
+        executor.xor(backend.SCRATCH3, backend.VALUE, backend.SCRATCH1)
+        executor.branch_not_negative(backend.VALUE, mul_left)
+        executor.negate(backend.VALUE, backend.VALUE)
+
+        executor.label(mul_left)
+        executor.branch_not_negative(backend.SCRATCH1, mul_right)
+        executor.negate(backend.SCRATCH1, backend.SCRATCH1)
+
+        executor.label(mul_right)
+        executor.load_immediate(backend.ERROR, value.NUMBER_MAXIMUM)
+        executor.add_immediate(backend.ERROR, backend.ERROR, 1)
+        executor.load_immediate(backend.SCRATCH0, 0)
+
+        executor.branch_zero(backend.SCRATCH1, mul_done)
+        executor.label(mul_loop)
+        executor.and_immediate(backend.SCRATCH2, backend.SCRATCH1, 1)
+        executor.branch_zero(backend.SCRATCH2, mul_skip)
+
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.VALUE)
+        executor.branch_less_unsigned(backend.ERROR, backend.SCRATCH0, NUMBER_OVERFLOW)
+
+        executor.label(mul_skip)
+        executor.shift_right_unsigned(backend.SCRATCH1, backend.SCRATCH1, 1)
+        executor.branch_zero(backend.SCRATCH1, mul_done)
+
+        executor.shift_left(backend.VALUE, backend.VALUE, 1)
+        executor.branch_less_unsigned(backend.ERROR, backend.VALUE, NUMBER_OVERFLOW)
+        executor.jump(mul_loop)
+
+        executor.label(mul_done)
+        executor.branch_not_negative(backend.SCRATCH3, mul_positive)
+        executor.negate(backend.SCRATCH0, backend.SCRATCH0)
+        executor.jump(mul_encode)
+
+        executor.label(mul_positive)
+        executor.branch_equal(backend.SCRATCH0, backend.ERROR, NUMBER_OVERFLOW)
+
+        executor.label(mul_encode)
+        executor.shift_left(backend.VALUE, backend.SCRATCH0, abi.TAG_SHIFT)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_number_overflow(billet) {
+        @executor = billet.executor
+        endings.error_stub(billet, NUMBER_OVERFLOW, abi.ERROR_NUMBER_OVERFLOW)
+        out none
+    }
+
+    skill emit_division_by_zero(billet) {
+        @executor = billet.executor
+        endings.error_stub(billet, DIVISION_BY_ZERO, abi.ERROR_DIVISION_BY_ZERO)
+        out none
+    }
+
+    skill emit_equal(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
+        @equal_not_box = billet.fresh_label("equal_not_box")
+        @equal_left_box = billet.fresh_label("equal_left_box")
+        @equal_right_box = billet.fresh_label("equal_right_box")
+        @equal_string = billet.fresh_label("equal_string")
+
+        executor.label(EQUAL)
+        executor.branch_equal(backend.VALUE, backend.ERROR, EQUAL_YES)
+
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        executor.and_immediate(backend.SCRATCH1, backend.ERROR, abi.TAG_MASK)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, EQUAL_NO)
+
+        executor.load_immediate(backend.SCRATCH2, abi.TAG_BOX)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH2, equal_not_box)
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.and_immediate(backend.ERROR, backend.ERROR, abi.PAYLOAD_MASK)
+
+        executor.load(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        executor.and_immediate(backend.SCRATCH4, backend.SCRATCH3, model.FORWARDED)
+        executor.branch_zero(backend.SCRATCH4, equal_left_box)
+        executor.and_immediate(backend.VALUE, backend.SCRATCH3, abi.PAYLOAD_MASK)
+
+        executor.label(equal_left_box)
+        executor.load(backend.SCRATCH3, backend.ERROR, abi.OBJECT_HEADER_FLAGS_OFFSET)
+        executor.and_immediate(backend.SCRATCH4, backend.SCRATCH3, model.FORWARDED)
+        executor.branch_zero(backend.SCRATCH4, equal_right_box)
+
+        executor.and_immediate(backend.ERROR, backend.SCRATCH3, abi.PAYLOAD_MASK)
+        executor.label(equal_right_box)
+        executor.branch_equal(backend.VALUE, backend.ERROR, EQUAL_YES)
+        executor.jump(EQUAL_NO)
+
+        executor.label(equal_not_box)
+        executor.load_immediate(backend.SCRATCH2, abi.TAG_STRING)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH2, EQUAL_NO)
+
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.and_immediate(backend.ERROR, backend.ERROR, abi.PAYLOAD_MASK)
+
+        executor.load(backend.SCRATCH0, backend.VALUE, words.payload)
+        executor.load(backend.SCRATCH1, backend.ERROR, words.payload)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, EQUAL_NO)
+        executor.load_immediate(backend.SCRATCH2, 0)
+
+        executor.label(equal_string)
+        executor.branch_equal(backend.SCRATCH2, backend.SCRATCH0, EQUAL_YES)
+
+        executor.add(backend.SCRATCH3, backend.VALUE, backend.SCRATCH2)
+        executor.add(backend.SCRATCH4, backend.ERROR, backend.SCRATCH2)
+        executor.load_byte(backend.SCRATCH3, backend.SCRATCH3, words.payload + words.string_data)
+        executor.load_byte(backend.SCRATCH4, backend.SCRATCH4, words.payload + words.string_data)
+
+        executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH4, EQUAL_NO)
+        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.jump(equal_string)
+
+        executor.label(EQUAL_YES)
+        executor.load_immediate(backend.VALUE, abi.YES)
+        endings.succeeded(billet)
+
+        executor.label(EQUAL_NO)
+        executor.load_immediate(backend.VALUE, abi.NO)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_value_equal(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
+        @value_equal_no = billet.fresh_label("value_equal_no")
+        @value_equal_next = billet.fresh_label("value_equal_next")
+        @value_equal_yes = billet.fresh_label("value_equal_yes")
+
+        executor.label(VALUE_EQUAL)
+        executor.jump_if_equal(backend.VALUE, backend.ERROR, EQUAL_YES)
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        executor.and_immediate(backend.SCRATCH1, backend.ERROR, abi.TAG_MASK)
+
+        executor.load_immediate(backend.SCRATCH2, abi.TAG_GROUP)
+        executor.jump_if_not_equal(backend.SCRATCH0, backend.SCRATCH2, EQUAL)
+        executor.jump_if_not_equal(backend.SCRATCH1, backend.SCRATCH2, EQUAL_NO)
+        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * GROUP_FRAME_WORDS)
+
+        executor.store(backend.RETURN, backend.STACK, words.bytes * GROUP_RETURN)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * GROUP_LEFT)
+        executor.store(backend.ERROR, backend.STACK, words.bytes * GROUP_RIGHT)
+        executor.call(labels.target(intrinsic.Kind.GROUP_COUNT))
+
+        executor.store(backend.VALUE, backend.STACK, words.bytes * GROUP_COUNT)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * GROUP_RIGHT)
+        executor.call(labels.target(intrinsic.Kind.GROUP_COUNT))
+
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * GROUP_COUNT)
+        executor.branch_not_equal(backend.VALUE, backend.SCRATCH0, value_equal_no)
+        executor.store_zero(backend.STACK, words.bytes * GROUP_INDEX)
+
+        executor.label(value_equal_next)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * GROUP_INDEX)
+        executor.load(backend.SCRATCH1, backend.STACK, words.bytes * GROUP_COUNT)
+        executor.branch_equal(backend.SCRATCH0, backend.SCRATCH1, value_equal_yes)
+
+        executor.load(backend.VALUE, backend.STACK, words.bytes * GROUP_LEFT)
+        executor.move(backend.ERROR, backend.SCRATCH0)
+        executor.call(labels.target(intrinsic.Kind.GROUP_GET))
+
+        executor.store(backend.VALUE, backend.STACK, words.bytes * GROUP_ITEM)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * GROUP_RIGHT)
+        executor.load(backend.ERROR, backend.STACK, words.bytes * GROUP_INDEX)
+        executor.call(labels.target(intrinsic.Kind.GROUP_GET))
+
+        executor.move(backend.ERROR, backend.VALUE)
+        executor.load(backend.VALUE, backend.STACK, words.bytes * GROUP_ITEM)
+        executor.call(VALUE_EQUAL)
+
+        executor.load_immediate(backend.SCRATCH0, abi.YES)
+        executor.branch_not_equal(backend.VALUE, backend.SCRATCH0, value_equal_no)
+        cell_kit.word_bump(executor, backend.SCRATCH0, backend.STACK, words.bytes * GROUP_INDEX, GROUP_STEP)
+        executor.jump(value_equal_next)
+
+        executor.label(value_equal_yes)
+        executor.load(backend.RETURN, backend.STACK, words.bytes * GROUP_RETURN)
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * GROUP_FRAME_WORDS)
+        executor.jump(EQUAL_YES)
+
+        executor.label(value_equal_no)
+        executor.load(backend.RETURN, backend.STACK, words.bytes * GROUP_RETURN)
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * GROUP_FRAME_WORDS)
+        executor.jump(EQUAL_NO)
+
+        out none
+    }
+}
