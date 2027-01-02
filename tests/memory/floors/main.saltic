@@ -1,0 +1,199 @@
+-- floors — брошенное умирает на выходе навыка (этаж), без always: долгий drum,
+-- где вызванный навык перезаписывает поле Box, держит хранилище ровно (рост
+-- между снимками — 0 байт). Старое значение, которое вызывающий успел
+-- прочитать в переменную, цело, когда вызванный перезаписал поле; значение,
+-- которое вызванный отдал наверх через out, — тоже; запись в Box вызывающего
+-- из метода (Box переезжает в хранилище из чужого региона) не теряет старого.
+-- Толпа: CROWD мест хранят одну строку — на слове 4 байта счётчик рёбер (13 бит)
+-- полон: честная ошибка EdgesOverflow на выходе навыка, строка жива навсегда;
+-- на 8 байтах счётчик вмещает — строка на месте.
+-- Удар drum — тоже этаж: drum в одном навыке, перезаписывающий поле, держит
+-- хранилище ровно; значение, присвоенное в теле внешней переменной, живо после
+-- удара и после цикла; leave из середины и вложенные drum не сбивают этаж.
+-- С корнями (тело присваивает внешним переменным) — тоже: x = [t], где t уехал
+-- в хранилище и брошен в том же ударе, цел; 200 000 перезаписей — хранилище ровно.
+-- «Запомнить прошлое»: prev = holder.thing, потом поле перезаписано — prev цел в
+-- ударе и после цикла, а 200 000 ударов держат хранилище ровно (корень держит
+-- прежнее ребром, переприсвоенное умирает в том же ударе).
+--
+-- subject.Thing { n, text } — значение поля; Floors.Holder { thing } — долгое состояние (вложен
+--     в хозяина файла, закон 22); Holder.renew(n) — метод пишет в своё поле
+-- put(holder, n) — перезапись поля из навыка; swap(holder, n) -> прежнее значение
+-- churn(holder, turns) — turns перезаписей без always
+-- crowd(n) -> строка, которую держат n мест группы в хранилище
+-- Образцы — subject; удар drum как этаж — rounds
+-- CASES — случаи; program(chosen) — один случай, "" — все, "список" — имена случаев
+-- Floors — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
+
+use core.group
+use craft.mantis
+use tests.memory.meter
+use tests.memory.floors.subject
+use tests.memory.floors.rounds
+
+CROWD = 20000
+SHARED = "одна строка на всех"
+OVERFLOW = "EdgesOverflow"
+CASES = ["drum без always", "старое значение у вызывающего", "старое значение через out", "метод пишет в Box вызывающего", "толпа ссылок", "drum в одном навыке", "внешняя переменная после удара", "leave из середины", "вложенные drum", "x = [t] после удара", "drum с корнями", "вложенные drum с корнями", "запомнить прошлое", "запомнить прошлое и x = [t]"]
+
+Floors = Box {
+    meter_ops = Meter {}
+
+    skill put(holder, n) {
+        holder.thing = subject.Thing {
+            n = n,
+            text = "значение {n}"
+        }
+        out none
+    }
+
+    skill swap(holder, n) {
+        @old = holder.thing
+        put(holder, n)
+        out old
+    }
+
+    skill churn(holder, turns) {
+        drum (turns) {
+            put(holder, beat)
+        }
+        out none
+    }
+
+    skill flat(exam) {
+        @holder = subject.Holder {}
+        churn(holder, subject.WARM)
+        @before = meter_ops.snap()
+        churn(holder, subject.TURNS)
+
+        @after = meter_ops.snap()
+        @grown = meter_ops.grown(before, after)
+        meter_ops.metric("drum без always: рост хранилища, байт", group.get(grown, 1))
+        exam.equal("drum без always: хранилище ровно", group.get(grown, 1), 0)
+
+        out exam.equal("drum без always: последнее значение", holder.thing.n, subject.TURNS - 1)
+    }
+
+    skill kept(exam) {
+        @holder = subject.Holder {}
+        put(holder, 1)
+        @old = holder.thing
+
+        put(holder, 2)
+        churn(holder, subject.WARM)
+        exam.equal("у вызывающего: число цело", old.n, 1)
+        out exam.equal("у вызывающего: строка цела", old.text, "значение 1")
+    }
+
+    skill returned(exam) {
+        @holder = subject.Holder {}
+        put(holder, 1)
+        @old = swap(holder, 2)
+
+        churn(holder, subject.WARM)
+        exam.equal("через out: число цело", old.n, 1)
+        out exam.equal("через out: строка цела", old.text, "значение 1")
+    }
+
+    skill method(exam) {
+        @holder = subject.Holder {}
+        holder.renew(1)
+        @old = holder.thing
+        holder.renew(2)
+
+        drum (subject.WARM) {
+            holder.renew(beat)
+        }
+        exam.equal("метод: старое цело", old.text, "метод 1")
+        out exam.equal("метод: новое на месте", holder.thing.n, subject.WARM - 1)
+    }
+
+    skill note(holder, text) {
+        holder.note = text
+        out none
+    }
+
+    skill crowd(n) {
+        @holder = subject.Holder {}
+        note(holder, "{n}")
+        holder.note = "{SHARED}"
+        @shared = holder.note
+
+        @items = []
+        drum (n) {
+            items = group.add(items, shared)
+        }
+        holder.crowd = items
+        out holder.note
+    }
+
+    skill crowded(exam) {
+        @seen = crowd(CROWD) rescue |err| { "{err}" }
+        meter_ops.metric("толпа ссылок: чем кончилось", seen)
+        out exam.confirms("толпа: строка цела или честная ошибка", (seen == SHARED) ○○ (seen == OVERFLOW))
+    }
+}
+
+program(chosen) {
+    @meter_ops = Meter {}
+    @trial = Floors {}
+    @beats = Rounds {}
+
+    @exam = Mantis {}
+    @cases = CASES
+
+    (chosen == "список") {
+        out meter_ops.list(CASES)
+    }
+    ((chosen == "") == no) {
+        cases = [chosen]
+    }
+    drum (cases) {
+        @case = group.get(cases, beat)
+        pick {
+            (case == "drum без always") {
+                trial.flat(exam)
+            }
+            (case == "старое значение у вызывающего") {
+                trial.kept(exam)
+            }
+            (case == "старое значение через out") {
+                trial.returned(exam)
+            }
+            (case == "метод пишет в Box вызывающего") {
+                trial.method(exam)
+            }
+            (case == "толпа ссылок") {
+                trial.crowded(exam)
+            }
+            (case == "drum в одном навыке") {
+                beats.inline(exam)
+            }
+            (case == "внешняя переменная после удара") {
+                beats.carried(exam)
+            }
+            (case == "leave из середины") {
+                beats.broken(exam)
+            }
+            (case == "вложенные drum") {
+                beats.nested(exam)
+            }
+            (case == "x = [t] после удара") {
+                beats.boxed(exam)
+            }
+            (case == "drum с корнями") {
+                beats.rooted(exam)
+            }
+            (case == "вложенные drum с корнями") {
+                beats.rooted_nested(exam)
+            }
+            (case == "запомнить прошлое") {
+                beats.remembered(exam)
+            }
+            (case == "запомнить прошлое и x = [t]") {
+                beats.remembered_boxed(exam)
+            }
+        }
+    }
+    out exam.done()
+}
