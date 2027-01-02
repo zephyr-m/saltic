@@ -1,0 +1,167 @@
+-- wide_math — умножение, деление и дробные x86-64 без окна гостя: слово 64 бита.
+--
+-- WideMath — wide_arith(image, kind, to, left, right) — WIDE_MULTIPLY (imul),
+--     _HIGH / _HIGH_UNSIGNED (imul / mul → rdx), WIDE_DIVIDE / REMAINDER (cqo +
+--     idiv), _UNSIGNED (div); rax, rdx, rcx сохраняются на стеке
+--     fraction_on(image, kind, to, left, right) — дробные на SSE2 через xmm0/xmm1:
+--     backend.FRACTION_* (addsd / subsd / mulsd / divsd, comisd + setb / setbe),
+--     FRACTION_FROM (cvtsi2sd), FRACTION_TO + mode (cvtsd2si / cvttsd2si); rax,
+--     rdx, rcx сохраняются
+--     saved_offset, wide_operand — операнд, который сам лежит в сохранённом регистре
+
+use core.group
+use compiler.gorn.backend
+use machines.x86.x86_64.encoder
+use machines.x86.x86_64.encoder.operand
+use machines.x86.x86_64.roles
+use machines.x86.x86_64.ops
+
+SSE_ARITHMETIC = [88, 92, 89, 94]
+SSE_TO_XMM0 = [102, 72, 15, 110, 192]
+SSE_TO_XMM1 = [102, 72, 15, 110, 201]
+SSE_FROM_XMM0 = [102, 72, 15, 126, 192]
+CONDITION_BELOW = 2
+CONDITION_BELOW_EQUAL = 6
+
+WideMath = Box {
+    coder = Encoder {},
+    operands = Operand {},
+    places = Roles {}
+
+    skill saved_offset(register) {
+        pick {
+            (register == encoder.EAX) {
+                out 0
+            }
+            (register == encoder.EDX) {
+                out 8
+            }
+            (register == encoder.ECX) {
+                out 16
+            }
+        }
+        out -1
+    }
+
+    skill wide_operand(code, target, role) {
+        @source = places.register(role)
+        @offset = saved_offset(source)
+        pick {
+            (source == target) { }
+            (offset >= 0) {
+                code = coder.memory(code, encoder.LOAD64, target, encoder.RSP, encoder.NONE, offset)
+            }
+            {
+                code = places.move_into(code, 8, target, role)
+            }
+        }
+        out code
+    }
+
+    skill wide_arith(image, kind, to, left, right) {
+        @code = image.code
+        code = coder.register64(code, encoder.PUSH, encoder.ECX)
+        code = coder.register64(code, encoder.PUSH, encoder.EDX)
+        code = coder.register64(code, encoder.PUSH, encoder.EAX)
+
+        code = wide_operand(code, encoder.ECX, right)
+        code = wide_operand(code, encoder.EAX, left)
+        @result = encoder.EAX
+        pick {
+            (kind == ops.WIDE_MULTIPLY) {
+                code = coder.operate(code, 8, encoder.MULTIPLY, encoder.EAX, encoder.ECX)
+            }
+            (kind == ops.WIDE_MULTIPLY_HIGH) {
+                code = coder.unary(code, 8, encoder.MULTIPLY_WIDE_SIGNED, encoder.ECX)
+                result = encoder.EDX
+            }
+            (kind == ops.WIDE_MULTIPLY_HIGH_UNSIGNED) {
+                code = coder.unary(code, 8, encoder.MULTIPLY_WIDE_UNSIGNED, encoder.ECX)
+                result = encoder.EDX
+            }
+            (kind < ops.WIDE_DIVIDE_UNSIGNED) {
+                code = coder.single(code, encoder.CQO)
+                code = coder.unary(code, 8, encoder.DIVIDE, encoder.ECX)
+                (kind == ops.WIDE_REMAINDER) {
+                    result = encoder.EDX
+                }
+            }
+            {
+                code = coder.operate(code, 4, encoder.XOR, encoder.EDX, encoder.EDX)
+                code = coder.unary(code, 8, encoder.DIVIDE_UNSIGNED, encoder.ECX)
+                (kind == ops.WIDE_REMAINDER_UNSIGNED) {
+                    result = encoder.EDX
+                }
+            }
+        }
+
+        @target = places.register(to)
+        @offset = saved_offset(target)
+        pick {
+            (offset >= 0) {
+                code = coder.memory(code, encoder.STORE64, result, encoder.RSP, encoder.NONE, offset)
+            }
+            {
+                code = places.store_into(code, 8, to, result)
+            }
+        }
+
+        code = coder.register64(code, encoder.POP, encoder.EAX)
+        code = coder.register64(code, encoder.POP, encoder.EDX)
+        places.emit_on(image, coder.register64(code, encoder.POP, encoder.ECX))
+        out none
+    }
+
+    skill fraction_on(image, kind, to, left, right) {
+        @code = image.code
+        code = coder.register64(code, encoder.PUSH, encoder.ECX)
+        code = coder.register64(code, encoder.PUSH, encoder.EDX)
+        code = coder.register64(code, encoder.PUSH, encoder.EAX)
+
+        code = wide_operand(code, encoder.ECX, right)
+        code = wide_operand(code, encoder.EAX, left)
+        pick {
+            (kind == ops.FRACTION_FROM) {
+                code = operands.bytes(operands.bytes(code, [242, 72, 15, 42, 192]), SSE_FROM_XMM0)
+            }
+            (kind >= ops.FRACTION_TO) {
+                @convert = 45
+                (kind == ops.FRACTION_TO + backend.FRACTION_TRUNC) {
+                    convert = 44
+                }
+                code = operands.bytes(operands.bytes(code, SSE_TO_XMM0), [242, 72, 15, convert, 192])
+            }
+            {
+                code = operands.bytes(operands.bytes(code, SSE_TO_XMM0), SSE_TO_XMM1)
+                pick {
+                    (kind < backend.FRACTION_LESS) {
+                        code = operands.bytes(operands.bytes(code, [242, 15, group.get(SSE_ARITHMETIC, kind), 193]), SSE_FROM_XMM0)
+                    }
+                    {
+                        @condition = CONDITION_BELOW
+                        (kind == backend.FRACTION_LESS_EQUAL) {
+                            condition = CONDITION_BELOW_EQUAL
+                        }
+                        code = coder.set_condition(operands.bytes(code, [102, 15, 47, 193]), condition, encoder.EAX)
+                    }
+                }
+            }
+        }
+
+        @target = places.register(to)
+        @offset = saved_offset(target)
+        pick {
+            (offset >= 0) {
+                code = coder.memory(code, encoder.STORE64, encoder.EAX, encoder.RSP, encoder.NONE, offset)
+            }
+            {
+                code = places.store_into(code, 8, to, encoder.EAX)
+            }
+        }
+
+        code = coder.register64(code, encoder.POP, encoder.EAX)
+        code = coder.register64(code, encoder.POP, encoder.EDX)
+        places.emit_on(image, coder.register64(code, encoder.POP, encoder.ECX))
+        out none
+    }
+}

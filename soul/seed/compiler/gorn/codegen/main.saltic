@@ -41,13 +41,19 @@ use core.num
 use compiler.contract.abi
 use compiler.contract.abi.value
 use compiler.nodes
+use compiler.nodes.node_names
 use compiler.contract.abi.fixed
 use compiler.gorn.state
 use compiler.gorn.constants
+use compiler.gorn.constants.object_bytes
+use compiler.gorn.constants.frame_layout
 use compiler.gorn.backend
 use compiler.checker.types.shapes
 use compiler.gorn.codegen.lookup
 use compiler.gorn.codegen.emitters
+use compiler.gorn.codegen.emitters.fraction_code
+use compiler.gorn.codegen.emitters.box_fields
+use compiler.gorn.codegen.emitters.stubs
 use compiler.gorn.codegen.loops
 use compiler.gorn.codegen.endless
 use compiler.gorn.codegen.failures
@@ -62,9 +68,15 @@ use compiler.gorn.state.locals
 Codegen = Box {
     fixed_table = Fixed {},
     node_ops = Nodes {},
+    naming = node_names.NodeNames {},
     resolver = Lookup {},
     constant_ops = Constants {},
+    object_sizes = object_bytes.ObjectBytes {},
+    framing = frame_layout.FrameLayout {},
     emission = Emitters {},
+    fraction_ops = fraction_code.FractionCode {},
+    field_ops = box_fields.BoxFields {},
+    stub_ops = Stubs {},
     literal_ops = Literals {},
     rodata_ops = Rodata {},
     room_ops = Machine {},
@@ -76,7 +88,7 @@ Codegen = Box {
         @count = group.count(parts)
         @name = group.get(parts, 1)
 
-        @path_name = node_ops.path_text(parts)
+        @path_name = naming.path_text(parts)
         @constant_name = ""
         @constant = Symbol {}
         ((name == "error") ○ (count == 3)) {
@@ -85,7 +97,7 @@ Codegen = Box {
         }
 
         (count > 2) {
-            @enum_name = resolver.resolve_symbol(billet.enums, node_ops.path_prefix(parts))
+            @enum_name = resolver.resolve_symbol(billet.enums, naming.path_prefix(parts))
             (str.bytes(enum_name) > 0) {
                 @full_name = "{enum_name}."
                 full_name = str.concat(full_name, group.get(parts, count - 1))
@@ -100,7 +112,7 @@ Codegen = Box {
         @where = str.concat(name, locals.WHERE)
         ((count == 3) ○ (group.get(parts, 2) == "where") ○ (billet_current_function_slots.has(where) == yes)) {
             executor.call("rt_trail_text")
-            emission.forget_fresh(billet)
+            field_ops.forget_fresh(billet)
             out none
         }
 
@@ -122,12 +134,12 @@ Codegen = Box {
                     @getter = constant_ops.getter_label(constant.name)
                     executor.call(getter)
                     failure_ops.check(billet)
-                    emission.forget_fresh(billet)
+                    field_ops.forget_fresh(billet)
                 }
             }
 
             (str.bytes(constant.name) == 0) {
-                emission.load_subject_field(billet, name)
+                field_ops.load_subject_field(billet, name)
             }
         }
         (str.bytes(constant.name) > 0) {
@@ -135,7 +147,7 @@ Codegen = Box {
         }
 
         drum (count - 2) {
-            emission.emit_field_get(billet, group.get(parts, beat + 2))
+            field_ops.emit_field_get(billet, group.get(parts, beat + 2))
         }
         out none
     }
@@ -157,8 +169,8 @@ Codegen = Box {
 
         @left_type = resolver.infer_type(billet, left)
         pick {
-            (emission.fraction_pair(billet, left, right) == yes) {
-                emission.fraction_binary(billet, operator)
+            (fraction_ops.fraction_pair(billet, left, right) == yes) {
+                fraction_ops.fraction_binary(billet, operator)
                 failure_ops.check(billet)
             }
             (fixed_table.is_type(left_type) == yes) {
@@ -207,7 +219,7 @@ Codegen = Box {
         failure_ops.check(billet)
 
         ((operator == ">=") ○○ (operator == "<=")) {
-            emission.flip_answer(billet)
+            fraction_ops.flip_answer(billet)
         }
         out none
     }
@@ -272,7 +284,7 @@ Codegen = Box {
 
         @executor = billet.executor
         executor.label(frame.done)
-        emission.forget_fresh(billet)
+        field_ops.forget_fresh(billet)
         out none
     }
 
@@ -292,7 +304,7 @@ Codegen = Box {
             call_ops.pack_fixed(billet, item_2)
             executor.push(backend.VALUE)
         }
-        executor.load_immediate(backend.VALUE, constant_ops.group_storage_bytes(billet.words, count))
+        executor.load_immediate(backend.VALUE, object_sizes.group_storage_bytes(billet.words, count))
         executor.call("rt_alloc")
 
         executor.load_immediate(backend.SCRATCH3, abi.OBJECT_KIND_GROUP)
@@ -301,11 +313,11 @@ Codegen = Box {
         executor.store(backend.SCRATCH3, backend.VALUE, words.payload + constants.GROUP_COUNT_OFFSET)
 
         drum (count) {
-            executor.load(backend.SCRATCH0, backend.STACK, constant_ops.stack_source_offset(billet.words, count, beat))
-            executor.store(backend.SCRATCH0, backend.VALUE, words.payload + constant_ops.group_item_offset(billet.words, beat))
+            executor.load(backend.SCRATCH0, backend.STACK, framing.stack_source_offset(billet.words, count, beat))
+            executor.store(backend.SCRATCH0, backend.VALUE, words.payload + object_sizes.group_item_offset(billet.words, beat))
         }
         (count > 0) {
-            executor.add_immediate(backend.STACK, backend.STACK, constant_ops.stack_bytes(billet.words, count))
+            executor.add_immediate(backend.STACK, backend.STACK, framing.stack_bytes(billet.words, count))
         }
         executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_GROUP)
         out none
@@ -412,14 +424,14 @@ Codegen = Box {
                     compile_expression(billet, group.get(plain, 2))
                 }
                 room_ops.compile_room(billet, plain)
-                emission.forget_fresh(billet)
+                field_ops.forget_fresh(billet)
             }
             (tag == "path") {
                 compile_path(billet, node)
             }
             (tag == "negate") {
                 compile_expression(billet, group.get(plain, 1))
-                emission.emit_negation(billet, resolver.infer_type(billet, group.get(plain, 1)))
+                fraction_ops.emit_negation(billet, resolver.infer_type(billet, group.get(plain, 1)))
                 failure_ops.check(billet)
             }
             (tag == "binary") {
@@ -433,11 +445,11 @@ Codegen = Box {
             (tag == "logic") {
                 @end = billet.fresh_label("link_end")
                 compile_expression(billet, group.get(plain, 2))
-                emission.jump_by_link(billet, group.get(plain, 1), end)
+                stub_ops.jump_by_link(billet, group.get(plain, 1), end)
                 compile_expression(billet, group.get(plain, 3))
 
                 executor.label(end)
-                emission.forget_fresh(billet)
+                field_ops.forget_fresh(billet)
             }
             (tag == "call") {
                 call_ops.compile_call(billet, node)
@@ -448,7 +460,7 @@ Codegen = Box {
             (tag == "box-new") {
                 @box_name = resolver.resolve_symbol(billet.boxes, group.get(plain, 1))
                 compile_box(billet, box_name, group.slice(plain, 2, group.count(plain)))
-                emission.forget_fresh(billet)
+                field_ops.forget_fresh(billet)
             }
             (tag == "rescue") {
                 compile_rescue(billet, node)
@@ -470,7 +482,7 @@ Codegen = Box {
                 out yes
             }
             (tag == "fraction-number") {
-                emission.load_fraction(billet, group.get(plain, 1))
+                fraction_ops.load_fraction(billet, group.get(plain, 1))
                 out yes
             }
             (tag == "string") {
