@@ -1,0 +1,274 @@
+-- strings — рантайм строк: длина, байт, границы, поиск, строки по переводам.
+-- Каждый навык берёт книжку (billet) и ничего не отдаёт, определяя метку rt_* в коде.
+-- Команды — методами billet.executor (договор backend), регистры — его роли.
+-- Строка — объект STRING: длина, затем байты и нулевой байт. Новые строки —
+-- через memory.ALLOC. Выход за границы — BOUNDS (ERROR_STRING_BOUNDS);
+-- проверка границ идёт до кадра: ret должен быть из той же точки стека, что и call.
+-- Имена меток без голых строк: метка операции core.str — из договора
+-- (labels.target(intrinsic.Kind.STR_…)); свои метки модуля — константы ниже;
+-- метки внутри навыка — billet.fresh_label, они не сталкиваются.
+-- Общие метки двух навыков: MATCH_LOOP и MATCH_NO — starts_with прыгает в цикл
+-- ends_with; ONE_BYTE — from_byte доходит хвостом rt_string_at.
+--
+-- emit_string_len / emit_string_byte(billet) — длина и байт; длина не строки
+--     (число, группа…) — TypeMismatch, а не чтение памяти по числу
+-- emit_string_bounds(billet) — метка ошибки BOUNDS
+-- emit_string_starts_with / emit_string_ends_with / emit_string_contains(billet)
+-- emit_line_count(billet) — число строк по переводам
+-- emit_string_at(billet) — буква по номеру
+-- Новая строка — strings/making (Making), регистр — strings/casing (Casing)
+
+use compiler.contract.abi
+use compiler.contract.intrinsic
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.memory
+
+BOUNDS = "rt_string_bounds"
+MATCH_LOOP = ".L_string_match_loop"
+MATCH_NO = ".L_string_match_no"
+ONE_BYTE = ".L_string_one_byte"
+
+Strings = Box {
+    endings = Tails {},
+    labels = Intrinsic {}
+
+    skill emit_string_len(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @kind = billet.fresh_label("string_len_kind")
+
+        executor.label(labels.target(intrinsic.Kind.STR_LEN))
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+        executor.load_immediate(backend.SCRATCH1, abi.TAG_STRING)
+        executor.branch_not_equal(backend.SCRATCH0, backend.SCRATCH1, kind)
+
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.load(backend.VALUE, backend.VALUE, words.payload)
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+
+        endings.succeeded(billet)
+        endings.error_stub(billet, kind, abi.ERROR_TYPE_MISMATCH)
+        out none
+    }
+
+    skill emit_string_byte(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
+        executor.label(labels.target(intrinsic.Kind.STR_BYTE))
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+
+        executor.branch_greater_equal_unsigned(backend.ERROR, backend.SCRATCH1, BOUNDS)
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.ERROR)
+        executor.load_byte(backend.VALUE, backend.SCRATCH0, words.payload + words.string_data)
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_string_bounds(billet) {
+        endings.error_stub(billet, BOUNDS, abi.ERROR_STRING_BOUNDS)
+        out none
+    }
+
+    skill emit_string_starts_with(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
+        executor.label(labels.target(intrinsic.Kind.STR_STARTS_WITH))
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.and_immediate(backend.ERROR, backend.ERROR, abi.PAYLOAD_MASK)
+
+        executor.load(backend.SCRATCH0, backend.VALUE, words.payload)
+        executor.load(backend.SCRATCH1, backend.ERROR, words.payload)
+        executor.branch_less_unsigned(backend.SCRATCH0, backend.SCRATCH1, MATCH_NO)
+
+        executor.load_immediate(backend.SCRATCH2, 0)
+        executor.jump(MATCH_LOOP)
+        out none
+    }
+
+    skill emit_string_ends_with(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @matched = billet.fresh_label("string_match_yes")
+
+        executor.label(labels.target(intrinsic.Kind.STR_ENDS_WITH))
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.and_immediate(backend.ERROR, backend.ERROR, abi.PAYLOAD_MASK)
+
+        executor.load(backend.SCRATCH0, backend.VALUE, words.payload)
+        executor.load(backend.SCRATCH1, backend.ERROR, words.payload)
+        executor.branch_less_unsigned(backend.SCRATCH0, backend.SCRATCH1, MATCH_NO)
+
+        executor.move(backend.VALUE, backend.VALUE)
+        executor.sub(backend.SCRATCH3, backend.SCRATCH0, backend.SCRATCH1)
+        executor.add(backend.VALUE, backend.VALUE, backend.SCRATCH3)
+        executor.load_immediate(backend.SCRATCH2, 0)
+
+        executor.label(MATCH_LOOP)
+        executor.branch_equal(backend.SCRATCH2, backend.SCRATCH1, matched)
+        executor.add(backend.SCRATCH3, backend.VALUE, backend.SCRATCH2)
+        executor.add(backend.SCRATCH4, backend.ERROR, backend.SCRATCH2)
+
+        executor.load_byte(backend.SCRATCH3, backend.SCRATCH3, words.payload + words.string_data)
+        executor.load_byte(backend.SCRATCH4, backend.SCRATCH4, words.payload + words.string_data)
+        executor.branch_not_equal(backend.SCRATCH3, backend.SCRATCH4, MATCH_NO)
+
+        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.jump(MATCH_LOOP)
+
+        executor.label(matched)
+        executor.load_immediate(backend.VALUE, abi.YES)
+        endings.succeeded(billet)
+
+        executor.label(MATCH_NO)
+        executor.load_immediate(backend.VALUE, abi.NO)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_string_contains(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @found = billet.fresh_label("contains_yes")
+        @missing = billet.fresh_label("contains_no")
+
+        @outer = billet.fresh_label("contains_outer")
+        @inner = billet.fresh_label("contains_inner")
+        @next = billet.fresh_label("contains_next")
+
+        executor.label(labels.target(intrinsic.Kind.STR_CONTAINS))
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.and_immediate(backend.ERROR, backend.ERROR, abi.PAYLOAD_MASK)
+
+        executor.load(backend.SCRATCH0, backend.VALUE, words.payload)
+        executor.load(backend.SCRATCH1, backend.ERROR, words.payload)
+        executor.branch_zero(backend.SCRATCH1, found)
+        executor.branch_less_unsigned(backend.SCRATCH0, backend.SCRATCH1, missing)
+
+        executor.sub(backend.SCRATCH2, backend.SCRATCH0, backend.SCRATCH1)
+        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.load_immediate(backend.SCRATCH3, 0)
+
+        executor.label(outer)
+        executor.branch_equal(backend.SCRATCH3, backend.SCRATCH2, missing)
+        executor.load_immediate(backend.SCRATCH4, 0)
+
+        executor.label(inner)
+        executor.branch_equal(backend.SCRATCH4, backend.SCRATCH1, found)
+        executor.add(backend.SCRATCH5, backend.SCRATCH3, backend.SCRATCH4)
+        executor.add(backend.SCRATCH5, backend.VALUE, backend.SCRATCH5)
+
+        executor.load_byte(backend.SCRATCH5, backend.SCRATCH5, words.payload + words.string_data)
+        executor.add(backend.ARG2, backend.ERROR, backend.SCRATCH4)
+        executor.load_byte(backend.ARG2, backend.ARG2, words.payload + words.string_data)
+        executor.branch_not_equal(backend.SCRATCH5, backend.ARG2, next)
+
+        executor.add_immediate(backend.SCRATCH4, backend.SCRATCH4, 1)
+        executor.jump(inner)
+
+        executor.label(next)
+        executor.add_immediate(backend.SCRATCH3, backend.SCRATCH3, 1)
+        executor.jump(outer)
+
+        executor.label(found)
+        executor.load_immediate(backend.VALUE, abi.YES)
+        endings.succeeded(billet)
+
+        executor.label(missing)
+        executor.load_immediate(backend.VALUE, abi.NO)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_line_count(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @empty = billet.fresh_label("line_empty")
+        @loop = billet.fresh_label("line_loop")
+
+        @next = billet.fresh_label("line_next")
+        @done = billet.fresh_label("line_done")
+        @encode = billet.fresh_label("line_encode")
+
+        executor.label(labels.target(intrinsic.Kind.STR_LINE_COUNT))
+        executor.and_immediate(backend.VALUE, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH0, backend.VALUE, words.payload)
+        executor.branch_zero(backend.SCRATCH0, empty)
+
+        executor.load_immediate(backend.SCRATCH1, 0)
+        executor.load_immediate(backend.SCRATCH2, 0)
+
+        executor.label(loop)
+        executor.branch_equal(backend.SCRATCH2, backend.SCRATCH0, done)
+        executor.add(backend.SCRATCH3, backend.VALUE, backend.SCRATCH2)
+
+        executor.load_byte(backend.SCRATCH4, backend.SCRATCH3, words.payload + words.string_data)
+        executor.load_immediate(backend.SCRATCH5, 10)
+        executor.branch_not_equal(backend.SCRATCH4, backend.SCRATCH5, next)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+
+        executor.label(next)
+        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, 1)
+        executor.jump(loop)
+
+        executor.label(done)
+        executor.add(backend.SCRATCH3, backend.VALUE, backend.SCRATCH0)
+
+        executor.load_byte(backend.SCRATCH4, backend.SCRATCH3, words.payload + words.string_data - 1)
+        executor.load_immediate(backend.SCRATCH5, 10)
+        executor.branch_equal(backend.SCRATCH4, backend.SCRATCH5, encode)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+
+        executor.label(encode)
+        executor.shift_left(backend.VALUE, backend.SCRATCH1, abi.TAG_SHIFT)
+        endings.succeeded(billet)
+
+        executor.label(empty)
+        executor.load_immediate(backend.VALUE, 0)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill emit_string_at(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
+        executor.label(labels.target(intrinsic.Kind.STR_GET))
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+        executor.branch_greater_equal_unsigned(backend.ERROR, backend.SCRATCH1, BOUNDS)
+        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
+        executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
+
+        executor.add(backend.SCRATCH0, backend.SCRATCH0, backend.ERROR)
+        executor.load_byte(backend.SCRATCH1, backend.SCRATCH0, words.payload + words.string_data)
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes * 2)
+
+        executor.label(ONE_BYTE)
+        executor.load_immediate(backend.VALUE, words.string_data + 2)
+        executor.call(memory.ALLOC)
+
+        executor.load_immediate(backend.SCRATCH0, abi.OBJECT_KIND_STRING)
+        executor.store32(backend.SCRATCH0, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
+        executor.load_immediate(backend.SCRATCH0, 1)
+        executor.store(backend.SCRATCH0, backend.VALUE, words.payload)
+
+        executor.load(backend.SCRATCH1, backend.STACK, words.bytes * 2)
+        executor.store_byte(backend.SCRATCH1, backend.VALUE, words.payload + words.string_data)
+        executor.store_byte_zero(backend.VALUE, words.payload + words.string_data + 1)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
+
+        executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
+        endings.succeeded(billet)
+        out none
+    }
+}
