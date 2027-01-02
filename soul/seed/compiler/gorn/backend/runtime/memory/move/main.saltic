@@ -18,15 +18,11 @@
 -- копии — этаж региона оригинала (rt_floor_of, memory/turn).
 -- Команды — методами billet.executor (договор backend).
 --
--- emit_store_copy(billet) — rt_store_copy(ARG7 адрес оригинала) -> ARG7 копия, пара в
---     очередь; rt_store_floor = место следующей пары ещё до взятия ячейки, чтобы
---     страница хранилища не легла на очередь
--- emit_store_visit_copy / _count / _peel / _rc / _boxfree(billet) — посетители проходов
 -- emit_pairs_walk(billet, visitor, prefix) — обход всех копий очереди посетителем
--- emit_store_move(billet) — rt_store_move
--- emit_store_keep(billet) — rt_store_keep (перенос и список брошенного, если без рёбер —
---     внешняя переменная оборота always); rt_store_eternal (перенос и счётчик +1
---     навсегда — значение константы)
+-- emit_store_move(billet) — rt_store_move; шаги по порядку: emit_move_copying (копии очереди) /
+--     _index (индексы и STORE_MARK) / _count (степени входа) / _peel (Кан: снять без входов) /
+--     _floors (проверка на цикл, метка этажа) / _boxfree (счётчики и STORE_BOX_FREE) /
+--     _shelf (снять FORWARDED с полки комнаты) / _undo (откат) / _return
 
 use compiler.contract.abi
 use compiler.gorn.memory.model
@@ -39,231 +35,6 @@ Move = Box {
     endings = Tails {},
     walks = Walk {},
     cell_kit = Cell {}
-
-    skill emit_store_copy(billet) {
-        @executor = billet.executor
-        @words = billet.words
-
-        executor.label("rt_store_copy")
-        executor.add_immediate(backend.SCRATCH0, backend.ARG4, words.bytes * 2)
-        executor.branch_less_unsigned(backend.STORE_BOTTOM, backend.SCRATCH0, ".L_store_copy_full")
-
-        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, walk.STORE_FLOOR_LABEL)
-        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
-        executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.store(backend.ARG7, backend.STACK, words.bytes * 2)
-
-        walks.emit_object_size(billet, backend.VALUE, backend.ARG7)
-        executor.store(backend.VALUE, backend.STACK, words.bytes)
-        executor.call("rt_store_cell")
-
-        executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.load(backend.ARG7, backend.STACK, words.bytes * 2)
-        executor.load(backend.SCRATCH4, backend.STACK, words.bytes)
-        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
-
-        executor.branch_nonzero(backend.ERROR, ".L_store_copy_refused")
-        executor.load_immediate(backend.SCRATCH1, 0)
-
-        executor.label(".L_store_copy_words")
-        executor.branch_equal(backend.SCRATCH1, backend.SCRATCH4, ".L_store_copy_copied")
-        executor.add(backend.SCRATCH2, backend.ARG7, backend.SCRATCH1)
-        executor.load(backend.SCRATCH2, backend.SCRATCH2, 0)
-
-        executor.add(backend.SCRATCH3, backend.VALUE, backend.SCRATCH1)
-        executor.store(backend.SCRATCH2, backend.SCRATCH3, 0)
-        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, words.bytes)
-        executor.jump(".L_store_copy_words")
-
-        executor.label(".L_store_copy_copied")
-        executor.store_zero(backend.VALUE, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.or_immediate(backend.SCRATCH2, backend.VALUE, model.FORWARDED)
-
-        executor.store(backend.SCRATCH2, backend.ARG7, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.store(backend.VALUE, backend.ARG4, 0)
-        executor.store(backend.ARG7, backend.ARG4, words.bytes)
-        executor.add_immediate(backend.ARG4, backend.ARG4, words.bytes * 2)
-
-        executor.move(backend.ARG7, backend.VALUE)
-        endings.succeeded(billet)
-
-        executor.label(".L_store_copy_refused")
-        executor.ret()
-        endings.error_stub(billet, ".L_store_copy_full", abi.ERROR_STORE_COPY_NO_ROOM)
-        out none
-    }
-
-    skill emit_store_visit_copy(billet) {
-        @executor = billet.executor
-        @words = billet.words
-
-        executor.label("rt_store_visit_copy")
-        walks.emit_pointer_address(billet, ".L_visit_copy_done")
-        executor.branch_less_unsigned(backend.SCRATCH2, backend.STORE_BOTTOM, ".L_visit_copy_region")
-
-        walks.emit_shelf_pointer(billet, ".L_visit_copy_store")
-        executor.jump(".L_visit_copy_shelf")
-
-        executor.label(".L_visit_copy_store")
-        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.CYCLE_BOX_LABEL)
-        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, ".L_visit_copy_done")
-
-        executor.load_address(backend.SCRATCH1, walk.MOVE_ERROR_LABEL, 0)
-        executor.load_immediate(backend.SCRATCH3, abi.ERROR_CYCLE_FORBIDDEN)
-        executor.store(backend.SCRATCH3, backend.SCRATCH1, 0)
-        executor.ret()
-
-        executor.label(".L_visit_copy_region")
-        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.HEAP_START_LABEL)
-        executor.branch_less_unsigned(backend.SCRATCH2, backend.SCRATCH1, ".L_visit_copy_done")
-
-        executor.label(".L_visit_copy_shelf")
-        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.and_immediate(backend.SCRATCH1, backend.SCRATCH3, model.FORWARDED)
-        executor.branch_zero(backend.SCRATCH1, ".L_visit_copy_fresh")
-
-        executor.and_immediate(backend.SCRATCH3, backend.SCRATCH3, abi.PAYLOAD_MASK)
-        executor.branch_less_unsigned(backend.SCRATCH3, backend.STORE_BOTTOM, ".L_visit_copy_moved")
-
-        executor.move(backend.SCRATCH2, backend.SCRATCH3)
-        walks.emit_shelf_pointer(billet, ".L_visit_copy_moved")
-        executor.jump(".L_visit_copy_shelf")
-
-        executor.label(".L_visit_copy_moved")
-        executor.or(backend.ARG7, backend.SCRATCH3, backend.SCRATCH0)
-        executor.ret()
-
-        executor.label(".L_visit_copy_fresh")
-        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
-        executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.store(backend.SCRATCH0, backend.STACK, words.bytes * 2)
-
-        executor.move(backend.ARG7, backend.SCRATCH2)
-        executor.call("rt_store_copy")
-
-        executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * 2)
-        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
-        executor.branch_zero(backend.ERROR, ".L_visit_copy_made")
-
-        cell_kit.cell_store(executor, backend.ERROR, backend.SCRATCH1, walk.MOVE_ERROR_LABEL)
-        executor.ret()
-        executor.label(".L_visit_copy_made")
-        executor.or(backend.ARG7, backend.ARG7, backend.SCRATCH0)
-
-        executor.label(".L_visit_copy_done")
-        executor.ret()
-        out none
-    }
-
-    skill emit_store_visit_count(billet) {
-        @executor = billet.executor
-        @words = billet.words
-        executor.label("rt_store_visit_count")
-        walks.emit_store_pointer(billet, ".L_visit_count_done")
-
-        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.and_immediate(backend.SCRATCH1, backend.SCRATCH3, model.STORE_MARK)
-        executor.branch_nonzero(backend.SCRATCH1, ".L_visit_count_fresh")
-
-        executor.and_immediate(backend.SCRATCH1, backend.SCRATCH3, model.STORE_BOX_FREE)
-        executor.branch_nonzero(backend.SCRATCH1, ".L_visit_count_done")
-
-        executor.load_address(backend.SCRATCH1, walk.MOVE_OUTSIDE_LABEL, 0)
-        executor.load_immediate(backend.SCRATCH3, 1)
-        executor.store(backend.SCRATCH3, backend.SCRATCH1, 0)
-        executor.ret()
-
-        executor.label(".L_visit_count_fresh")
-        executor.shift_right_unsigned(backend.SCRATCH3, backend.SCRATCH3, model.STORE_RC_SHIFT)
-        executor.shift_left(backend.SCRATCH3, backend.SCRATCH3, words.shift)
-        executor.add(backend.SCRATCH3, backend.ARG4, backend.SCRATCH3)
-
-        cell_kit.word_bump(executor, backend.SCRATCH1, backend.SCRATCH3, 0, 1)
-        executor.label(".L_visit_count_done")
-        executor.ret()
-        out none
-    }
-
-    skill emit_store_visit_peel(billet) {
-        @executor = billet.executor
-        @words = billet.words
-        executor.label("rt_store_visit_peel")
-        walks.emit_store_pointer(billet, ".L_visit_peel_done")
-
-        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.and_immediate(backend.SCRATCH1, backend.SCRATCH3, model.STORE_MARK)
-        executor.branch_zero(backend.SCRATCH1, ".L_visit_peel_done")
-        executor.shift_right_unsigned(backend.SCRATCH3, backend.SCRATCH3, model.STORE_RC_SHIFT)
-
-        executor.shift_left(backend.SCRATCH4, backend.SCRATCH3, words.shift)
-        executor.add(backend.SCRATCH4, backend.ARG4, backend.SCRATCH4)
-        cell_kit.word_bump(executor, backend.SCRATCH1, backend.SCRATCH4, 0, -1)
-        executor.branch_nonzero(backend.SCRATCH1, ".L_visit_peel_done")
-
-        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH4, walk.REACH_END_LABEL)
-        executor.store(backend.SCRATCH3, backend.SCRATCH1, 0)
-        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, words.bytes)
-        executor.store(backend.SCRATCH1, backend.SCRATCH4, 0)
-
-        executor.label(".L_visit_peel_done")
-        executor.ret()
-        out none
-    }
-
-    skill emit_store_visit_rc(billet) {
-        @executor = billet.executor
-        @words = billet.words
-
-        executor.label("rt_store_visit_rc")
-        walks.emit_store_pointer(billet, ".L_visit_rc_done")
-        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 2)
-
-        executor.store(backend.RETURN, backend.STACK, words.bytes)
-        executor.store(backend.SCRATCH2, backend.STACK, 0)
-        executor.move(backend.VALUE, backend.SCRATCH2)
-        executor.call("rt_store_take")
-
-        executor.load(backend.SCRATCH2, backend.STACK, 0)
-        executor.load(backend.RETURN, backend.STACK, words.bytes)
-        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 2)
-
-        executor.load32(backend.SCRATCH1, backend.SCRATCH2, abi.OBJECT_HEADER_KIND_OFFSET)
-        executor.load_immediate(backend.SCRATCH3, abi.OBJECT_KIND_BOX)
-        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH3, ".L_visit_rc_done")
-
-        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        walks.emit_count(billet, backend.SCRATCH3, backend.SCRATCH3)
-        executor.set_less_unsigned_immediate(backend.SCRATCH3, backend.SCRATCH3, 2)
-        executor.branch_nonzero(backend.SCRATCH3, ".L_visit_rc_done")
-
-        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH1, walk.SUSPECT_END_LABEL)
-        executor.add_immediate(backend.SCRATCH4, backend.SCRATCH0, words.bytes)
-        executor.branch_less_unsigned(backend.STORE_BOTTOM, backend.SCRATCH4, ".L_visit_rc_done")
-
-        executor.store(backend.SCRATCH2, backend.SCRATCH0, 0)
-        executor.store(backend.SCRATCH4, backend.SCRATCH1, 0)
-
-        executor.label(".L_visit_rc_done")
-        executor.ret()
-        out none
-    }
-
-    skill emit_store_visit_boxfree(billet) {
-        @executor = billet.executor
-        executor.label("rt_store_visit_boxfree")
-        walks.emit_store_pointer(billet, ".L_visit_boxfree_done")
-        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-
-        executor.and_immediate(backend.SCRATCH3, backend.SCRATCH3, model.STORE_BOX_FREE)
-        executor.branch_nonzero(backend.SCRATCH3, ".L_visit_boxfree_done")
-        executor.load_address(backend.SCRATCH1, walk.MOVE_FLAG_LABEL, 0)
-        executor.store_zero(backend.SCRATCH1, 0)
-
-        executor.label(".L_visit_boxfree_done")
-        executor.ret()
-        out none
-    }
 
     skill emit_pairs_walk(billet, visitor, prefix) {
         @executor = billet.executor
@@ -327,6 +98,24 @@ Move = Box {
         executor.jump_if_nonzero(backend.ERROR, ".L_store_move_refused")
         executor.move(backend.ARG5, backend.ARG3)
 
+        emit_move_copying(billet)
+        emit_move_index(billet)
+        emit_move_count(billet)
+        emit_move_peel(billet)
+
+        emit_move_floors(billet)
+        emit_move_boxfree(billet)
+        emit_move_shelf(billet)
+        emit_move_undo(billet)
+
+        emit_move_return(billet)
+        out none
+    }
+
+    skill emit_move_copying(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
         executor.label(".L_store_move_copying")
         executor.branch_greater_equal_unsigned(backend.ARG5, backend.ARG4, ".L_store_move_copied")
         executor.load(backend.ERROR, backend.ARG5, 0)
@@ -336,6 +125,13 @@ Move = Box {
         executor.jump_if_nonzero(backend.ERROR, ".L_store_move_undo")
         executor.add_immediate(backend.ARG5, backend.ARG5, words.bytes * 2)
         executor.jump(".L_store_move_copying")
+
+        out none
+    }
+
+    skill emit_move_index(billet) {
+        @executor = billet.executor
+        @words = billet.words
 
         executor.label(".L_store_move_copied")
         executor.sub(backend.SCRATCH3, backend.ARG4, backend.ARG3)
@@ -364,6 +160,13 @@ Move = Box {
         executor.add_immediate(backend.ARG5, backend.ARG5, words.bytes * 2)
         executor.jump(".L_store_move_index")
 
+        out none
+    }
+
+    skill emit_move_count(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
         executor.label(".L_store_move_indexed")
         emit_pairs_walk(billet, "rt_store_visit_count", ".L_store_move_count")
         cell_kit.cell_load(executor, backend.ERROR, backend.SCRATCH1, walk.MOVE_ERROR_LABEL)
@@ -381,6 +184,13 @@ Move = Box {
 
         cell_kit.cell_load(executor, backend.SCRATCH3, backend.SCRATCH1, walk.MOVE_BYTES_LABEL)
         executor.add(backend.ARG6, backend.ARG4, backend.SCRATCH3)
+
+        out none
+    }
+
+    skill emit_move_peel(billet) {
+        @executor = billet.executor
+        @words = billet.words
 
         executor.label(".L_store_move_peel")
         cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.REACH_END_LABEL)
@@ -400,6 +210,13 @@ Move = Box {
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 2)
         executor.jump(".L_store_move_peel")
 
+        out none
+    }
+
+    skill emit_move_floors(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
         executor.label(".L_store_move_peeled")
         cell_kit.cell_load(executor, backend.SCRATCH3, backend.SCRATCH1, walk.MOVE_BYTES_LABEL)
         executor.add(backend.SCRATCH3, backend.ARG4, backend.SCRATCH3)
@@ -418,6 +235,13 @@ Move = Box {
         executor.store(backend.SCRATCH3, backend.SCRATCH0, abi.OBJECT_HEADER_FLAGS_OFFSET)
         executor.add_immediate(backend.ARG5, backend.ARG5, words.bytes * 2)
         executor.jump(".L_store_move_zero")
+
+        out none
+    }
+
+    skill emit_move_boxfree(billet) {
+        @executor = billet.executor
+        @words = billet.words
 
         executor.label(".L_store_move_zeroed")
         cell_kit.cell_store(executor, backend.ARG4, backend.SCRATCH1, walk.SUSPECT_BASE_LABEL)
@@ -447,6 +271,13 @@ Move = Box {
         executor.store(backend.SCRATCH0, backend.ERROR, abi.OBJECT_HEADER_FLAGS_OFFSET)
         executor.jump(".L_store_move_boxfree")
 
+        out none
+    }
+
+    skill emit_move_shelf(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
         executor.label(".L_store_move_done")
         executor.move(backend.ARG5, backend.ARG3)
         executor.label(".L_store_move_shelf")
@@ -466,6 +297,14 @@ Move = Box {
 
         executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
         executor.jump(".L_store_move_return")
+
+        out none
+    }
+
+    skill emit_move_undo(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
         executor.label(".L_store_move_cycle")
         executor.load_immediate(backend.ERROR, abi.ERROR_CYCLE_FORBIDDEN)
 
@@ -489,6 +328,13 @@ Move = Box {
         executor.load(backend.ERROR, backend.STACK, 0)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 2)
 
+        out none
+    }
+
+    skill emit_move_return(billet) {
+        @executor = billet.executor
+        @words = billet.words
+
         executor.label(".L_store_move_refused")
         executor.load_immediate(backend.VALUE, 0)
 
@@ -496,62 +342,6 @@ Move = Box {
         executor.load_address(backend.SCRATCH1, walk.STORE_FLOOR_LABEL, 0)
         executor.store_zero(backend.SCRATCH1, 0)
 
-        executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
-        executor.ret()
-        out none
-    }
-
-    skill emit_store_keep(billet) {
-        @executor = billet.executor
-        @words = billet.words
-
-        executor.label("rt_store_keep")
-        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
-        executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.load_address(backend.SCRATCH1, walk.CYCLE_BOX_LABEL, 0)
-
-        executor.store_zero(backend.SCRATCH1, 0)
-        executor.call("rt_store_move")
-        executor.branch_nonzero(backend.ERROR, ".L_store_keep_return")
-        executor.move(backend.ARG7, backend.VALUE)
-
-        walks.emit_store_pointer(billet, ".L_store_keep_return")
-        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        walks.emit_count(billet, backend.SCRATCH1, backend.SCRATCH3)
-        executor.branch_nonzero(backend.SCRATCH1, ".L_store_keep_return")
-
-        executor.store(backend.VALUE, backend.STACK, words.bytes)
-        executor.move(backend.VALUE, backend.SCRATCH2)
-        executor.call("rt_abandoned_add")
-        executor.load(backend.VALUE, backend.STACK, words.bytes)
-
-        executor.label(".L_store_keep_return")
-        executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
-        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
-        executor.ret()
-
-        executor.label("rt_store_eternal")
-        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 4)
-        executor.store(backend.RETURN, backend.STACK, words.bytes * 3)
-
-        executor.load_address(backend.SCRATCH1, walk.CYCLE_BOX_LABEL, 0)
-        executor.store_zero(backend.SCRATCH1, 0)
-        executor.call("rt_store_move")
-        executor.branch_nonzero(backend.ERROR, ".L_store_eternal_return")
-
-        executor.move(backend.ARG7, backend.VALUE)
-        walks.emit_store_pointer(billet, ".L_store_eternal_return")
-
-        executor.store(backend.VALUE, backend.STACK, words.bytes)
-        executor.move(backend.VALUE, backend.SCRATCH2)
-        executor.load_immediate(backend.ERROR, 0)
-        executor.call("rt_store_take")
-
-        executor.load(backend.VALUE, backend.STACK, words.bytes)
-        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
-
-        executor.label(".L_store_eternal_return")
         executor.load(backend.RETURN, backend.STACK, words.bytes * 3)
         executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 4)
         executor.ret()

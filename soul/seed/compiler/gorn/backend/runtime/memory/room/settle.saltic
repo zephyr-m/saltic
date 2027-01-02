@@ -1,0 +1,206 @@
+-- settle — сжатие комнаты состояния на её же полках (сама комната — room).
+--
+-- emit_room_settle(billet) — rt_room_settle(VALUE хозяин): сжатие по порогу; не
+--     хватило памяти — комната остаётся как была; шаги: _each (вещи на свежие полки) /
+--     _commit (слова — в поля хозяина) / _back (откат) / _drop (старые полки — вон)
+-- SETTLE_* — слова кадра
+
+use compiler.contract.abi
+use compiler.gorn.memory.model
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.memory.walk
+use compiler.gorn.backend.runtime.memory.room.shelf
+use compiler.gorn.backend.cell
+
+SETTLE_FRAME = 12
+SETTLE_OWNER = 1
+SETTLE_RECORD = 2
+SETTLE_SAVED = 3
+SETTLE_BASE = 8
+SETTLE_INDEX = 9
+
+Settle = Box {
+    endings = Tails {},
+    shelves = Shelf {},
+    cell_kit = Cell {}
+
+    skill emit_room_settle(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        @slot = words.payload + words.box_fields + words.box_field_value
+
+        executor.label("rt_room_settle")
+        executor.and_immediate(backend.SCRATCH2, backend.VALUE, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
+
+        executor.and_immediate(backend.SCRATCH1, backend.SCRATCH3, model.FORWARDED)
+        executor.branch_zero(backend.SCRATCH1, ".L_room_settle_here")
+        executor.and_immediate(backend.SCRATCH2, backend.SCRATCH3, abi.PAYLOAD_MASK)
+
+        executor.label(".L_room_settle_here")
+        executor.move(backend.ARG5, backend.SCRATCH2)
+        executor.load(backend.ARG7, backend.SCRATCH2, slot)
+        shelves.record_address(billet, ".L_room_settle_none")
+
+        executor.load(backend.SCRATCH0, backend.SCRATCH2, shelves.record_word(words, shelf.USED))
+        executor.load(backend.SCRATCH1, backend.SCRATCH2, shelves.record_word(words, shelf.THRESHOLD))
+        executor.branch_greater_equal_unsigned(backend.SCRATCH1, backend.SCRATCH0, ".L_room_settle_none")
+        executor.add_immediate(backend.STACK, backend.STACK, -w * SETTLE_FRAME)
+
+        executor.store(backend.RETURN, backend.STACK, w * (SETTLE_FRAME - 1))
+        executor.store(backend.ARG5, backend.STACK, w * SETTLE_OWNER)
+        executor.store(backend.SCRATCH2, backend.STACK, w * SETTLE_RECORD)
+        executor.store(backend.HEAP_TOP, backend.STACK, w * SETTLE_BASE)
+
+        executor.move(backend.VALUE, backend.SCRATCH2)
+        executor.call("rt_room_drop")
+        executor.jump_if_nonzero(backend.ERROR, ".L_room_settle_skip")
+        executor.load(backend.SCRATCH4, backend.STACK, w * SETTLE_RECORD)
+
+        drum (shelf.HELD + 1) {
+            executor.load(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, beat))
+            executor.store(backend.SCRATCH0, backend.STACK, w * (SETTLE_SAVED + beat))
+            executor.store_zero(backend.SCRATCH4, shelves.record_word(words, beat))
+        }
+        cell_kit.word_bump(executor, backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.TURN), 1)
+        cell_kit.cell_store(executor, backend.SCRATCH4, backend.SCRATCH1, walk.ROOM_NOW_LABEL)
+
+        executor.load(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.THINGS))
+        executor.shift_left(backend.SCRATCH0, backend.SCRATCH0, words.shift)
+        executor.add(backend.SCRATCH0, backend.HEAP_TOP, backend.SCRATCH0)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH0, w * 4)
+
+        executor.set_less_unsigned(backend.SCRATCH1, backend.STORE_BOTTOM, backend.SCRATCH1)
+        executor.jump_if_nonzero(backend.SCRATCH1, ".L_room_settle_back")
+        executor.move(backend.HEAP_TOP, backend.SCRATCH0)
+        executor.store_zero(backend.STACK, w * SETTLE_INDEX)
+
+        emit_settle_each(billet)
+        emit_settle_commit(billet)
+        emit_settle_back(billet)
+        emit_settle_drop(billet)
+
+        out none
+    }
+
+    skill emit_settle_each(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        @slot = words.payload + words.box_fields + words.box_field_value
+
+        executor.label(".L_room_settle_each")
+        executor.load(backend.SCRATCH4, backend.STACK, w * SETTLE_RECORD)
+        executor.load(backend.SCRATCH0, backend.STACK, w * SETTLE_INDEX)
+        executor.load(backend.SCRATCH1, backend.SCRATCH4, shelves.record_word(words, shelf.THINGS))
+
+        executor.set_less_unsigned(backend.SCRATCH1, backend.SCRATCH0, backend.SCRATCH1)
+        executor.jump_if_zero(backend.SCRATCH1, ".L_room_settle_commit")
+        executor.load(backend.SCRATCH1, backend.STACK, w * SETTLE_OWNER)
+
+        executor.shift_left(backend.SCRATCH2, backend.SCRATCH0, words.shift + 1)
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH2)
+        executor.load(backend.VALUE, backend.SCRATCH1, slot + words.box_field)
+        executor.call("rt_room_put")
+
+        executor.jump_if_nonzero(backend.ERROR, ".L_room_settle_back")
+        executor.load(backend.SCRATCH0, backend.STACK, w * SETTLE_INDEX)
+        executor.load(backend.SCRATCH1, backend.STACK, w * SETTLE_BASE)
+        executor.shift_left(backend.SCRATCH2, backend.SCRATCH0, words.shift)
+
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH2)
+        executor.store(backend.VALUE, backend.SCRATCH1, 0)
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, 1)
+        executor.store(backend.SCRATCH0, backend.STACK, w * SETTLE_INDEX)
+
+        executor.jump(".L_room_settle_each")
+
+        out none
+    }
+
+    skill emit_settle_commit(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+        @slot = words.payload + words.box_fields + words.box_field_value
+
+        executor.label(".L_room_settle_commit")
+        executor.load(backend.SCRATCH3, backend.SCRATCH4, shelves.record_word(words, shelf.THINGS))
+        executor.load_immediate(backend.SCRATCH0, 0)
+
+        executor.label(".L_room_settle_write")
+        executor.branch_greater_equal_unsigned(backend.SCRATCH0, backend.SCRATCH3, ".L_room_settle_written")
+        executor.load(backend.SCRATCH1, backend.STACK, w * SETTLE_BASE)
+
+        executor.shift_left(backend.SCRATCH2, backend.SCRATCH0, words.shift)
+        executor.add(backend.SCRATCH1, backend.SCRATCH1, backend.SCRATCH2)
+        executor.load(backend.SCRATCH1, backend.SCRATCH1, 0)
+        executor.load(backend.SCRATCH2, backend.STACK, w * SETTLE_OWNER)
+
+        executor.shift_left(backend.ARG7, backend.SCRATCH0, words.shift + 1)
+        executor.add(backend.SCRATCH2, backend.SCRATCH2, backend.ARG7)
+        executor.store(backend.SCRATCH1, backend.SCRATCH2, slot + words.box_field)
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, 1)
+
+        executor.jump(".L_room_settle_write")
+        executor.label(".L_room_settle_written")
+        executor.load(backend.SCRATCH0, backend.STACK, w * (SETTLE_SAVED + shelf.HEAD))
+        executor.store(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.DYING))
+
+        executor.load(backend.SCRATCH0, backend.STACK, w * (SETTLE_SAVED + shelf.HELD))
+        executor.store(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.HELD_DYING))
+        executor.jump(".L_room_settle_drop")
+
+        out none
+    }
+
+    skill emit_settle_back(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+
+        executor.label(".L_room_settle_back")
+        executor.load(backend.SCRATCH4, backend.STACK, w * SETTLE_RECORD)
+        executor.load(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.HEAD))
+        executor.store(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.DYING))
+
+        executor.load(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.HELD))
+        executor.store(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.HELD_DYING))
+        drum (shelf.HELD + 1) {
+            executor.load(backend.SCRATCH0, backend.STACK, w * (SETTLE_SAVED + beat))
+            executor.store(backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, beat))
+        }
+        cell_kit.word_bump(executor, backend.SCRATCH0, backend.SCRATCH4, shelves.record_word(words, shelf.TURN), -1)
+
+        out none
+    }
+
+    skill emit_settle_drop(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @w = words.bytes
+
+        executor.label(".L_room_settle_drop")
+        executor.load(backend.HEAP_TOP, backend.STACK, w * SETTLE_BASE)
+        executor.move(backend.VALUE, backend.SCRATCH4)
+        executor.call("rt_room_drop")
+
+        executor.load(backend.SCRATCH4, backend.STACK, w * SETTLE_RECORD)
+        shelves.threshold(billet)
+
+        executor.label(".L_room_settle_skip")
+        executor.load_address(backend.SCRATCH1, walk.ROOM_NOW_LABEL, 0)
+        executor.store_zero(backend.SCRATCH1, 0)
+
+        executor.load(backend.RETURN, backend.STACK, w * (SETTLE_FRAME - 1))
+        executor.add_immediate(backend.STACK, backend.STACK, w * SETTLE_FRAME)
+
+        executor.label(".L_room_settle_none")
+        executor.load_immediate(backend.VALUE, abi.NONE)
+        endings.succeeded(billet)
+
+        out none
+    }
+}
