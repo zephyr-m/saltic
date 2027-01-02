@@ -17,7 +17,7 @@ ACTIONS — имена действий: write(fd, ptr, len) -> написано
     file_list (linux/process); file_rename(from, to) -> none, file_stamp(path) -> [дни, мс] — время изменения (linux/file); open(path, argv, folder, piped, env, input) — env —
     группа "ИМЯ=значение", всё окружение ребёнка, input — ещё труба на ввод:
     input_end() -> её пишущий конец, write(fd, text) -> none;
-    log_open() -> fd журнала аварий yamatakudasai.log на дозапись (linux);
+    log_open() -> fd журнала ошибок ~/.local/state/<программа>/yamatakudasai.log на дозапись (linux);
     read_line() -> строка ввода без «\n»; File — конец ввода (linux/input);
     stack(bytes) -> адрес верха своего стека программы на bytes байт (linux: mmap);
     нет такого (NotSupported) — программа остаётся на стеке входа без стража;

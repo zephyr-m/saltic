@@ -1,0 +1,124 @@
+-- platform — случай platform набора all: что программа видит от своей платформы — ошибки
+-- NotSupported, непойманная ошибка и её путь, аргументы, часы, stamp и журнал ошибок
+-- yamatakudasai.log. Проверки идут на каждом процессоре из TARGETS.
+--
+-- PlatformCase: test_platform(t, work) — весь случай; platform_target(t, target, work) — одна цель;
+--     log_told(t, target, work) — журнал: три записи на своём месте, экран — без подробностей;
+--     entries_same(lines, title, moment) — строки журнала после даты и времени (moment — их длина)
+
+use io
+use io.clock
+use core.str
+use core.time
+use core.group
+use tests.run.core
+use tests.run.texts
+
+TARGETS = ["rv32i", "x86_64", "rv64", "arm64"]
+SOURCE = "tests/platform/trouble.saltic"
+HOUR_END = 13
+
+PlatformCase = Box {
+    texts_ops = Texts {}
+
+    skill platform_target(t, target, work) {
+        @core_ops = Core {}
+        core_ops.build_program(t, "tests/platform/main.saltic", "{work}/{target}", core.HEAP, target)
+        core_ops.build_program(t, "tests/fixtures/uncaught.saltic", "{work}/uncaught-{target}", core.HEAP, target)
+        core_ops.build_program(t, "tests/fixtures/needs-args.saltic", "{work}/needs-args-{target}", core.HEAP, target)
+
+        core_ops.run(t, target, ["{work}/{target}"], "{work}/{target}.txt")
+        core_ops.same("tests/expected/platform.txt", "{work}/{target}.txt")
+        @uncaught = core_ops.run(t, target, ["{work}/uncaught-{target}"], "{work}/uncaught-{target}.txt")
+        core_ops.expect(((uncaught == 0) == no), "платформа: непойманная ошибка не стала кодом выхода ({target})")
+
+        @uncaught_text = core_ops.contents("{work}/uncaught-{target}.txt")
+        core_ops.expect((texts_ops.without_path(uncaught_text) == "до ошибки\nошибка: Boom"), "платформа: вывод непойманной ошибки ({target})")
+        @trail = texts_ops.path_line(uncaught_text)
+        core_ops.expect((trail == "  путь: explode · tests/fixtures/uncaught.saltic:10 ← program · tests/fixtures/uncaught.saltic:15"), "платформа: путь ошибки — «{trail}» ({target})")
+
+        @short = core_ops.run(t, target, ["{work}/needs-args-{target}"], "{work}/needs-args-{target}.txt")
+        core_ops.expect(((short == 0) == no), "платформа: нехватка аргументов не стала кодом выхода ({target})")
+        core_ops.expect((texts_ops.trimmed(core_ops.contents("{work}/needs-args-{target}.txt")) == "нужно 2 аргументов"), "платформа: вывод нехватки аргументов ({target})")
+
+        core_ops.run(t, target, ["{work}/needs-args-{target}", "раз", "два"], "{work}/args-{target}.txt")
+        core_ops.expect((texts_ops.trimmed(core_ops.contents("{work}/args-{target}.txt")) == "раз два"), "платформа: аргументы не дошли ({target})")
+        core_ops.build_program(t, "workbench/check/kit/stamp.saltic", "{work}/stamp-{target}", core.HEAP, target)
+
+        @before = texts_ops.clock_seconds(time.text(time.now() + t.zone))
+        @stamped = core_ops.run(t, target, ["{work}/stamp-{target}", "echo \"раз два\"; exit 3"], "{work}/stamp-{target}.txt")
+        @after = texts_ops.clock_seconds(time.text(time.now() + t.zone))
+        core_ops.expect(((stamped == 0) == no), "платформа: stamp не передал провал команды ({target})")
+
+        @lines = group.without(str.lines(texts_ops.without_path(core_ops.contents("{work}/stamp-{target}.txt"))), "")
+        core_ops.expect((group.count(lines) == 2), "платформа: stamp — не две строки ({target})")
+
+        @first = group.get(lines, 0)
+        core_ops.expect((str.slice(first, 11, str.bytes(first)) == "раз два"), "платформа: stamp — строка без времени ({target})")
+        core_ops.expect((group.get(lines, 1) == "ошибка: StampedFailed"), "платформа: stamp — нет StampedFailed ({target})")
+
+        @moment = texts_ops.clock_seconds(str.slice(first, 1, 9))
+        core_ops.expect((moment >= before), "платформа: время stamp раньше запуска ({target})")
+        out core_ops.expect((moment <= after), "платформа: время stamp позже конца ({target})")
+    }
+
+    skill log_told(t, target, work) {
+        @core_ops = Core {}
+        @title = "log-{target}"
+        core_ops.build_program(t, SOURCE, "{work}/{title}", core.HEAP, target)
+
+        @before = clock.moment()
+        @code = core_ops.run(t, target, ["{work}/{title}"], "{work}/{title}.txt")
+        @after = clock.moment()
+        core_ops.expect(((code == 0) == no), "журнал: непойманная ошибка не стала кодом выхода ({target})")
+
+        @screen = core_ops.contents("{work}/{title}.txt")
+        @shown = texts_ops.without_path(screen)
+        core_ops.expect((shown == "не открыто\nне прочитано\nошибка: FileMissing"), "журнал: на экране лишнее — «{shown}» ({target})")
+
+        @told = core_ops.contents("{t.work}/.local/state/{title}/yamatakudasai.log")
+        @lines = group.without(str.lines(told), "")
+        core_ops.expect((group.count(lines) == 6), "журнал: не три записи по две строки — «{told}» ({target})")
+
+        @hour = str.slice(told, 0, HOUR_END)
+        @known_hour = ((str.starts_with(before, hour) == yes) ○○ (str.starts_with(after, hour) == yes))
+        core_ops.expect(known_hour, "журнал: час «{hour}» — не между «{before}» и «{after}» ({target})")
+        out entries_same(lines, title, str.bytes(before))
+    }
+
+    skill entries_same(lines, title, moment) {
+        @core_ops = Core {}
+        @here = "  путь: Saver.saved · {SOURCE}:8"
+        @deep = "  путь: Saver.deeper · {SOURCE}:15 ← program · {SOURCE}"
+        @expected = ["  {title}  не открыто: FileMissing", here, "  {title}  не прочитано: FileMissing", "{deep}:24", " UTC  {title}  ошибка: FileMissing", "{deep}:29"]
+
+        drum (expected) {
+            @wanted = group.get(expected, beat)
+            @line = group.get(lines, beat)
+            (beat % 2 == 0) {
+                line = str.slice(line, moment, str.bytes(line))
+            }
+            core_ops.expect((line == wanted), "журнал {title}: «{line}», а должно быть «{wanted}»")
+        }
+
+        @date = time.civil(time.today())
+        @day = time.two(group.get(date, 2))
+        @month = time.two(group.get(date, 1))
+        @year = group.get(date, 0)
+
+        @crash = group.get(lines, 4)
+        out core_ops.expect((str.starts_with(crash, "{day}.{month}.{year} ") == yes), "журнал {title}: дата UTC — «{crash}», а сегодня {day}.{month}.{year}")
+    }
+
+    skill test_platform(t, work) {
+        @core_ops = Core {}
+        @targets_2 = core_ops.targets(t, TARGETS)
+        drum (targets_2) {
+            @target = group.get(targets_2, beat)
+            platform_target(t, target, work)
+            log_told(t, target, work)
+        }
+
+        out io.show("платформа: NotSupported ловится, непойманная ошибка и нехватка аргументов печатаются, часы и stamp идут, журнал ошибок пишется на своё место — одинаково под rv32i, x86_64, rv64 и arm64")
+    }
+}
