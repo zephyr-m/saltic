@@ -20,4 +20,4 @@
 - **Когда:** эпоха 3, порядок работ — п. 3.
 - **Документация:** Xtensa ISA Reference Manual (Cadence), ESP32 и ESP32-S3
   Technical Reference Manual (Espressif).
-- **Подробно:** `docs/plan/PLAN.md`, «После первого свистка → Железо и бэкенды».
+- **Подробно:** ZEP-257.

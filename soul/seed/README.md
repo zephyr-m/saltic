@@ -11,8 +11,8 @@
 
 - `core/` — то, что нужно любой программе: `core.str`, `core.group`,
   `core.num`, `core.mem`, фиксированные `core.u8` … `core.usize`, `core.i32`,
-  `core.bits32`, `core.address`, `core.cpu`, `core.time`, `core.process`,
-  `core.system`, `core.socket`, `core.bytes`, `core.dict`, `core.arena`; на
+  `core.bits`, `core.bits32`, `core.address`, `core.cpu`, `core.time`, `core.process`,
+  `core.system`, `core.descriptor`, `core.socket`, `core.device`, `core.bytes`, `core.dict`, `core.arena`; на
   64-битных целях — `core.fraction` и `core.matrix`.
 - `io/` — вывод (`use io`), файлы (`use io.file`), часы (`io.clock`).
 - `proof/` — проверки ядра: машина, контракт, дробные, фиксированные типы.
@@ -28,8 +28,8 @@
   `always`, `pick`, `leave`, `rescue`, `native` и значения `yes`, `no`, `none`
   (`parser/lexer`, `KEYWORDS`); отрицания нет, только `== no`;
 - новое имя вводится через `@`, дальнейшая запись идёт без `@`;
-- навык всегда чей-то: метод своего Box; свободными остаются только
-  конструкторы (своего `self` в языке пока нет);
+- навык всегда чей-то: метод своего Box (своего `self` в языке пока нет); без
+  хозяина — только API языка, модули `core.*` и `io.*` (SBL-0001, закон 9);
 - ошибка — значение (`error.Имя`), не отдельный режим; `rescue` ловит её на
   месте.
 
@@ -55,12 +55,10 @@ compiler/
    ├─ state/        State и его части: symbols, function, stub, locals,
    │                startup (_start и данные), labels
    ├─ functions, constants, codegen/   навыки, константы, выражения, вызовы, циклы
-   ├─ backend/      договор машины (роли регистров и операции) и исполнители:
-   │                riscv/{rv32i,rv64}, x86/x86_64, arm/arm64, xtensa/lx6,
-   │                wasm/wasm32; общее — buffer, layout, runtime (rt_*)
-   ├─ platform/     договор платформы Platform (rt_platform_*) и платформы:
-   │                linux, uefi, qemu_virt, android, esp32, wasm
-   ├─ linker/       файлы: elf64 (Elf64, Segment), shared (.so для Android)
+   ├─ backend/      договор машины (роли регистров и операции) и общее:
+   │                buffer, layout, runtime (rt_*); исполнители — soul/machines
+   ├─ platform/     договор платформы Platform (rt_platform_*); сами
+   │                платформы — soul/platforms, файлы на выходе — soul/formats
    ├─ machine/      Word (32 бита четырьмя байтами), Wide (64 бита)
    └─ memory/       модель кучи: Allocation, Budget
 ```

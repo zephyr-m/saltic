@@ -120,7 +120,7 @@ pip устал
 - **Программы** (репозиторий [saltic-soft](https://github.com/zephyr-m/saltic-soft)) — «Сцена», «Бастион», SalticIDE, Полигон, почта,
   алхимия языка, доска задач, биржа, взгляд на телефоне, куб на ESP32, игры
   стола qemu-virt.
-- **Интерфейс** — JTML (пять атомов) и закрытая библиотека жителей UIEngine по
+- **Интерфейс** — JTML (шесть атомов) и закрытая библиотека жителей UIEngine по
   этажам, темы, шрифты TTF.
 - **Пакеты** — реестр `saltic-registry` (адаптеры и библиотеки с паспортами и
   версиями) и пакетный менеджер tarantul.
@@ -132,10 +132,12 @@ pip устал
 
 ```
 soul/seed/        семя: core, io, proof и compiler (библиотека без входа)
+soul/machines/    процессоры         soul/platforms/  где живёт программа
+soul/formats/     файлы на выходе: ELF, PE, APK, образ ESP, wasm
 soul/toolchains/  сборщики целей: saltic (полка), qemu_virt, android, esp32, wasm
 soul/canonical/   эталон языка        soul/craft/   инструменты языка
-workbench/        инструменты разработки: проверки, lens, Acer, tarantul
-tests/  bootstrap/  formats/  docs/
+workbench/        инструменты разработки: проверки, lens, tarantul
+tests/  bootstrap/  docs/
 ```
 
 Библиотеки и адаптеры (графика, шрифты, ввод, UIEngine, драйверы, прошивка
@@ -152,7 +154,8 @@ nix --extra-experimental-features "nix-command flakes" develop
 ```
 
 - `just global-check` — вся проверка: лимиты, самосборка полки x86-64, тесты
-  x86-64 и библиотек, кодировщики x86-64, ARM64 и ESP32, wasm, а под QEMU —
+  x86-64 и библиотек, кодировщики x86-64, ARM64 и ESP32, wasm, а под QEMU
+  (в CI, на компьютере — с `SALTIC_FOREIGN=1`) —
   тесты на rv32i, RV64 и ARM64, платформы (qemu-virt, UEFI), программы под чужие
   процессоры, самосборка RV64 и ARM64 — карточками со случаями каждой ветки;
 - `just quick` — быстрая проверка на родном хосте, без виртуалок и Nix;
@@ -174,8 +177,8 @@ qemu-riscv64 -B 0x100000000 ./hello
 
 ## Документы
 
-- [docs/plan/PLAN.md](docs/plan/PLAN.md) — единственный план: остатки языка и
-  то, что после первого свистка; сделанное — [docs/plan/DONE.md](docs/plan/DONE.md);
+- [docs/plan/PLAN.md](docs/plan/PLAN.md) — указатель: план языка живёт в Linear;
+  сделанное — [docs/plan/DONE.md](docs/plan/DONE.md);
   прежние планы — в `saltic-archive/saltic/docs/plan/`; вопросы и ответы автора —
   [QUESTIONS](docs/plan/QUESTIONS.md), [ANSWERS](docs/plan/ANSWERS.md);
 - [docs/standards/](docs/standards/README.md) — **Законы биома** (SBL): законы и статьи, память, автомат, метроном, типы, архитектура, канон кода, протоколы; чужие стандарты; формальные модели;
@@ -198,8 +201,8 @@ qemu-riscv64 -B 0x100000000 ./hello
    и записать счёт в `VERSION`, `README.md` и `CHANGELOG.md`.
 2. `just bootstrap-refresh` — компиляторы на полке получат имя новой версии и
    паспорта; потом `just global-check` (родной и чужие хосты, платформы).
-3. Закоммитить `release: Saltic F:B:C`, вместе с обоими компиляторами
-   (эталон RV64 и родной x86-64).
+3. Закоммитить `release: Saltic F:B:C`, вместе с тремя компиляторами
+   (эталон RV64, родной x86-64 и ARM64).
 4. Аннотированный тег: `git tag -a vF.B.C -m "Saltic F:B:C — название"`.
 5. `git push origin master --follow-tags`.
 
@@ -210,7 +213,8 @@ GitHub Actions сверит тег с `VERSION`, возьмёт описание
 
 На полке [bootstrap/](bootstrap/) — компилятор
 `saltic-<версия>-compiler-rv64-linux` (эталон, канон RV64, собирает сам себя)
-и его родная версия `saltic-<версия>-compiler-x86_64-linux`; оба собраны из
+и его родные версии `saltic-<версия>-compiler-x86_64-linux` и
+`saltic-<версия>-compiler-arm64-linux`; все три собраны из
 сборщика `soul/toolchains/saltic`. У каждого паспорт `.txt`: кто собрал, из
 каких исходников, размер, время и пик памяти. Компилятор для RV32I и для
 голого RISC-V (qemu-virt) выводятся из них локально и в git не лежат.

@@ -2,7 +2,7 @@
 
 ✅ **Есть (шаг 4, 04.11.2026): Linux.** Вход — `main.saltic`:
 исполнитель договора машины `Executor { firmware, wide }` (все методы
-`../../main.saltic`) и `write(path, machine)` — ELF64 для Linux. Цель
+`soul/seed/compiler/gorn/backend/main.saltic`) и `write(path, machine)` — ELF64 для Linux. Цель
 `toolchain` — `x86_64` и `x86_64-uefi` (с 04.11.2026; старые имена `x86_64-native`
 и `x86_64-uefi-native` убраны 07.11.2026). Перевод RV32I → x86-64, бывший
 оракулом, — на пенсии с 06.11.2026 (`saltic-archive/saltic/x86_64_translation/`).
@@ -24,7 +24,7 @@
 | load/store слов, байтов, полуслов; push/pop | `access` | ~170 |
 | Переходы и вызовы (патчи `REL32`/`ABS32` в `layout`), `add_checked`, `syscall` → `call x86_syscall_<n>` | `control` | ~100 |
 | Linux: вход `x86_start` (argv в строки гостя), подпрограммы `x86_syscall_<n>` по таблице `SYSCALLS` | `platform` | ~150 |
-| ELF64: низкая память, код+rodata, data+bss, строки, стек (страж — разрыв) | `image` | ~130 |
+| ELF64: низкая память, код+rodata, data+bss, строки, стек (страж — разрыв) | `elf` | ~130 |
 
 Роли в регистрах (решение автора 04.11.2026; слово 8 байт — полные 64-битные
 регистры, ниже их 32-битные имена): `VALUE` eax, `ERROR` edx,
@@ -40,5 +40,5 @@ ebp, `HEAP_TOP` r15d, `REGION_MARK` r12d, `ESCAPE_MARK` r13d, `STACK` rsp;
 
 UEFI — `pe` (PE32+) и `uefi` (вход и вызовы прошивки). Не сделано: `rel8`,
 символы в ELF64.
-Документация: Intel 64 and IA-32 SDM, AMD64 APM; `docs/plan/PLAN.md`;
+Документация: Intel 64 and IA-32 SDM, AMD64 APM; план — ZEP-257;
 отчёт `saltic-archive/saltic/docs/fable/2026-11-04-native-x86.md`.

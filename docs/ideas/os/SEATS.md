@@ -145,6 +145,6 @@ ESP32, ESP32-S3, Teensy 4.1, STM32H7 и RP2350 в `docs/ideas/hardware/boards` �
 
 - Экран Acer и экран Wayland на этом ноуте принимают один и тот же рисунок
   страницы. Адаптер — `адаптер реестра wayland (registry/adapters/linux/wayland/screen)`. Проверка — SalticIDE:
-  saltic-soft `soft/development/salticide/linux/main.saltic`.
+  saltic-soft `soft/development/making/salticide/linux/main.saltic`.
 - Свистка, принтера на нём и нескольких мест сразу ещё нет. Это картина, не
   готовый кабинет.
