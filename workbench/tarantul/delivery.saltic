@@ -1,0 +1,129 @@
+-- delivery — привезти пакет: копия с переписанными путями, отпечаток и место в tarantul/<имя>/.
+--
+-- Delivery — install(package, known, asker, old) -> storage.Locked: копия рядом, сверка отпечатка с замком
+--         (ChangedWithoutVersion), потом на место; папки пакета — одним mkdir
+--     same(…) -> Locked без копии: get по коммиту замка или записке папки, версия и отпечаток папки
+--         совпали; none — нужна копия
+-- Внутри: copy — один файл (пути на tarantul переписывает trails), must(code, what) — команда удалась
+
+use io
+use io.file
+use core.str
+use core.group
+use core.process
+use workbench.tarantul.packages
+use workbench.tarantul.passport
+use workbench.tarantul.storage
+use workbench.tarantul.trails
+use workbench.tarantul.stamp
+
+Delivery = Box {
+    package_ops = Packages {},
+    stamp_ops = Stamp {},
+    trails_ops = Trails {}
+
+    skill must(code, what) {
+        ((code == 0) == no) {
+            io.show("tarantul: не вышло — {what}, код {code}")
+            out error.TarantulFailed
+        }
+        out none
+    }
+
+    skill copy(from, to, known, local) {
+        drum (packages.TEXTS) {
+            @text_2 = group.get(packages.TEXTS, beat)
+            (str.ends_with(from, text_2) == yes) {
+                @text = file.read(from) rescue |err| {
+                    io.show("tarantul: не прочитан {from} ({err})")
+                    out error.TarantulFailed
+                }
+                out file.write(to, trails_ops.rewritten(text, known, local, packages.HOME))
+            }
+        }
+        @data = file.read_bytes(from) rescue |err| {
+            io.show("tarantul: не прочитан {from} ({err}) — нет файла или папки пакета")
+            out error.TarantulFailed
+        }
+        out file.write_bytes(to, data)
+    }
+
+    skill same(package, asker, old, pinned) {
+        (pinned == no) {
+            out none
+        }
+        (old) |old| {
+            ((old.version == package.version) == no) {
+                out none
+            }
+            @brought = stamp_ops.fingerprint("{packages.HOME}/{package.name}") rescue |err| {
+                ((err == error.FileMissing) == no) {
+                    out err
+                }
+                out none
+            }
+            @have = str.concat(package.origin, brought)
+            ((have == old.print) == no) {
+                out none
+            }
+
+            out storage.Locked {
+                name = package.name,
+                version = package.version,
+                source = package.root,
+                print = old.print,
+                asker = asker
+            }
+        }
+        out none
+    }
+
+    skill install(package, known, asker, old) {
+        @place = "{packages.HOME}/{package.name}"
+        @fresh = "{packages.HOME}/.{package.name}.new"
+        must(process.run(["rm", "-rf", fresh], "", []), "убрать {fresh}")
+
+        @from = package_ops.source(package.root)
+        @local = package_ops.locals(package)
+        @pairs = []
+
+        @file_2s = stamp_ops.files(from)
+        drum (file_2s) {
+            @file_2 = group.get(file_2s, beat)
+            pairs = group.add(pairs, [file_2, str.concat(fresh, str.slice(file_2, str.bytes(from), str.bytes(file_2)))])
+        }
+
+        @folders = []
+        drum (pairs) {
+            @pair_2 = group.get(pairs, beat)
+            @folder = trails_ops.parent(group.get(pair_2, 1))
+            (group.contains(folders, folder) == no) {
+                folders = group.add(folders, folder)
+            }
+        }
+        must(process.run(group.concat(["mkdir", "-p"], folders), "", []), "папки {fresh}")
+        drum (pairs) {
+            @pair = group.get(pairs, beat)
+            copy(group.get(pair, 0), group.get(pair, 1), known, local)
+        }
+
+        @print = stamp_ops.fingerprint(fresh)
+        (old) |old| {
+            (((old.version == package.version) ○ ((old.print == print) == no)) ○ (package.origin == "")) {
+                must(process.run(["rm", "-rf", fresh], "", []), "убрать {fresh}")
+                io.show("tarantul: «{package.name}» версии {package.version} изменился без новой версии — в замке {old.print}, сейчас {print}; поднимите own_version в паспорте ({package.root}/{passport.FILE}) и `just tarantul update`")
+                out error.ChangedWithoutVersion
+            }
+        }
+
+        must(process.run(["rm", "-rf", place], "", []), "убрать старый {place}")
+        must(process.run(["mv", fresh, place], "", []), "положить {place}")
+        out storage.Locked {
+            name = package.name,
+            version = package.version,
+            source = package.root,
+            print = str.concat(package.origin, print),
+            asker = asker
+        }
+    }
+}

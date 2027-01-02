@@ -1,0 +1,233 @@
+-- packages — пакеты каталога: какие есть, что внутри и кто кого зовёт.
+--
+-- Package { name, root, version, origin } — пакет каталога: origin — catalog.origin; root — папка пакета, вход —
+--     <root>/main.saltic, паспорт — <root>/passport.json (раскладка 24.12.2026)
+-- Packages — shelf() -> Catalog из MANIFEST и LOCK; source(path) — путь в каталоге;
+--     listed() -> пакеты каталогов adapter.CATALOGS; find(packages, name) -> пакет или UnknownPackage
+--     closure(names, packages) -> [[имя, кто попросил]]; needed — кого зовёт пакет, texts — его тексты
+--     declared / locals — пакет-проект: зависимости из его MANIFEST и замены путей (use <проект> — его
+--         вход, на tarantul.<имя>)
+-- HOME — папка привезённого, TEXTS — что читать как текст
+
+use io
+use io.file
+use core.str
+use core.group
+use craft.protocols.data.json.value
+use craft.protocols.mrpc
+use workbench.tarantul.versions
+use workbench.tarantul.passport
+use workbench.tarantul.catalog
+use workbench.tarantul.storage
+use workbench.tarantul.trails
+use workbench.tarantul.stamp
+use compiler.architect.adapter
+
+HOME = "tarantul"
+TEXTS = [".saltic", ".jtml", ".txt", ".md", ".json"]
+
+Package = Box {
+    name = "",
+    root = "",
+    version = "",
+    origin = ""
+}
+
+Packages = Box {
+    passport_ops = Passport {},
+    stamp_ops = Stamp {},
+    storage_ops = Storage {},
+    trails_ops = Trails {},
+    value_ops = Value {},
+    mrpc_ops = Mrpc {},
+    versions_ops = Versions {}
+
+    skill shelf() {
+        @made = Catalog {}
+        made.settle(storage_ops.json_of(storage.MANIFEST, value_ops.object([])), storage_ops.json_of(storage.LOCK, value_ops.object([])))
+        out made
+    }
+
+    skill source(path) {
+        @place = shelf()
+        out place.where(path)
+    }
+
+    skill listed() {
+        @found = []
+        drum (adapter.CATALOGS) {
+            @catalog_2 = group.get(adapter.CATALOGS, beat)
+            @where = source(catalog_2)
+            @text = file.read(where) rescue |err| {
+                io.show("tarantul: каталог {where} не прочитан ({err}) — дом Saltic задаёт SALTIC_HOME")
+                out error.NoCatalog
+            }
+
+            @line_2s = group.without(str.lines(text), "")
+            drum (line_2s) {
+                @line_2 = group.get(line_2s, beat)
+                @line = str.spaced(line_2)
+                @usable = (group.count(line) >= 2)
+                (str.starts_with(line_2, "#") == yes) {
+                    usable = no
+                }
+
+                (usable == yes) {
+                    @root = group.get(line, 1)
+                    @version = ""
+                    @card = passport_ops.read(source("{root}/{passport.FILE}")) rescue |err| { none }
+                    (card) |card| {
+                        version = passport_ops.field(card, "own_version")
+                    }
+
+                    found = group.add(found, Package {
+                        name = group.get(line, 0),
+                        root = root,
+                        version = version
+                    })
+                }
+            }
+        }
+        out found
+    }
+
+    skill find(packages, name) {
+        drum (packages) {
+            @package = group.get(packages, beat)
+            (package.name == name) {
+                out package
+            }
+        }
+        @where = str.join(adapter.CATALOGS, ", ")
+        io.show("tarantul: пакета «{name}» нет в каталогах {where}")
+        out error.UnknownPackage
+    }
+
+    skill texts(package) {
+        @all = ""
+        @paths = stamp_ops.files(source(package.root))
+        drum (paths) {
+            @path = group.get(paths, beat)
+            drum (TEXTS) {
+                @text_2 = group.get(TEXTS, beat)
+                (str.ends_with(path, text_2) == yes) {
+                    @text = file.read(path) rescue |err| { "" }
+                    all = str.concat(all, text)
+                }
+            }
+        }
+        out all
+    }
+
+    skill needed(package, packages) {
+        @own = storage_ops.json_of(source("{package.root}/{storage.MANIFEST}"), none)
+        (own) |own| {
+            out declared(package, own, packages)
+        }
+
+        @code = texts(package)
+        @found = []
+        drum (packages) {
+            @package_2 = group.get(packages, beat)
+            ((package_2.name == package.name) == no) {
+                @prefix = trails_ops.dots(package_2.root)
+                (str.contains(code, "use {prefix}") == yes) {
+                    found = group.add(found, package_2.name)
+                }
+            }
+        }
+        out found
+    }
+
+    skill declared(package, own, packages) {
+        @found = []
+        @members_2 = storage_ops.members(own, "packages")
+        drum (members_2) {
+            @member = group.get(members_2, beat)
+            @name = storage_ops.named(member)
+            @version = mrpc_ops.plain(member.value)
+
+            @wanted = find(packages, name)
+            (versions_ops.behind(wanted.version, version) == yes) {
+                io.show("tarantul: «{package.name}» просит «{name}» не ниже {version}, в каталоге {wanted.version} — каталог отстал")
+                out error.VersionMismatch
+            }
+            found = group.add(found, name)
+        }
+
+        @parts = group.without(str.split(texts(package), "use {HOME}."), "")
+        drum (group.count(parts) - 1) {
+            @after = group.get(parts, beat + 1)
+            @line = group.get(str.split(after, "\n"), 0)
+            @name = group.get(group.without(str.split(line, "."), ""), 0)
+            (group.contains(found, name) == no) {
+                io.show("tarantul: «{package.name}» зовёт «{name}» (use {HOME}.{name}…), а в его {storage.MANIFEST} такого пакета нет")
+                out error.UndeclaredPackage
+            }
+        }
+        out found
+    }
+
+    skill locals(package) {
+        @own = storage_ops.json_of(source("{package.root}/{storage.MANIFEST}"), none)
+        (own == none) {
+            out []
+        }
+
+        @pairs = []
+        @project = passport_ops.field(own, storage.PROJECT)
+        @face = "{HOME}.{package.name}"
+        pairs = group.add(pairs, ["\nuse {project}\n", "\nuse {face}\n"])
+
+        @entrys = file.list(source(package.root))
+        drum (entrys) {
+            @entry = group.get(entrys, beat)
+            @module = ""
+            (str.ends_with(entry, ".saltic") == yes) {
+                module = str.slice(entry, 0, str.bytes(entry) - 7)
+            }
+
+            ((str.contains(entry, ".") == no) ○ ((entry == HOME) == no)) {
+                module = entry
+            }
+            ((module == "") == no) {
+                @target = "{HOME}.{package.name}.{module}"
+                pairs = group.add(pairs, ["\nuse {module}\n", "\nuse {target}\n"])
+                pairs = group.add(pairs, ["\nuse {module}.", "\nuse {target}."])
+            }
+        }
+        out pairs
+    }
+
+    skill closure(names, packages) {
+        @queue = []
+        drum (names) {
+            @name = group.get(names, beat)
+            queue = group.add(queue, [name, storage.PROJECT])
+        }
+
+        @at = 0
+        drum (64) {
+            (at < group.count(queue)) {
+                @asker = group.get(group.get(queue, at), 0)
+                @have = []
+                drum (queue) {
+                    @entry = group.get(queue, beat)
+                    have = group.add(have, group.get(entry, 0))
+                }
+
+                @packages_2 = needed(find(packages, asker), packages)
+                drum (packages_2) {
+                    @package = group.get(packages_2, beat)
+                    (group.contains(have, package) == no) {
+                        io.show("tarantul: «{package}» нужен «{asker}» — привезу по зависимости")
+                        queue = group.add(queue, [package, asker])
+                        have = group.add(have, package)
+                    }
+                }
+                at = at + 1
+            }
+        }
+        out queue
+    }
+}

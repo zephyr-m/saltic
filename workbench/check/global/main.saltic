@@ -17,57 +17,24 @@
 -- Упало — хвост журнала под случаем и ошибка GlobalCheckFailed.
 -- Вместо workbench/global-check.sh и hosts.saltic (в saltic-archive/saltic/).
 --
--- Branch { name, proc, what, script, env, log, done, code, tenths, cases, steps } — ветка;
---     env — поверх своего
--- program() — вся проверка
--- Nix — один вход на всю проверку (just global-check заходит в nix develop сам; ветки
--- внутри не входят повторно — при IN_NIX_SHELL check_branches не ставит nix develop: девять разом портили
--- .git/index на незакоммиченном дереве, 28.11.2026).
--- Внутри: prep_wait — шаг подготовки со спиннером (строки — check/view/prep), scan — случаи из журнала,
---     рисунок веток — ребёнок check/screen (Screen), wait_all — живой блок, summary — итог,
---     вид — check/view/cards, кадр — check/view/live; чек картинкой и окно — у пульта
---     в софте (с 06.12.2026: язык не берёт пакеты реестра);
---     общее — workbench.check.kit
+-- Ветки — branches, подготовка — preparation
+-- program() — вся проверка: подготовка, ветки разом (wait_all — живой блок), итог (summary)
 -- GlobalCheck — хозяин навыков файла (СОП, 29.11.2026); program() создаёт его и зовёт через него
 
 use io
 use io.file
 use io.clock
 use core.str
-use core.num
 use core.time
 use core.group
 use core.process
 use workbench.check.kit
-use workbench.check.kit.without
 use workbench.check.global.view.cards
 use workbench.check.global.view.live
-use workbench.check.global.view.prep
+use workbench.check.global.branches
+use workbench.check.global.preparation
 use workbench.check.global.journal
-use bootstrap.names
 use workbench.check.global.screen
-
-WORK = ".cache/build/workbench"
-HEARTBEAT = 10
-FOREIGN_KEY = "SALTIC_FOREIGN"
-TOOLS = [["limits", "workbench/check/limits/main.saltic"], ["tests", "tests/run/main.saltic"], ["refresh", "bootstrap/refresh.saltic"], ["refresh-qemu", "bootstrap/refresh-qemu.saltic"], ["x86-encoder-golden", "workbench/check/golden/x86-encoder-golden.saltic"], ["arm64-encoder-golden", "workbench/check/golden/arm64-encoder-golden.saltic"], ["esp32", "workbench/check/esp32.saltic"], ["esp32-toolchain", "soul/toolchains/esp32/main.saltic"]]
-TESTS = [["rv32i", "all", "все тесты"], ["x86_64", "native", "все тесты"], ["x86_64", "os", "ОС"], ["x86_64", "cross", "чужие процессоры"], ["rv64", "all", "все тесты"], ["arm64", "all", "все тесты"], ["x86_64", "platforms", "платформы"], ["x86_64", "memory", "пытки памяти"]]
-GOLDEN_STEPS = [["шаг 1:", "GNU as"], ["шаг 2:", "сборка команд"], ["шаг 3:", "сверка"]]
-ESP32_STEPS = [["шаг 1:", "плата или кодировщик"], ["шаг 2:", "сборка"], ["шаг 3:", "сверка"]]
-
-Branch = Box {
-    name = "",
-    proc = "",
-    what = "",
-    script = "",
-    env = [],
-    log = "",
-    done = no,
-    code = 0,
-    tenths = 0,
-    cases = no,
-    steps = []
-}
 
 Run = Box {
     zone = 0,
@@ -80,12 +47,12 @@ Run = Box {
     view = [],
     view_base = 0
 }
+
 GlobalCheck = Box {
-    prep_ops = Prep {},
+    branch_ops = Branches {},
     journal_ops = Journal {},
     cards_ops = Cards {},
     live_ops = Live {},
-    names_ops = Names {},
     kit_ops = Kit {},
     screen_ops = Screen {}
 
@@ -99,207 +66,17 @@ GlobalCheck = Box {
         out none
     }
 
-    skill launch(branches) {
-        drum (branches) {
-            @branch = group.get(branches, beat)
-            process.run(["rm", "-f", branch.log, "{branch.log}.code"], "", [])
-
-            @wrapped = "{branch.script} > \"$0\" 2>&1; echo $? > \"$0.code\""
-            @bash = process.locate("bash")
-            process.open(bash, ["bash", "-c", wrapped, branch.log], "", no, process.environment_with(branch.env), no)
-        }
-        out branches
-    }
-
-    skill poll(branch) {
-        (branch.done == yes) {
-            out no
-        }
-        @text = file.read("{branch.log}.code") rescue |err| {
-            out no
-        }
-        @lines = group.without(str.lines(text), "")
-        (group.count(lines) == 0) {
-            out no
-        }
-
-        @code = 0
-        @digits = group.get(lines, 0)
-        drum (str.bytes(digits)) {
-            code = code * 10 + str.byte(digits, beat) - 48
-        }
-
-        branch.code = code
-        branch.done = yes
-        out yes
-    }
-
-    skill prep_wait(run, label, branches) {
-        launch(branches)
-        @started = time.now()
-        (run.look.plain == no) {
-            live_ops.see(run, cards_ops.card_line(run.look, prep_ops.prep_row(run, "run", label, "", 0)))
-        }
-
-        @ticks = 0
-        always {
-            @left = 0
-            drum (branches) {
-                @branch_2 = group.get(branches, beat)
-                poll(branch_2)
-                (branch_2.done == no) {
-                    left = left + 1
-                }
-            }
-            (left == 0) {
-                leave
-            }
-
-            process.run(["sleep", "1"], "", [])
-            ticks = ticks + 1
-            run.look.tick = run.look.tick + 1
-
-            @spent = kit_ops.tenths_since(started)
-            (run.look.plain == no) {
-                live_ops.again(run, cards_ops.card_line(run.look, prep_ops.prep_row(run, "run", label, "", spent)))
-            }
-            ((run.look.plain == yes) ○ (ticks % HEARTBEAT == 0)) {
-                @whole = spent / 10
-                io.show(cards_ops.card_line(run.look, "⏳ {label} — идёт {whole} с"))
-            }
-        }
-
-        @failed = 0
-        drum (branches) {
-            @branch = group.get(branches, beat)
-            ((branch.code == 0) == no) {
-                failed = failed + 1
-            }
-        }
-        run.failed = run.failed + failed
-        out kit_ops.tenths_since(started)
-    }
-
-    skill preparation(run) {
-        live_ops.show(run, cards_ops.card_top(run.look, "подготовка"))
-        @builds = []
-        @builder = names_ops.native_compiler()
-        drum (TOOLS) {
-            @tool = group.get(TOOLS, beat)
-            @name = group.get(tool, 0)
-            @source = group.get(tool, 1)
-            builds = group.add(builds, Branch {
-                name = name,
-                script = "\"{builder}\" {source} {WORK}/{name}.part 536870912 x86_64",
-                log = "{WORK}/build-{name}.log"
-            })
-        }
-
-        @built = prep_wait(run, "сборка проверок", builds)
-        drum (builds) {
-            @build_3 = group.get(builds, beat)
-            (build_3.code == 0) {
-                @part = "{WORK}/{build_3.name}.part"
-                names_ops.sealed_output(part, "x86_64")
-                process.run(["mv", "-f", part, "{WORK}/{build_3.name}"], "", [])
-            }
-        }
-        (run.failed > 0) {
-            prep_ops.finish_prep(run, "fail", "сборка проверок", "", built)
-            drum (builds) {
-                @build_2 = group.get(builds, beat)
-                ((build_2.code == 0) == no) {
-                    prep_ops.show_lines(run, prep_ops.failure_lines(run, build_2.log))
-                }
-            }
-            live_ops.show(run, cards_ops.card_bottom(run.look))
-            out error.GlobalCheckFailed
-        }
-        prep_ops.finish_prep(run, "ok", "сборка проверок", "", built)
-
-        @limits = Branch {
-            name = "limits",
-            script = "{WORK}/limits",
-            log = "{WORK}/limits.log"
-        }
-        prep_wait(run, "лимиты канона", [limits])
-
-        @found = file.read(limits.log) rescue |err| { "" }
-        @files = kit_ops.number_after(found, "файлов ")
-        @known = kit_ops.number_after(found, "нарушений ")
-        @fresh = kit_ops.number_after(found, "новых ")
-
-        @grown = kit_ops.number_after(found, "выросших ")
-        @counts = "новых {fresh} · известных {known} · файлов {files}"
-        ((str.bytes(grown) > 0) ○ ((grown == "0") == no)) {
-            counts = "{counts} · выросших {grown}"
-        }
-
-        @long = kit_ops.number_after(found, "длинных шапок ")
-        ((str.bytes(long) > 0) ○ ((long == "0") == no)) {
-            counts = "{counts} · длинных шапок {long}"
-        }
-        ((limits.code == 0) == no) {
-            prep_ops.finish_prep(run, "fail", "лимиты канона", counts, 0)
-            prep_ops.show_failure(run, limits.log)
-            out error.GlobalCheckFailed
-        }
-        prep_ops.finish_prep(run, "ok", "лимиты канона", counts, 0)
-
-        @refresh = Branch {
-            name = "refresh",
-            script = "{WORK}/refresh \"\"",
-            env = ["SALTIC_STAMPED=1"],
-            log = "{WORK}/refresh.log"
-        }
-        @spent = prep_wait(run, "самосборка", [refresh])
-        ((refresh.code == 0) == no) {
-            prep_ops.finish_prep(run, "fail", "самосборка", "", spent)
-            prep_ops.show_failure(run, refresh.log)
-            out error.GlobalCheckFailed
-        }
-
-        @text = file.read(refresh.log) rescue |err| { "" }
-        @seconds = kit_ops.number_after(text, "новый компилятор собрал себя за ")
-        @memory = kit_ops.number_after(text, "память самосборки ")
-        @bytes = num.grouped(kit_ops.size(names_ops.bootstrap_compiler()))
-
-        @was_seconds = kit_ops.remembered("{WORK}/self-build-seconds", seconds)
-        @was_memory = kit_ops.remembered("{WORK}/self-build-memory", memory)
-        @was_bytes = kit_ops.remembered("{WORK}/self-build-size", bytes)
-        prep_ops.finish_prep(run, "ok", "самосборка", "{seconds} с · {memory} МБ · {bytes} байт", 0)
-
-        @same = yes
-        ((was_seconds == seconds) == no) {
-            same = no
-        }
-        ((was_memory == memory) == no) {
-            same = no
-        }
-        ((was_bytes == bytes) == no) {
-            same = no
-        }
-
-        (same == no) {
-            @before = cards_ops.paint(run.look, cards.GRAY, "было {was_seconds} с · {was_memory} МБ · {was_bytes} байт")
-            live_ops.show(run, cards_ops.card_line(run.look, "                    {before}"))
-        }
-        live_ops.show(run, cards_ops.card_line(run.look, cards_ops.compilers_row(run.look, text)))
-        live_ops.show(run, cards_ops.card_bottom(run.look))
-        out none
-    }
-
-    skill wait_all(run, branches) {
+    skill wait_all(run, batch) {
         live_ops.arm(run)
         @started = time.now()
         @ticks = 0
         always {
             @now = kit_ops.tenths_since(started)
             @left = []
-            drum (branches) {
-                @branch = group.get(branches, beat)
+            drum (batch) {
+                @branch = group.get(batch, beat)
                 journal_ops.scan(branch, now)
-                (poll(branch) == yes) {
+                (branch_ops.poll(branch) == yes) {
                     branch.tenths = now
                     ((branch.code == 0) == no) {
                         run.failed = run.failed + 1
@@ -317,7 +94,7 @@ GlobalCheck = Box {
             }
 
             (run.look.plain == no) {
-                screen_ops.live_block(run, branches, now)
+                screen_ops.live_block(run, batch, now)
             }
             (group.count(left) == 0) {
                 leave
@@ -326,14 +103,14 @@ GlobalCheck = Box {
             process.run(["sleep", "1"], "", [])
             ticks = ticks + 1
             run.look.tick = run.look.tick + 1
-            ((run.look.plain == yes) ○ (ticks % HEARTBEAT == 0)) {
+            ((run.look.plain == yes) ○ (ticks % preparation.HEARTBEAT == 0)) {
                 @whole = kit_ops.tenths_since(started) / 10
                 @running = str.join(left, ", ")
                 io.show("⏳ идут ({whole} с): {running}")
             }
         }
 
-        @rows = screen_ops.block(run, branches, 0, yes)
+        @rows = screen_ops.block(run, batch, 0, yes)
         pick {
             (run.look.plain == no) {
                 live_ops.draw(run, rows)
@@ -346,121 +123,7 @@ GlobalCheck = Box {
             }
         }
         run.kept = group.concat(run.kept, rows)
-        out branches
-    }
-
-    skill nix_entry() {
-        @shelled = yes
-        process.variable("IN_NIX_SHELL") rescue |err| {
-            shelled = no
-        }
-        (shelled == yes) {
-            out ""
-        }
-
-        @without_ops = Without {}
-        @shell = ""
-        (without_ops.dropped("rv64") == yes) {
-            shell = ".#without-riscv "
-        }
-        out "nix --extra-experimental-features \"nix-command flakes\" develop {shell}--command "
-    }
-
-    skill check_branches() {
-        @result = []
-        @without_ops = Without {}
-        @nix = nix_entry()
-
-        @foreign = yes
-        process.variable(FOREIGN_KEY) rescue |err| {
-            foreign = no
-        }
-
-        drum (TESTS) {
-            @test = group.get(TESTS, beat)
-            @host = group.get(test, 0)
-            @suites = group.get(test, 1)
-
-            @proc = host
-            @home = no
-            (host == "x86_64") {
-                proc = "x86-64"
-                home = yes
-            }
-            ((suites == "cross") ○○ (suites == "platforms")) {
-                home = no
-            }
-
-            @script = "{nix}{WORK}/tests {suites}"
-            @env = ["SALTIC_TEST_HOST={host}", "SALTIC_STAMPED=1"]
-            @wanted = ((foreign == yes) ○○ (home == yes))
-            (wanted ○ (without_ops.dropped(host) == no)) {
-                result = group.add(result, Branch {
-                    name = "{proc} {suites}",
-                    proc = proc,
-                    what = group.get(test, 2),
-                    script = script,
-                    env = env,
-                    log = "{WORK}/check-{host}-{suites}.log",
-                    cases = yes
-                })
-            }
-        }
-        @entries = []
-        (foreign == yes) {
-            entries = without_ops.kept_hosts(["rv64", "arm64"])
-        }
-        drum (entries) {
-            @entry = group.get(entries, beat)
-            result = group.add(result, Branch {
-                name = "{entry} самосборка",
-                proc = entry,
-                what = "самосборка",
-                script = "{WORK}/refresh-qemu {entry} \"\"",
-                env = ["SALTIC_STAMPED=1"],
-                log = "{WORK}/check-{entry}-self.log",
-                steps = journal_ops.self_steps(entry)
-            })
-        }
-
-        result = group.add(result, Branch {
-            name = "x86-64 кодировщик",
-            proc = "x86-64",
-            what = "кодировщик",
-            script = "{WORK}/x86-encoder-golden \"\"",
-            env = ["SALTIC_STAMPED=1"],
-            log = "{WORK}/check-x86-golden.log",
-            steps = journal_ops.steps_of(GOLDEN_STEPS)
-        })
-        result = group.add(result, Branch {
-            name = "arm64 кодировщик",
-            proc = "arm64",
-            what = "кодировщик",
-            script = "{WORK}/arm64-encoder-golden \"\"",
-            env = ["SALTIC_STAMPED=1"],
-            log = "{WORK}/check-arm64-golden.log",
-            steps = journal_ops.steps_of(GOLDEN_STEPS)
-        })
-        result = group.add(result, Branch {
-            name = "esp32 плата",
-            proc = "esp32",
-            what = "плата или кодировщик",
-            script = "{WORK}/esp32",
-            env = ["SALTIC_STAMPED=1"],
-            log = "{WORK}/check-esp32.log",
-            steps = journal_ops.steps_of(ESP32_STEPS)
-        })
-        result = group.add(result, Branch {
-            name = "wasm WASI",
-            proc = "wasm",
-            what = "под Node",
-            script = "{nix}{WORK}/tests wasm",
-            env = ["SALTIC_TEST_HOST=x86_64", "SALTIC_STAMPED=1"],
-            log = "{WORK}/check-wasm.log",
-            cases = yes
-        })
-
-        out result
+        out batch
     }
 
     skill summary(run, done) {
@@ -510,6 +173,9 @@ program() {
     @live_ops = Live {}
     @cards_ops = Cards {}
     @global_check_tool = GlobalCheck {}
+
+    @branch_ops = Branches {}
+    @preparation_ops = Preparation {}
     @run = Run {}
 
     run.zone = clock.zone()
@@ -519,9 +185,9 @@ program() {
         run.screen = cards_ops.screen_rows()
     }
 
-    process.run(["mkdir", "-p", WORK], "", [])
+    process.run(["mkdir", "-p", branches.WORK], "", [])
     global_check_tool.show_logo(run)
-    @prepared = global_check_tool.preparation(run) rescue |err| {
+    @prepared = preparation_ops.prepare(run) rescue |err| {
         io.show("  подготовка упала: {err}")
         run.failed = run.failed + 1
         live_ops.finish(run)
@@ -531,7 +197,7 @@ program() {
         live_ops.show(run, "")
     }
 
-    @done = global_check_tool.wait_all(run, global_check_tool.launch(global_check_tool.check_branches()))
+    @done = global_check_tool.wait_all(run, branch_ops.launch(branch_ops.check_branches()))
     global_check_tool.summary(run, done)
     live_ops.finish(run)
 

@@ -20,351 +20,34 @@
 -- Saltic (SALTIC_HOME, как selfhost.architect). Версия в MANIFEST — минимум (versions).
 -- Каталог-папка — только get: пакеты в разработке по имени и страж реестра (catalog); update с ней — UpdateFromFolder; что приехало из папки — записка storage.NOTE; проверки — checks/.
 --
--- Package { name, root, version, origin } — пакет каталога: origin — catalog.origin; root — папка пакета, вход —
---     <root>/main.saltic, паспорт — <root>/passport.json (раскладка 24.12.2026)
 -- program(command) — get, update, list или check; навыки ниже — у хозяина Tarantul (СОП)
--- Tarantul: shelf() -> Catalog из MANIFEST и LOCK; source(path) — путь в каталоге;
---     listed / find — пакеты каталога; install(package, packages, asker, old) -> storage.Locked;
---     same(…) -> Locked без копии: get по коммиту замка или записке папки, версия и отпечаток папки
---     совпали (иначе копия); папки пакета — одним mkdir; stamp.отпечаток — ребёнок stamp; closure(names,
---     packages) -> [[имя, кто попросил]]; MANIFEST и LOCK на диске — ребёнок storage;
---     copy — пути на tarantul (переписывает ребёнок trails); declared / locals — пакет-проект (use <проект> — его вход, на tarantul.<имя>)
+-- Tarantul: fetch(fresh) — привезти: settled — версии по MANIFEST и замку (lagging — замок отстал), brought —
+--         по очереди привезти или оставить; list(), check(), ignored() — строка в .gitignore
+-- Пакеты каталога и кто кого зовёт — packages, копия и место — delivery; MANIFEST и LOCK на диске — storage
 
 use io
 use io.file
 use core.str
-use core.num
 use core.group
 use core.process
-use craft.protocols.data.json
-use craft.protocols.data.json.value
-use craft.protocols.data.json.reader
-use craft.protocols.mrpc
-use craft.text.utf8
 use workbench.tarantul.versions
 use workbench.tarantul.passport
 use workbench.tarantul.catalog
 use workbench.tarantul.storage
-use workbench.tarantul.trails
 use workbench.tarantul.stamp
-use compiler.architect.adapter
+use workbench.tarantul.packages
+use workbench.tarantul.delivery
 
-MANIFEST = storage.MANIFEST
 LOCK = storage.LOCK
-HOME = "tarantul"
 IGNORE = ".gitignore"
 IGNORED = "/tarantul/"
-TEXTS = [".saltic", ".jtml", ".txt", ".md", ".json"]
-PROJECT = storage.PROJECT
 
-Package = Box {
-    name = "",
-    root = "",
-    version = "",
-    origin = ""
-}
 Tarantul = Box {
-    passport_ops = Passport {},
+    package_ops = Packages {},
+    delivery_ops = Delivery {},
     stamp_ops = Stamp {},
     storage_ops = Storage {},
-    trails_ops = Trails {},
-    value_ops = Value {},
-    mrpc_ops = Mrpc {},
     versions_ops = Versions {}
-
-    skill shelf() {
-        @made = Catalog {}
-        made.settle(storage_ops.json_of(MANIFEST, value_ops.object([])), storage_ops.json_of(LOCK, value_ops.object([])))
-        out made
-    }
-
-    skill source(path) {
-        @place = shelf()
-        out place.where(path)
-    }
-
-    skill must(code, what) {
-        ((code == 0) == no) {
-            io.show("tarantul: не вышло — {what}, код {code}")
-            out error.TarantulFailed
-        }
-        out none
-    }
-
-    skill listed() {
-        @found = []
-        drum (adapter.CATALOGS) {
-            @catalog_2 = group.get(adapter.CATALOGS, beat)
-            @where = source(catalog_2)
-            @text = file.read(where) rescue |err| {
-                io.show("tarantul: каталог {where} не прочитан ({err}) — дом Saltic задаёт SALTIC_HOME")
-                out error.NoCatalog
-            }
-
-            @line_2s = group.without(str.lines(text), "")
-            drum (line_2s) {
-                @line_2 = group.get(line_2s, beat)
-                @line = str.spaced(line_2)
-                @usable = (group.count(line) >= 2)
-                (str.starts_with(line_2, "#") == yes) {
-                    usable = no
-                }
-
-                (usable == yes) {
-                    @root = group.get(line, 1)
-                    @version = ""
-                    @card = passport_ops.read(source("{root}/{passport.FILE}")) rescue |err| { none }
-                    (card) |card| {
-                        version = passport_ops.field(card, "own_version")
-                    }
-
-                    found = group.add(found, Package {
-                        name = group.get(line, 0),
-                        root = root,
-                        version = version
-                    })
-                }
-            }
-        }
-        out found
-    }
-
-    skill find(packages, name) {
-        drum (packages) {
-            @package = group.get(packages, beat)
-            (package.name == name) {
-                out package
-            }
-        }
-        @where = str.join(adapter.CATALOGS, ", ")
-        io.show("tarantul: пакета «{name}» нет в каталогах {where}")
-        out error.UnknownPackage
-    }
-
-    skill texts(package) {
-        @all = ""
-        @paths = stamp_ops.files(source(package.root))
-        drum (paths) {
-            @path = group.get(paths, beat)
-            drum (TEXTS) {
-                @text_2 = group.get(TEXTS, beat)
-                (str.ends_with(path, text_2) == yes) {
-                    @text = file.read(path) rescue |err| { "" }
-                    all = str.concat(all, text)
-                }
-            }
-        }
-        out all
-    }
-
-    skill needed(package, packages) {
-        @own = storage_ops.json_of(source("{package.root}/{MANIFEST}"), none)
-        (own) |own| {
-            out declared(package, own, packages)
-        }
-
-        @code = texts(package)
-        @found = []
-        drum (packages) {
-            @package_2 = group.get(packages, beat)
-            ((package_2.name == package.name) == no) {
-                @prefix = trails_ops.dots(package_2.root)
-                (str.contains(code, "use {prefix}") == yes) {
-                    found = group.add(found, package_2.name)
-                }
-            }
-        }
-        out found
-    }
-
-    skill declared(package, own, packages) {
-        @found = []
-        @members_2 = storage_ops.members(own, "packages")
-        drum (members_2) {
-            @member = group.get(members_2, beat)
-            @name = storage_ops.named(member)
-            @version = mrpc_ops.plain(member.value)
-
-            @wanted = find(packages, name)
-            (versions_ops.behind(wanted.version, version) == yes) {
-                io.show("tarantul: «{package.name}» просит «{name}» не ниже {version}, в каталоге {wanted.version} — каталог отстал")
-                out error.VersionMismatch
-            }
-            found = group.add(found, name)
-        }
-
-        @parts = group.without(str.split(texts(package), "use {HOME}."), "")
-        drum (group.count(parts) - 1) {
-            @after = group.get(parts, beat + 1)
-            @line = group.get(str.split(after, "\n"), 0)
-            @name = group.get(group.without(str.split(line, "."), ""), 0)
-            (group.contains(found, name) == no) {
-                io.show("tarantul: «{package.name}» зовёт «{name}» (use {HOME}.{name}…), а в его {MANIFEST} такого пакета нет")
-                out error.UndeclaredPackage
-            }
-        }
-        out found
-    }
-
-    skill locals(package) {
-        @own = storage_ops.json_of(source("{package.root}/{MANIFEST}"), none)
-        (own == none) {
-            out []
-        }
-
-        @pairs = []
-        @project = passport_ops.field(own, PROJECT)
-        @face = "{HOME}.{package.name}"
-        pairs = group.add(pairs, ["\nuse {project}\n", "\nuse {face}\n"])
-
-        @entrys = file.list(source(package.root))
-        drum (entrys) {
-            @entry = group.get(entrys, beat)
-            @module = ""
-            (str.ends_with(entry, ".saltic") == yes) {
-                module = str.slice(entry, 0, str.bytes(entry) - 7)
-            }
-
-            ((str.contains(entry, ".") == no) ○ ((entry == HOME) == no)) {
-                module = entry
-            }
-            ((module == "") == no) {
-                @target = "{HOME}.{package.name}.{module}"
-                pairs = group.add(pairs, ["\nuse {module}\n", "\nuse {target}\n"])
-                pairs = group.add(pairs, ["\nuse {module}.", "\nuse {target}."])
-            }
-        }
-        out pairs
-    }
-
-    skill closure(names, packages) {
-        @queue = []
-        drum (names) {
-            @name = group.get(names, beat)
-            queue = group.add(queue, [name, PROJECT])
-        }
-
-        @at = 0
-        drum (64) {
-            (at < group.count(queue)) {
-                @asker = group.get(group.get(queue, at), 0)
-                @have = []
-                drum (queue) {
-                    @entry = group.get(queue, beat)
-                    have = group.add(have, group.get(entry, 0))
-                }
-
-                @packages_2 = needed(find(packages, asker), packages)
-                drum (packages_2) {
-                    @package = group.get(packages_2, beat)
-                    (group.contains(have, package) == no) {
-                        io.show("tarantul: «{package}» нужен «{asker}» — привезу по зависимости")
-                        queue = group.add(queue, [package, asker])
-                        have = group.add(have, package)
-                    }
-                }
-                at = at + 1
-            }
-        }
-        out queue
-    }
-
-    skill copy(from, to, packages, local) {
-        drum (TEXTS) {
-            @text_2 = group.get(TEXTS, beat)
-            (str.ends_with(from, text_2) == yes) {
-                @text = file.read(from) rescue |err| {
-                    io.show("tarantul: не прочитан {from} ({err})")
-                    out error.TarantulFailed
-                }
-                out file.write(to, trails_ops.rewritten(text, packages, local, HOME))
-            }
-        }
-        @data = file.read_bytes(from) rescue |err| {
-            io.show("tarantul: не прочитан {from} ({err}) — нет файла или папки пакета")
-            out error.TarantulFailed
-        }
-        out file.write_bytes(to, data)
-    }
-
-    skill same(package, asker, old, pinned) {
-        (pinned == no) {
-            out none
-        }
-        (old) |old| {
-            ((old.version == package.version) == no) {
-                out none
-            }
-            @brought = stamp_ops.fingerprint("{HOME}/{package.name}") rescue |err| {
-                ((err == error.FileMissing) == no) {
-                    out err
-                }
-                out none
-            }
-            @have = str.concat(package.origin, brought)
-            ((have == old.print) == no) {
-                out none
-            }
-
-            out storage.Locked {
-                name = package.name,
-                version = package.version,
-                source = package.root,
-                print = old.print,
-                asker = asker
-            }
-        }
-        out none
-    }
-
-    skill install(package, packages, asker, old) {
-        @place = "{HOME}/{package.name}"
-        @fresh = "{HOME}/.{package.name}.new"
-        must(process.run(["rm", "-rf", fresh], "", []), "убрать {fresh}")
-
-        @from = source(package.root)
-        @local = locals(package)
-        @pairs = []
-
-        @file_2s = stamp_ops.files(from)
-        drum (file_2s) {
-            @file_2 = group.get(file_2s, beat)
-            pairs = group.add(pairs, [file_2, str.concat(fresh, str.slice(file_2, str.bytes(from), str.bytes(file_2)))])
-        }
-
-        @folders = []
-        drum (pairs) {
-            @pair_2 = group.get(pairs, beat)
-            @folder = trails_ops.parent(group.get(pair_2, 1))
-            (group.contains(folders, folder) == no) {
-                folders = group.add(folders, folder)
-            }
-        }
-        must(process.run(group.concat(["mkdir", "-p"], folders), "", []), "папки {fresh}")
-        drum (pairs) {
-            @pair = group.get(pairs, beat)
-            copy(group.get(pair, 0), group.get(pair, 1), packages, local)
-        }
-
-        @print = stamp_ops.fingerprint(fresh)
-        (old) |old| {
-            (((old.version == package.version) ○ ((old.print == print) == no)) ○ (package.origin == "")) {
-                must(process.run(["rm", "-rf", fresh], "", []), "убрать {fresh}")
-                io.show("tarantul: «{package.name}» версии {package.version} изменился без новой версии — в замке {old.print}, сейчас {print}; поднимите own_version в паспорте ({package.root}/{passport.FILE}) и `just tarantul update`")
-                out error.ChangedWithoutVersion
-            }
-        }
-
-        must(process.run(["rm", "-rf", place], "", []), "убрать старый {place}")
-        must(process.run(["mv", fresh, place], "", []), "положить {place}")
-        out storage.Locked {
-            name = package.name,
-            version = package.version,
-            source = package.root,
-            print = str.concat(package.origin, print),
-            asker = asker
-        }
-    }
 
     skill ignored() {
         @text = file.read(IGNORE) rescue |err| { "" }
@@ -380,101 +63,118 @@ Tarantul = Box {
         ((str.bytes(text) > 0) ○ (str.ends_with(text, "\n") == no)) {
             tail = "\n"
         }
-        file.write(IGNORE, "{text}{tail}# пакеты, которые привёз tarantul (по {MANIFEST}) — у каждого проекта свои\n{IGNORED}\n")
+        file.write(IGNORE, "{text}{tail}# пакеты, которые привёз tarantul (по {storage.MANIFEST}) — у каждого проекта свои\n{IGNORED}\n")
         out io.show("tarantul: дописала {IGNORED} в {IGNORE} — привезённое в git не уходит")
     }
 
     skill fetch(fresh) {
-        @place = shelf()
+        @place = package_ops.shelf()
         (((place.local == "") == no) ○ (fresh == yes)) {
-            io.show("tarantul: update — только с каталога GitHub: папка {place.local} ({catalog.LOCAL}) не пишет замок, {MANIFEST} разойдётся с {LOCK}")
+            io.show("tarantul: update — только с каталога GitHub: папка {place.local} ({catalog.LOCAL}) не пишет замок, {storage.MANIFEST} разойдётся с {LOCK}")
             out error.UpdateFromFolder
         }
         place.bring(fresh)
 
-        @packages = place.checked(listed())
-        @wanted = storage_ops.manifest()
+        @known = place.checked(package_ops.listed())
         @previous = storage_ops.locks(LOCK)
         (fresh == yes) {
             previous = []
         }
 
-        @notes = storage_ops.locks(storage.NOTE)
+        @kept = settled(place, known, previous, fresh)
         @names = []
+        drum (kept) {
+            names = group.add(names, group.get(group.get(kept, beat), 0))
+        }
+
+        @queue = package_ops.closure(names, known)
+        @made = brought(place, known, previous, queue, fresh)
+        storage_ops.save_lock(group.get(made, 0), place)
+        (fresh == yes) {
+            storage_ops.save_manifest(kept, place)
+            io.show("tarantul: {storage.MANIFEST} — версии каталога")
+        }
+
+        ignored()
+        @total = group.count(queue)
+        @copied = group.get(made, 1)
+        out io.show("tarantul: {total} в {packages.HOME}/ (привезено заново {copied}, остальные на месте), замок — {LOCK}")
+    }
+
+    skill settled(place, known, previous, fresh) {
         @kept = []
+        @wanted = storage_ops.manifest()
         drum (wanted) {
             @entry = group.get(wanted, beat)
             @name = group.get(entry, 0)
             @version = group.get(entry, 1)
 
-            @package = find(packages, name)
+            @package = package_ops.find(known, name)
             (fresh == yes) {
                 version = package.version
             }
-            @old = storage_ops.locked(previous, name)
-            (old) |old| {
-                (versions_ops.behind(old.version, version) == yes) {
-                    pick {
-                        (place.mine(package.root) == yes) {
-                            io.show("tarantul: «{name}» — в {MANIFEST} не ниже {version}, в замке {old.version}; с папкой замок не пишу — после пуша реестра `just tarantul update` с каталога GitHub")
-                        }
-                        {
-                            io.show("tarantul: «{name}» — в {MANIFEST} не ниже {version}, в замке {old.version}; `just tarantul update` возьмёт версии каталога (или верните закрепление к {old.version})")
-                            out error.VersionMismatch
-                        }
-                    }
-                }
-            }
+            lagging(place, package, storage_ops.locked(previous, name), version)
 
             (versions_ops.behind(package.version, version) == yes) {
                 io.show("tarantul: «{name}» — нужна не ниже {version}, в каталоге {package.version} ({package.root}/{passport.FILE}); каталог отстал")
                 out error.VersionMismatch
             }
-            names = group.add(names, name)
             kept = group.add(kept, [name, version])
         }
+        out kept
+    }
 
-        @queue = closure(names, packages)
+    skill lagging(place, package, old, version) {
+        (old == none) {
+            out none
+        }
+        (versions_ops.behind(old.version, version) == no) {
+            out none
+        }
+
+        (place.mine(package.root) == yes) {
+            out io.show("tarantul: «{package.name}» — в {storage.MANIFEST} не ниже {version}, в замке {old.version}; с папкой замок не пишу — после пуша реестра `just tarantul update` с каталога GitHub")
+        }
+        io.show("tarantul: «{package.name}» — в {storage.MANIFEST} не ниже {version}, в замке {old.version}; `just tarantul update` возьмёт версии каталога (или верните закрепление к {old.version})")
+        out error.VersionMismatch
+    }
+
+    skill brought(place, known, previous, queue, fresh) {
+        @notes = storage_ops.locks(storage.NOTE)
         @total = group.count(queue)
-
         @made = []
         @copied = 0
+
+        @pinned = no
+        (((fresh == no) ○ ((place.commit == "") == no)) ○○ ((place.local == "") == no)) {
+            pinned = yes
+        }
         drum (total) {
             @name = group.get(group.get(queue, beat), 0)
-            @package = find(packages, name)
+            @asker = group.get(group.get(queue, beat), 1)
+            @package = package_ops.find(known, name)
             package.origin = place.origin(package.root)
 
-            @number = beat + 1
-            @pinned = no
-            (((fresh == no) ○ ((place.commit == "") == no)) ○○ ((place.local == "") == no)) {
-                pinned = yes
-            }
-
-            @asker = group.get(group.get(queue, beat), 1)
             @old = storage_ops.locked(previous, name)
             ((package.origin == "") == no) {
                 old = storage_ops.locked(notes, name)
             }
 
-            @ready = same(package, asker, old, pinned)
+            @number = beat + 1
+            @told = "tarantul: {number}/{total} {name} {package.version} ← {package.root}"
+
+            @ready = delivery_ops.same(package, asker, old, pinned)
             (ready) |ready| {
                 made = group.add(made, ready)
-                io.show("tarantul: {number}/{total} {name} {package.version} ← {package.root} — на месте")
+                io.show("{told} — на месте")
             }
             (ready == none) {
                 copied = copied + 1
-                io.show("tarantul: {number}/{total} {name} {package.version} ← {package.root} — привожу")
-                made = group.add(made, install(package, packages, asker, old))
+                io.show("{told} — привожу")
+                made = group.add(made, delivery_ops.install(package, known, asker, old))
             }
         }
-        storage_ops.save_lock(made, place)
-
-        (fresh == yes) {
-            storage_ops.save_manifest(kept, place)
-            io.show("tarantul: {MANIFEST} — версии каталога")
-        }
-        ignored()
-        out io.show("tarantul: {total} в {HOME}/ (привезено заново {copied}, остальные на месте), замок — {LOCK}")
+        out [made, copied]
     }
 
     skill list() {
@@ -484,10 +184,10 @@ Tarantul = Box {
 
         drum (entries) {
             @entry = group.get(entries, beat)
-            @have = stamp_ops.fingerprint("{HOME}/{entry.name}") rescue |err| { "не прочитано — {err}" }
+            @have = stamp_ops.fingerprint("{packages.HOME}/{entry.name}") rescue |err| { "не прочитано — {err}" }
 
             @why = "для проекта"
-            ((entry.asker == PROJECT) == no) {
+            ((entry.asker == storage.PROJECT) == no) {
                 why = "по зависимости «{entry.asker}»"
             }
             io.show("  {entry.name} {entry.version} — {why}, откуда {entry.source}, {have}")
@@ -498,7 +198,7 @@ Tarantul = Box {
     skill check() {
         @entries = storage_ops.locks(LOCK)
         @problems = 0
-        @place = shelf()
+        @place = package_ops.shelf()
         ((place.from == "") == no) {
             @copied = process.capture(["git", "-C", place.folder, "rev-parse", "HEAD"], "", []) rescue |err| { process.Capture {
                 code = 1
@@ -528,14 +228,14 @@ Tarantul = Box {
             }
             (old) |old| {
                 ((old.version == version) == no) {
-                    io.show("  {name}: в {MANIFEST} {version}, в замке {old.version}")
+                    io.show("  {name}: в {storage.MANIFEST} {version}, в замке {old.version}")
                     problems = problems + 1
                 }
             }
         }
         drum (entries) {
             @entry = group.get(entries, beat)
-            @have = stamp_ops.fingerprint("{HOME}/{entry.name}") rescue |err| { "не прочитано — {err}" }
+            @have = stamp_ops.fingerprint("{packages.HOME}/{entry.name}") rescue |err| { "не прочитано — {err}" }
             pick {
                 ((have == entry.print) == no) {
                     io.show("  {entry.name}: в замке {entry.print}, привезено {have} — just tarantul")
@@ -571,6 +271,6 @@ program(command) {
             out tarantul_tool.check()
         }
     }
-    io.show("tarantul: команды — get (привезти по {MANIFEST} и {LOCK}), update (версии каталога), list (что есть), check (всё ли на месте)")
+    io.show("tarantul: команды — get (привезти по {storage.MANIFEST} и {LOCK}), update (версии каталога), list (что есть), check (всё ли на месте)")
     out error.UnknownCommand
 }
