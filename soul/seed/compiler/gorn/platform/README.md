@@ -18,6 +18,7 @@ ACTIONS — имена действий: write(fd, ptr, len) -> написано
     группа "ИМЯ=значение", всё окружение ребёнка, input — ещё труба на ввод:
     input_end() -> её пишущий конец, write(fd, text) -> none;
     log_open() -> fd журнала ошибок ~/.local/state/<программа>/yamatakudasai.log на дозапись (linux);
+    log_repeated(fd, text) -> который это повтор записи подряд, 0 — новая; log_written(fd) — запись дописана (linux/log);
     read_line() -> строка ввода без «\n»; File — конец ввода (linux/input);
     stack(bytes) -> адрес верха своего стека программы на bytes байт (linux: mmap);
     нет такого (NotSupported) — программа остаётся на стеке входа без стража;

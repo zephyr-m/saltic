@@ -1,0 +1,173 @@
+-- repeats — повторы в журнале ошибок Linux: та же запись подряд не пишется заново, а сворачивается в
+-- строку со счётом. Строка обновляется на месте: прежняя отрезается от файла (ftruncate), новая
+-- дописывается, — поэтому счёт в журнале верный и тогда, когда программу убили.
+-- Повтор — только если текст тот же и конец файла там, где его оставила эта программа: вторая копия
+-- программы или отчёт об аварии что-то дописали — запись пишется целиком, чужое не отрезается.
+--
+-- LogRepeats: append(billet) — emit_repeated — rt_platform_log_repeated(VALUE = fd, ERROR = текст) ->
+--     который это повтор (число с тегом; 0 — запись новая, её текст запомнен); emit_end_kept —
+--     rt_platform_log_written(VALUE = fd) — запомнить конец файла после записи
+-- Внутри: cut_line(billet, fresh) — конец файла свой, прежняя строка счёта отрезана, иначе — на fresh;
+--     remember(billet) — копия текста в SEEN (длиннее SEEN_ROOM или пустой — повтором не считается)
+-- Кадр — слоты lseek из file.content (READ_OFFSET, READ_FD), TEXT — текст записи
+
+use core.system
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.backend.cell
+use compiler.gorn.backend.runtime.numbers
+use compiler.gorn.machine.wide
+use compiler.gorn.platform
+use platforms.linux.file.content
+use platforms.linux.process
+
+SEEN = "saltic_log_seen"
+TIMES = "saltic_log_times"
+ENTRY_END = "saltic_log_entry_end"
+LAST_END = "saltic_log_last_end"
+SEEN_ROOM = 8192
+TEXT = 0
+FRAME = 8
+
+LogRepeats = Box {
+    calls = Process {},
+    seeking = Content {},
+    cell_kit = Cell {},
+    wide_kit = Wide {}
+
+    skill append(billet) {
+        emit_repeated(billet)
+        emit_end_kept(billet)
+        append_places(billet)
+        out none
+    }
+
+    skill emit_repeated(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @fresh = billet.fresh_label("log_fresh")
+
+        executor.label(platform.LOG_REPEATED)
+        calls.enter(billet, FRAME)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * content.READ_FD)
+        executor.store(backend.ERROR, backend.STACK, words.bytes * TEXT)
+
+        executor.and_immediate(backend.SCRATCH0, backend.ERROR, abi.PAYLOAD_MASK)
+        executor.load(backend.SCRATCH0, backend.SCRATCH0, words.payload)
+        executor.branch_zero(backend.SCRATCH0, fresh)
+
+        executor.move(backend.VALUE, backend.ERROR)
+        executor.load_address(backend.ERROR, SEEN, 0)
+        executor.or_immediate(backend.ERROR, backend.ERROR, abi.TAG_STRING)
+        executor.call(numbers.EQUAL)
+
+        executor.load_immediate(backend.SCRATCH0, abi.NO)
+        executor.branch_equal(backend.VALUE, backend.SCRATCH0, fresh)
+        cut_line(billet, fresh)
+
+        cell_kit.cell_bump(executor, backend.SCRATCH0, TIMES, backend.VALUE, abi.TAG_SCALE)
+        calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
+
+        executor.label(fresh)
+        remember(billet)
+        executor.load_immediate(backend.VALUE, 0)
+        cell_kit.cell_store(executor, backend.VALUE, backend.SCRATCH0, TIMES)
+
+        calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
+        out none
+    }
+
+    skill cut_line(billet, fresh) {
+        @executor = billet.executor
+        @words = billet.words
+
+        seeking.emit_seek(billet, content.SEEK_END, fresh)
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, LAST_END)
+        executor.branch_not_equal(backend.VALUE, backend.SCRATCH0, fresh)
+
+        executor.load(backend.VALUE, backend.STACK, words.bytes * content.READ_FD)
+        cell_kit.cell_load(executor, backend.ERROR, backend.ERROR, ENTRY_END)
+        executor.load_immediate(backend.ARG2, 0)
+
+        executor.syscall(system.SYSCALL_FTRUNCATE)
+        executor.branch_negative(backend.VALUE, fresh)
+        out none
+    }
+
+    skill remember(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @next = billet.fresh_label("log_seen_next")
+        @done = billet.fresh_label("log_seen_done")
+
+        executor.load_address(backend.SCRATCH1, SEEN, 0)
+        executor.store_zero(backend.SCRATCH1, words.payload)
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * TEXT)
+        executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.PAYLOAD_MASK)
+
+        executor.load(backend.SCRATCH2, backend.SCRATCH0, words.payload)
+        executor.load_immediate(backend.SCRATCH3, SEEN_ROOM)
+        executor.branch_less_unsigned(backend.SCRATCH3, backend.SCRATCH2, done)
+        executor.store(backend.SCRATCH2, backend.SCRATCH1, words.payload)
+
+        executor.label(next)
+        executor.branch_zero(backend.SCRATCH2, done)
+        executor.load_byte(backend.SCRATCH3, backend.SCRATCH0, words.payload + words.string_data)
+        executor.store_byte(backend.SCRATCH3, backend.SCRATCH1, words.payload + words.string_data)
+
+        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, 1)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
+        executor.add_immediate(backend.SCRATCH2, backend.SCRATCH2, -1)
+        executor.jump(next)
+
+        executor.label(done)
+        out none
+    }
+
+    skill emit_end_kept(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @lost = billet.fresh_label("log_end_lost")
+        @repeat = billet.fresh_label("log_end_repeat")
+
+        executor.label(platform.LOG_WRITTEN)
+        calls.enter(billet, FRAME)
+        executor.store(backend.VALUE, backend.STACK, words.bytes * content.READ_FD)
+        seeking.emit_seek(billet, content.SEEK_END, lost)
+
+        cell_kit.cell_store(executor, backend.VALUE, backend.SCRATCH0, LAST_END)
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, TIMES)
+        executor.branch_nonzero(backend.SCRATCH1, repeat)
+        cell_kit.cell_store(executor, backend.VALUE, backend.SCRATCH0, ENTRY_END)
+
+        executor.label(repeat)
+        calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
+
+        executor.label(lost)
+        executor.load_address(backend.SCRATCH0, LAST_END, 0)
+        executor.store_zero(backend.SCRATCH0, 0)
+        calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
+
+        out none
+    }
+
+    skill append_places(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @word = wide_kit.from_number(words.bytes)
+        executor.align(backend.BSS, abi.OBJECT_ALIGNMENT)
+
+        executor.data_label(backend.BSS, SEEN)
+        executor.reserve(wide_kit.from_number(words.payload + words.string_data + SEEN_ROOM))
+        executor.align(backend.BSS, words.bytes)
+
+        executor.data_label(backend.BSS, TIMES)
+        executor.reserve(word)
+        executor.data_label(backend.BSS, ENTRY_END)
+        executor.reserve(word)
+
+        executor.data_label(backend.BSS, LAST_END)
+        executor.reserve(word)
+        out none
+    }
+}

@@ -7,6 +7,10 @@
 -- Зовут платформы linux и android. LogFile: append(billet) — emit_log_open — rt_platform_log_open -> fd на дозапись; отказ —
 --     причиной файла (FILE_FAILED: FileDenied, FileNoRoom…); emit_path_add — дописать в путь
 --     строку C из VALUE (длиннее PATH_ROOM — обрезается, имён такой длины в Linux нет)
+-- Повторы подряд — ребёнок repeats
+-- lock_log(billet) — журнал занят до закрытия fd (flock): вторая копия программы ждёт, записи не
+--     перемешиваются; замок не дался — пишем без него. Журнал уже открыт нами (сбой посреди записи) —
+--     замок наш, второй раз не ждём
 -- Внутри: find_home(billet) — VALUE = адрес значения HOME; log_path_text(billet, label) — дописать
 --     подпись; make_log_path(billet) — mkdir собранного пути, log_path_folder — и то и другое
 
@@ -15,10 +19,12 @@ use core.system
 use compiler.contract.abi
 use compiler.gorn.backend
 use compiler.gorn.backend.cell
+use compiler.gorn.backend.runtime.crash
 use compiler.gorn.backend.runtime.log
 use compiler.gorn.machine.wide
 use compiler.gorn.platform
 use platforms.linux.process
+use platforms.linux.log.repeats
 
 LOCAL_TEXT = "rt_log_local_text"
 STATE_TEXT = "rt_log_state_text"
@@ -34,10 +40,12 @@ FLAGS = 1089
 FILE_MODE = 420
 FOLDER_MODE = 448
 FRAME = 2
+LOCK_WHOLE = 2
 REFUSED = ".L_log_open_refused"
 HOMELESS = ".L_log_open_homeless"
 
 LogFile = Box {
+    repeating = repeats.LogRepeats {},
     calls = Process {},
     wide_kit = Wide {},
     cell_kit = Cell {}
@@ -46,6 +54,8 @@ LogFile = Box {
         emit_log_open(billet)
         emit_path_add(billet)
         append_places(billet)
+        repeating.append(billet)
+
         out none
     }
 
@@ -75,10 +85,29 @@ LogFile = Box {
         executor.load_immediate(backend.ARG3, FILE_MODE)
         executor.syscall(system.SYSCALL_OPENAT)
         executor.branch_negative(backend.VALUE, REFUSED)
+
+        lock_log(billet)
         calls.finish_process(billet, FRAME, abi.CALL_NO_ERROR)
 
         calls.refused(billet, REFUSED, FRAME, process.FILE_FAILED)
         calls.failure(billet, HOMELESS, FRAME, abi.ERROR_FILE)
+        out none
+    }
+
+    skill lock_log(billet) {
+        @executor = billet.executor
+        @ours = billet.fresh_label("log_lock_ours")
+        executor.store(backend.VALUE, backend.STACK, 0)
+
+        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, crash.OUT_FD)
+        executor.branch_nonzero(backend.SCRATCH0, ours)
+
+        executor.load_immediate(backend.ERROR, LOCK_WHOLE)
+
+        executor.syscall(system.SYSCALL_FLOCK)
+
+        executor.label(ours)
+        executor.load(backend.VALUE, backend.STACK, 0)
         out none
     }
 
