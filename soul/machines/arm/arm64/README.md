@@ -1,7 +1,7 @@
 # ARM64 — бэкенд
 
 ✅ **Есть (12.11.2026): Linux.** Вход — `main.saltic`: исполнитель
-договора машины `Executor` (все методы `../../main.saltic`) и
+договора машины `Executor` (все методы `soul/seed/compiler/gorn/backend/main.saltic`) и
 `write_linux(path, machine)` — ELF64 AArch64. Цель `toolchain` — `arm64`
 (решение автора 12.11.2026). Под `qemu-aarch64`: канон (и с кучей 4,5 ГБ),
 `edges`, `always`, `wide`, дробные, платформа, большие числа — те же выводы, что
@@ -20,7 +20,7 @@
 
 Общих команд ни с кем нет, поэтому исполнитель целиком свой. Раскладка —
 общая `backend/layout` (адрес 65536, без низкой памяти: адрес 0 ядро на
-настоящем железе не даёт), ELF — общий `../../linker/elf64` (номер машины 183).
+настоящем железе не даёт), ELF — общий `soul/formats/elf/elf64` (номер машины 183).
 
 | Что | Где |
 |---|---|
@@ -31,7 +31,7 @@
 | ldr/str, смещения вне команды — через x16; push/pop на x28 | `access` |
 | Переходы, вызовы, адреса меток (adrp + add), правки `Fixups`, вызов ядра | `control` |
 | Linux: вход `arm64_start` (x28 = sp, прыжок на `_start`) | `platform` |
-| ELF64 AArch64 — общий с RV64 | `../../linker/elf64.saltic` |
+| ELF64 AArch64 — общий с RV64 | `soul/formats/elf/elf64/main.saltic` |
 | Эталоны кодировщика и сверка с GNU as | `tests/arm64-encoder.saltic`, `workbench/check/golden/arm64-encoder-golden.saltic` |
 
 Роли (решение автора 12.11.2026): `VALUE`, `ERROR`, `ARG2…ARG7` — x0…x7,

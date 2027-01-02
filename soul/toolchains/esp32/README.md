@@ -19,7 +19,7 @@ GPIO, IO_MUX, I2C и RTC — только по адресам AHB (`0x6000_xxxx`
 Кварц этой платы 40 МГц, UART 115200. Запись по 0x1000 затирает второй загрузчик. Записана 03.11.2026.
 
 - **Платы:** ESP32-CAM, ESP32-WROVER (4–8 МБ PSRAM).
-- **Бэкенд:** Xtensa LX6 — `soul/seed/compiler/gorn/backend/`.
+- **Бэкенд:** Xtensa LX6 — `soul/machines/xtensa/lx6/`.
 - **Зачем:** Wi-Fi и камера за $5–10; ESP32 автора может оказаться WROVER.
 - **Документация:** ESP32 Technical Reference Manual (Espressif).
 - **Подробно:** `saltic-archive/saltic/docs/PLAN-1.md, раздел «Железо и бэкенды»`; одна ОС на всё железо — `docs/ideas/os/OS-core.md`.
