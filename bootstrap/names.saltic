@@ -7,16 +7,10 @@
 -- родного и его перевод из эталона RV64 решает native_compiler (refresh и
 -- проверки), программы на Saltic собираются через build.
 --
--- version() -> "211-59-209"; compiler_path(processor, platform, ending) -> путь
+-- compiler_path(processor, platform, ending) -> путь
 -- bootstrap_compiler() -> эталон RV64 из git; после смены VERSION — единственный
 --     saltic-*-compiler-rv64-linux; BootstrapMissing
--- source_hash(extra) -> 16 знаков sha256 исходников языка (soul/seed, machines,
---     platforms, formats — без проверок proof)
---     и папок extra (группа)
--- Passport { binary, runs_on, emits, parent, heap, how, seconds, word, times } —
---     что писать: seconds "" — без строки времени, word — «сборки» или
---     «самосборки», times — файл замера GNU time «%M %U %S» или ""
--- write_passport(card) — паспорт <binary без .elf>.txt
+-- Версия, сумма и объём исходников — bootstrap/sources, паспорта — bootstrap/passports
 -- native_compiler() -> родной x86-64; свежий — собран из тех же исходников, что эталон
 --     RV64 (строка «исходники» паспортов; правка исходников его не старит), иначе
 --     переводится из эталона под qemu-riscv64 (нет QEMU — через Nix shell)
@@ -25,8 +19,7 @@
 -- build(source, output, heap, target) — собрать родным компилятором с полки;
 --     BuildFailed; sealed_output(output, target) — проверить подпись (ELF, у UEFI — MZ)
 --     и поставить право на запуск; NotProgram
--- Внутри: sha(path), file_name(path), saltic_files(folder), source_volume,
---     sources_line(passport), fresh(own, builder), remove_others, timed(…)
+-- Внутри: fresh(own, builder), remove_others, timed(…)
 -- Names — хозяин навыков модуля (СОП, 29.11.2026): зовут через его экземпляр
 
 use io
@@ -38,36 +31,21 @@ use core.bytes
 use core.process
 use workbench.check.kit
 use workbench.check.kit.stopwatch
+use bootstrap.sources
+use bootstrap.passports
 
 TRANSLATE_HEAP = "4026531840"
 QEMU_VIRT_HEAP = "536870912"
-SCRATCH = ".cache/build/names"
 LINK = "bootstrap/saltic"
-
-Passport = Box {
-    binary = "",
-    runs_on = "",
-    emits = "",
-    parent = "",
-    heap = "",
-    how = "",
-    seconds = "",
-    word = "сборки",
-    times = ""
-}
 
 Names = Box {
     kit_ops = Kit {},
-    spending = Stopwatch {}
-
-    skill version() {
-        @text = file.read("VERSION")
-        @line = group.get(str.lines(text), 0)
-        out str.join(str.split(line, ":"), "-")
-    }
+    spending = Stopwatch {},
+    origin = Sources {},
+    papers = Passports {}
 
     skill compiler_path(processor, platform, ending) {
-        @shown = version()
+        @shown = origin.version()
         out "bootstrap/saltic-{shown}-compiler-{processor}-{platform}{ending}"
     }
 
@@ -93,225 +71,6 @@ Names = Box {
         out error.BootstrapMissing
     }
 
-    skill first_word(text) {
-        @lines = str.lines(text)
-        (group.count(lines) == 0) {
-            out ""
-        }
-        out group.get(str.split(group.get(lines, 0), " "), 0)
-    }
-
-    skill file_name(path) {
-        @parts = str.split(path, "/")
-        out group.get(parts, group.count(parts) - 1)
-    }
-
-    skill sha(path) {
-        @done = process.capture(["sha256sum", path], "", [])
-        out str.slice(first_word(done.output), 0, 16)
-    }
-
-    skill saltic_files(folder) {
-        @result = []
-        @entries = file.list(folder)
-        drum (entries) {
-            @entry = group.get(entries, beat)
-            @path = "{folder}/{entry}"
-            @inner = file.list(path) rescue |err| { [] }
-            ((str.ends_with(entry, ".saltic") == yes) ○ (group.count(inner) == 0)) {
-                result = group.add(result, path)
-            }
-
-            (group.count(inner) > 0) {
-                result = group.concat(result, saltic_files(path))
-            }
-        }
-        out result
-    }
-
-    skill source_hash(extra) {
-        @files = []
-        @entries = group.concat(["soul/seed", "soul/machines", "soul/platforms", "soul/formats", "soul/toolchains/saltic"], extra)
-        drum (entries) {
-            @entry = group.get(entries, beat)
-            @saltic_files_2 = saltic_files(entry)
-            drum (saltic_files_2) {
-                @saltic_file = group.get(saltic_files_2, beat)
-                @kept = yes
-                (str.starts_with(saltic_file, "soul/seed/proof/") == yes) {
-                    kept = no
-                }
-
-                (str.starts_with(saltic_file, "soul/machines/proof/") == yes) {
-                    kept = no
-                }
-                (kept == yes) {
-                    files = group.add(files, saltic_file)
-                }
-            }
-        }
-
-        @sums = process.capture(group.concat(["sha256sum"], str.in_order(files)), "", [])
-        process.run(["mkdir", "-p", SCRATCH], "", [])
-
-        @listing = "{SCRATCH}/source-sums.txt"
-        file.write(listing, sums.output)
-        out sha(listing)
-    }
-
-    skill line_count(path) {
-        @buffer = file.read_bytes(path)
-        @count = 0
-        drum (bytes.count(buffer)) {
-            (bytes.get(buffer, beat) == 10) {
-                count = count + 1
-            }
-        }
-        out count
-    }
-
-    skill source_volume() {
-        @files = group.concat(group.concat(saltic_files("soul/seed/core"), saltic_files("soul/seed/compiler")), group.concat(saltic_files("soul/machines"), saltic_files("soul/platforms")))
-        @lines = 0
-        drum (files) {
-            @file_2 = group.get(files, beat)
-            lines = lines + line_count(file_2)
-        }
-        @count = group.count(files)
-
-        out "файлов {count}, строк {lines} (soul/seed/core, compiler, soul/machines, platforms)"
-    }
-
-    skill hundredths(text) {
-        @parts = str.split(text, ".")
-        @value = 0
-        drum (str.bytes(group.get(parts, 0))) {
-            value = value * 10 + str.byte(group.get(parts, 0), beat) - 48
-        }
-
-        value = value * 100
-        (group.count(parts) > 1) {
-            @fraction = group.get(parts, 1)
-            @scale = 10
-            drum (str.bytes(fraction)) {
-                (beat < 2) {
-                    value = value + (str.byte(fraction, beat) - 48) * scale
-                    scale = scale / 10
-                }
-            }
-        }
-        out value
-    }
-
-    skill measured_lines(times) {
-        (str.bytes(times) == 0) {
-            out ""
-        }
-        @text = file.read(times) rescue |err| {
-            out ""
-        }
-
-        @lines = str.lines(text)
-        (group.count(lines) == 0) {
-            out ""
-        }
-        @numbers = str.split(group.get(lines, 0), " ")
-        ((group.count(numbers) == 3) == no) {
-            out ""
-        }
-
-        @megabytes = hundredths(group.get(numbers, 0)) / 100 / 1024
-        @tenths = (hundredths(group.get(numbers, 1)) + hundredths(group.get(numbers, 2)) + 5) / 10
-        @whole = tenths / 10
-        @part = tenths % 10
-
-        out "пик памяти:       {megabytes} МБ\nпроцессор:        {whole}.{part} с (user + sys)\n"
-    }
-
-    skill cpu_model() {
-        @read = process.capture(["cat", "/proc/cpuinfo"], "", [])
-        @line_2s = str.lines(read.output)
-        drum (line_2s) {
-            @line_2 = group.get(line_2s, beat)
-            (str.starts_with(line_2, "model name") == yes) {
-                @parts = str.split(line_2, ":")
-                @model = str.join(group.slice(parts, 1, group.count(parts)), ":")
-                drum (str.bytes(model)) {
-                    ((str.get(model, beat) == " ") == no) {
-                        out str.slice(model, beat, str.bytes(model))
-                    }
-                }
-                out ""
-            }
-        }
-        out ""
-    }
-
-    skill passport_path(binary) {
-        (str.ends_with(binary, ".elf") == yes) {
-            out str.slice(binary, 0, str.bytes(binary) - 4)
-        }
-        out binary
-    }
-
-    skill write_passport(card) {
-        @binary = card.binary
-        @runs_on = card.runs_on
-        @emits = card.emits
-        @parent = card.parent
-
-        @heap = card.heap
-        @how = card.how
-        @seconds = card.seconds
-        @word = card.word
-
-        @times = card.times
-        @shown = version()
-        @hash = source_hash(passport_extra(emits))
-
-        @parent_name = file_name(parent)
-        @parent_sum = sha(parent)
-        @own_sum = sha(binary)
-        @size = kit_ops.size(binary)
-
-        @volume = source_volume()
-        @today = process.capture(["date", "+%Y-%m-%d"], "", [])
-        @date = first_word(today.output)
-
-        @text = "программа:        компилятор Saltic\nверсия:           {shown}\nзапускается на:   {runs_on}\nвыдаёт код для:   {emits}\nисходники:        {hash}\n"
-        text = str.concat(text, "собран чем:       {parent_name} (sha256 {parent_sum})\nсамосборка:       {how}\nкуча:             {heap} байт\nsha256 файла:     {own_sum}\nразмер:           {size} байт\n")
-        text = str.concat(text, "объём исходников: {volume}\nдата:             {date}\n")
-        text = str.concat(text, measured_lines(times))
-
-        (str.bytes(seconds) > 0) {
-            @model = cpu_model()
-            text = str.concat(text, "время {word}: {seconds} с, {model}\n")
-        }
-        @path = passport_path(binary)
-        out file.write("{path}.txt", text)
-    }
-
-    skill passport_extra(emits) {
-        (str.contains(emits, "qemu-virt") == yes) {
-            out ["soul/toolchains/qemu_virt"]
-        }
-        out []
-    }
-
-    skill sources_line(passport) {
-        @text = file.read(passport) rescue |err| {
-            out ""
-        }
-        @line_2s = str.lines(text)
-        drum (line_2s) {
-            @line_2 = group.get(line_2s, beat)
-            (str.starts_with(line_2, "исходники:") == yes) {
-                out line_2
-            }
-        }
-        out ""
-    }
-
     skill fresh(own, builder) {
         (kit_ops.exists(own) == no) {
             out no
@@ -319,7 +78,7 @@ Names = Box {
         @text = file.read("{own}.txt") rescue |err| {
             out no
         }
-        @parent = sha(builder)
+        @parent = origin.sha(builder)
 
         (str.contains(text, "sha256 {parent})") == yes) {
             out yes
@@ -327,12 +86,12 @@ Names = Box {
         (str.contains(text, "сходится на x86-64") == no) {
             out no
         }
-        @line = sources_line("{own}.txt")
+        @line = papers.sources_line("{own}.txt")
 
         (str.bytes(line) == 0) {
             out no
         }
-        out (line == sources_line(str.concat(passport_path(builder), ".txt")))
+        out (line == papers.sources_line(str.concat(papers.passport_path(builder), ".txt")))
     }
 
     skill remove_others(ending, keep) {
@@ -341,7 +100,7 @@ Names = Box {
             @entry = group.get(entries, beat)
             @old = "bootstrap/{entry}"
             ((str.starts_with(entry, "saltic-") == yes) ○ (str.ends_with(entry, ending) == yes) ○ ((old == keep) == no)) {
-                @old_passport = passport_path(old)
+                @old_passport = papers.passport_path(old)
                 process.run(["rm", "-f", old, "{old_passport}.txt"], "", [])
             }
         }
@@ -368,7 +127,7 @@ Names = Box {
             out own
         }
 
-        @name = file_name(builder)
+        @name = origin.file_name(builder)
         io.show("bootstrap: перевожу {name} в x86-64 (под qemu-riscv64)")
         remove_others("-compiler-x86_64-linux", own)
         process.run(["mkdir", "-p", ".cache/build"], "", [])
@@ -396,7 +155,7 @@ Names = Box {
         link(own)
 
         @spent = spending.seconds_since(started)
-        write_passport(Passport {
+        papers.write_passport(passports.Passport {
             binary = own,
             runs_on = "x86_64, linux",
             emits = "rv32i, rv64, x86_64, arm64",
@@ -412,13 +171,13 @@ Names = Box {
     skill qemu_virt_compiler() {
         @own = native_compiler()
         @toolchain = compiler_path("rv32i", "linux-for-qemu_virt", ".elf")
-        @passport = str.concat(passport_path(toolchain), ".txt")
+        @passport = str.concat(papers.passport_path(toolchain), ".txt")
         @text = file.read(passport) rescue |err| { "" }
 
         (kit_ops.exists(toolchain) == yes) {
-            @parent = sha(own)
+            @parent = origin.sha(own)
             (str.contains(text, "sha256 {parent})") == yes) {
-                @hash = source_hash(["soul/toolchains/qemu_virt"])
+                @hash = origin.source_hash(["soul/toolchains/qemu_virt"])
                 @line_2s = str.lines(text)
                 drum (line_2s) {
                     @line_2 = group.get(line_2s, beat)
@@ -428,7 +187,7 @@ Names = Box {
                 }
             }
         }
-        @name = file_name(toolchain)
+        @name = origin.file_name(toolchain)
         io.show("bootstrap: собираю {name}")
 
         remove_others("-compiler-rv32i-linux-for-qemu_virt.elf", toolchain)
@@ -447,7 +206,7 @@ Names = Box {
         }
 
         @spent = spending.seconds_since(started)
-        write_passport(Passport {
+        papers.write_passport(passports.Passport {
             binary = toolchain,
             runs_on = "rv32i, linux (qemu-riscv32 -B 0x100000000)",
             emits = "rv32i, qemu-virt (голое железо)",
@@ -461,7 +220,7 @@ Names = Box {
     }
 
     skill link(path) {
-        out process.run(["ln", "-sfn", file_name(path), LINK], "", [])
+        out process.run(["ln", "-sfn", origin.file_name(path), LINK], "", [])
     }
 
     skill sealed_output(output, target) {
