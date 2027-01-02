@@ -96,9 +96,11 @@ limits: _dirs
 # machine — в just global-check), весь набор ОС и лёгкие пытки памяти (forever, rooms,
 # fragment — только в global-check, ~17 с). Тестовые программы — x86-64 на этом ноутбуке,
 # без Nix shell: qemu и riscv-утилиты нужны только чужим хостам.
+# Сначала собирается lens: на нём стоят just entries и saltic_check, а весь компилятор в
+# одной сборке с ним ловит имена навыков с разной арностью (method_arity).
 # Зелёная быстрая сама пушит (решение автора 08.12.2026): на GitHub CI гоняет
 # глобальную целиком; пуш — только если дерево закоммичено (проверено то, что уходит).
-quick: _dirs
+quick: lens
     bootstrap/saltic workbench/check/limits/main.saltic .cache/build/workbench/limits 536870912 x86_64
     .cache/build/workbench/limits
     bootstrap/saltic tests/run/main.saltic .cache/build/workbench/tests 536870912 x86_64
@@ -130,11 +132,13 @@ esp32: _dirs
     bootstrap/saltic workbench/check/esp32.saltic .cache/build/workbench/esp32 536870912 x86_64
     .cache/build/workbench/esp32
 
-# Все входы проекта через lens (чекер без сборки), по 6 разом: печатает только
-# упавшие с причиной. Lens — с полки, через .part (работающий сервер MCP держит
-# свой файл).
-entries: _dirs
+# Lens — с полки, через .part: работающий сервер MCP держит свой файл.
+lens: _dirs
     bootstrap/saltic workbench/agent/lens/main.saltic .cache/build/workbench/lens.part 1073741824 x86_64 && mv .cache/build/workbench/lens.part .cache/build/workbench/lens
+
+# Все входы проекта через lens (чекер без сборки), по 6 разом: печатает только
+# упавшие с причиной.
+entries: lens
     bootstrap/saltic workbench/check/global/entries.saltic .cache/build/workbench/entries-check 268435456 x86_64
     .cache/build/workbench/entries-check
 
