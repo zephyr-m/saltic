@@ -10,19 +10,22 @@
 --     start указывает на [ или {
 -- parse_text_at(source, start) -> json.TextRead; start указывает на кавычку
 -- skip_space(source, start) -> индекс первого непробельного знака
--- read_hex4(source, index) -> json.CodepointRead из 4 hex-цифр
+-- unit_at(source, index, byte) -> json.CodepointRead одной точки строки: знак UTF-8 или
+--     escape-последовательность; byte — байт на месте index
+-- name_at(source, index) -> json.TextRead имени поля; index — начало значения после двоеточия
 
 use core.str
 use core.group
 use craft.protocols.data.json
 use craft.protocols.data.json.text
+use craft.protocols.data.json.escape
 use craft.protocols.data.json.value
 use craft.protocols.data.json.number
-use core.num
 
 Reader = Box {
     parse_kit = json.Parse {},
     text_ops = Text {},
+    escapes = Escape {},
     value_ops = Value {}
 
     skill skip_space(source, start) {
@@ -54,174 +57,48 @@ Reader = Box {
         out index
     }
 
-    skill read_hex4(source, index) {
-        (index + 4 > str.bytes(source)) {
-            out json.CodepointRead {
-                index = index,
-                message = "неполная escape-последовательность Unicode"
-            }
+    skill unit_at(source, index, byte) {
+        (byte == 92) {
+            out escapes.escape_at(source, index)
         }
-        @unit = 0
-        @cursor = index
-        drum (4) {
-            @digit = num.hex_value(str.get(source, cursor)) rescue |err| {
-                out json.CodepointRead {
-                    index = cursor,
-                    message = "некорректная шестнадцатеричная цифра в escape-последовательности Unicode: {err}"
-                }
-            }
-            unit = unit * 16 + digit
-            cursor = cursor + 1
-        }
-
-        out json.CodepointRead {
-            ok = yes,
-            value = unit,
-            index = cursor
-        }
+        out text_ops.read_utf8(source, index)
     }
 
     skill parse_text_at(source, start) {
         @length = str.bytes(source)
-        (start >= length) {
+        (str.starts_at(source, "\"", start) == no) {
             out text_ops.read_failure(start, "ожидалась строка JSON")
         }
-        (str.get(source, start) == "\"") {
-            @subject = json.Text {}
-            @index = start + 1
-            @active = yes
-            drum (length + 1) {
-                (active == yes) {
-                    (index == length) {
-                        out text_ops.read_failure(index, "незавершённая строка JSON")
-                    }
-                    @byte = str.byte(source, index)
-                    (byte == 34) {
-                        out json.TextRead {
-                            ok = yes,
-                            text = subject,
-                            index = index + 1
-                        }
-                    }
-                    (byte < 32) {
-                        out text_ops.read_failure(index, "неэкранированный управляющий символ в строке JSON")
-                    }
 
-                    (byte == 92) {
-                        (index + 1 == length) {
-                            out text_ops.read_failure(index, "незавершённая escape-последовательность JSON")
-                        }
-                        @escape = str.get(source, index + 1)
-                        @handled = yes
-                        (escape == "\"") {
-                            subject = text_ops.add(subject, 34) index = index + 2
-                        }
-
-                        pick {
-                            (escape == "\\") {
-                                subject = text_ops.add(subject, 92) index = index + 2
-                            }
-                            (escape == "/") {
-                                subject = text_ops.add(subject, 47) index = index + 2
-                            }
-                            (escape == "b") {
-                                subject = text_ops.add(subject, 8) index = index + 2
-                            }
-                            (escape == "f") {
-                                subject = text_ops.add(subject, 12) index = index + 2
-                            }
-                            (escape == "n") {
-                                subject = text_ops.add(subject, 10) index = index + 2
-                            }
-                            (escape == "r") {
-                                subject = text_ops.add(subject, 13) index = index + 2
-                            }
-                            (escape == "t") {
-                                subject = text_ops.add(subject, 9) index = index + 2
-                            }
-                            (escape == "u") {
-                                @read = read_hex4(source, index + 2)
-                                (read.ok == no) {
-                                    out text_ops.read_failure(read.index, read.message)
-                                }
-
-                                @codepoint = read.value
-                                @next = read.index
-                                ((codepoint > 55295) ○ (codepoint < 56320)) {
-                                    (str.starts_at(source, "\\u", next) == no) {
-                                        out text_ops.read_failure(next, "после старшего суррогата отсутствует младший")
-                                    }
-
-                                    @low = read_hex4(source, next + 2)
-                                    (low.ok == no) {
-                                        out text_ops.read_failure(low.index, low.message)
-                                    }
-                                    (low.value < 56320) {
-                                        out text_ops.read_failure(next, "после старшего суррогата отсутствует младший")
-                                    }
-                                    (low.value > 57343) {
-                                        out text_ops.read_failure(next, "после старшего суррогата отсутствует младший")
-                                    }
-
-                                    codepoint = 65536 + (codepoint - 55296) * 1024 + low.value - 56320
-                                    next = low.index
-                                }
-                                ((codepoint > 56319) ○ (codepoint < 57344)) {
-                                    out text_ops.read_failure(index, "одиночный младший суррогат в строке JSON")
-                                }
-
-                                subject = text_ops.add(subject, codepoint)
-                                index = next
-                            }
-                        }
-                        (escape == "\"") {
-                            handled = no
-                        }
-                        pick {
-                            (escape == "\\") {
-                                handled = no
-                            }
-                            (escape == "/") {
-                                handled = no
-                            }
-                            (escape == "b") {
-                                handled = no
-                            }
-                            (escape == "f") {
-                                handled = no
-                            }
-                            (escape == "n") {
-                                handled = no
-                            }
-                            (escape == "r") {
-                                handled = no
-                            }
-                            (escape == "t") {
-                                handled = no
-                            }
-                            (escape == "u") {
-                                handled = no
-                            }
-                        }
-                        (handled == yes) {
-                            out text_ops.read_failure(index, "неизвестная escape-последовательность JSON")
-                        }
-                    }
-                    (byte == 92) {
-                        byte = 0
-                    }
-                    (byte > 0) {
-                        @read = text_ops.read_utf8(source, index)
-                        (read.ok == no) {
-                            out text_ops.read_failure(read.index, read.message)
-                        }
-                        subject = text_ops.add(subject, read.value)
-                        index = read.index
-                    }
+        @units = []
+        @index = start + 1
+        drum (length - index) {
+            @byte = str.byte(source, index)
+            (byte == 34) {
+                out json.TextRead {
+                    ok = yes,
+                    text = json.Text {
+                        units = units
+                    },
+                    index = index + 1
                 }
             }
+            (byte < 32) {
+                out text_ops.read_failure(index, "неэкранированный управляющий символ в строке JSON")
+            }
+
+            @unit = unit_at(source, index, byte)
+            (unit.ok == no) {
+                out text_ops.read_failure(unit.index, unit.message)
+            }
+
+            units = group.add(units, unit.value)
+            index = unit.index
+            (index == length) {
+                leave
+            }
         }
-        out text_ops.read_failure(start, "ожидалась строка JSON")
+        out text_ops.read_failure(index, "незавершённая строка JSON")
     }
 
     skill parse_array_at(source, start) {
@@ -282,15 +159,29 @@ Reader = Box {
         out parse_kit.failure(index, "незавершённый массив JSON")
     }
 
+    skill name_at(source, index) {
+        @name = parse_text_at(source, index)
+        (name.ok == no) {
+            out name
+        }
+
+        @colon = skip_space(source, name.index)
+        (colon == str.bytes(source)) {
+            out text_ops.read_failure(colon, "незавершённый объект JSON")
+        }
+        ((str.get(source, colon) == ":") == no) {
+            out text_ops.read_failure(colon, "после имени поля объекта ожидалось двоеточие")
+        }
+
+        name.index = skip_space(source, colon + 1)
+        out name
+    }
+
     skill parse_object_at(source, start) {
         @members = []
         @index = skip_space(source, start + 1)
         @length = str.bytes(source)
-        (index == length) {
-            out parse_kit.failure(index, "незавершённый объект JSON")
-        }
-
-        (str.get(source, index) == "\}") {
+        ((index < length) ○ (str.get(source, index) == "\}")) {
             out json.Parse {
                 ok = yes,
                 value = value_ops.object(members),
@@ -298,61 +189,39 @@ Reader = Box {
             }
         }
 
-        @active = yes
         drum (length + 1) {
-            (active == yes) {
-                @name = parse_text_at(source, index)
-                (name.ok == no) {
-                    out parse_kit.failure(name.index, name.message)
-                }
-                index = skip_space(source, name.index)
-                (index == length) {
-                    out parse_kit.failure(index, "незавершённый объект JSON")
-                }
+            (index == length) {
+                leave
+            }
 
-                @separator = str.get(source, index)
-                (separator == ":") {
-                    index = skip_space(source, index + 1) separator = ""
-                }
-                (str.bytes(separator) > 0) {
-                    out parse_kit.failure(index, "после имени поля объекта ожидалось двоеточие")
-                }
+            @name = name_at(source, index)
+            (name.ok == no) {
+                out parse_kit.failure(name.index, name.message)
+            }
 
-                @item = parse_value_at(source, index)
-                (item.ok == no) {
-                    out item
-                }
+            @item = parse_value_at(source, name.index)
+            (item.ok == no) {
+                out item
+            }
+            members = group.add(members, value_ops.field_text(name.text, item.value))
+            index = skip_space(source, item.index)
 
-                members = group.add(members, value_ops.field_text(name.text, item.value))
-                index = skip_space(source, item.index)
-                (index == length) {
-                    out parse_kit.failure(index, "незавершённый объект JSON")
-                }
+            (index == length) {
+                leave
+            }
 
-                @ch = str.get(source, index)
-                pick {
-                    (ch == "\}") {
-                        out json.Parse {
-                            ok = yes,
-                            value = value_ops.object(members),
-                            index = index + 1
-                        }
-                    }
-                    (ch == ",") {
-                        index = skip_space(source, index + 1)
-                    }
-                }
-                (ch == ",") {
-                    ch = ""
-                }
-
-                (str.bytes(ch) > 0) {
-                    out parse_kit.failure(index, "ожидалась запятая или закрывающая фигурная скобка")
-                }
-                (index == length) {
-                    out parse_kit.failure(index, "незавершённый объект JSON")
+            @ch = str.get(source, index)
+            (ch == "\}") {
+                out json.Parse {
+                    ok = yes,
+                    value = value_ops.object(members),
+                    index = index + 1
                 }
             }
+            ((ch == ",") == no) {
+                out parse_kit.failure(index, "ожидалась запятая или закрывающая фигурная скобка")
+            }
+            index = skip_space(source, index + 1)
         }
         out parse_kit.failure(index, "незавершённый объект JSON")
     }

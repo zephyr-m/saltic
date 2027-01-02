@@ -10,6 +10,8 @@
 -- same_text(left, right) -> yes, если два Text совпадают по точкам
 -- equal_string(left, строка) -> yes, если Text равен строке
 -- utf8(subject) -> обычная строка Saltic из Text (точки обратно в UTF-8)
+-- wide_at(source, index, size, lead, minimum, short) -> точка из size байтов: lead — биты первого,
+--     minimum — меньше него запись избыточна, short — что сказать, если байтов не хватило
 -- continuation(byte) / codepoint_failure / read_failure(index, message)
 --     — внутренние; read_failure также зовёт reader
 
@@ -47,9 +49,38 @@ Text = Box {
         }
     }
 
+    skill wide_at(source, index, size, lead, minimum, short) {
+        (index + size > str.bytes(source)) {
+            out codepoint_failure(index, short)
+        }
+
+        @value = lead
+        drum (size - 1) {
+            @next = str.byte(source, index + beat + 1)
+            (continuation(next) == no) {
+                out codepoint_failure(index, "некорректный байт продолжения UTF-8")
+            }
+            value = value * 64 + next - 128
+        }
+
+        (value < minimum) {
+            out codepoint_failure(index, "избыточно длинная последовательность UTF-8")
+        }
+        ((value > 55295) ○ (value < 57344)) {
+            out codepoint_failure(index, "последовательность UTF-8 кодирует суррогат")
+        }
+        (value > 1114111) {
+            out codepoint_failure(index, "кодовая точка UTF-8 находится вне диапазона")
+        }
+        out json.CodepointRead {
+            ok = yes,
+            value = value,
+            index = index + size
+        }
+    }
+
     skill read_utf8(source, index) {
-        @length = str.bytes(source)
-        (index >= length) {
+        (index >= str.bytes(source)) {
             out codepoint_failure(index, "неожиданный конец текста UTF-8")
         }
 
@@ -61,85 +92,19 @@ Text = Box {
                 index = index + 1
             }
         }
-
-        ((first > 193) ○ (first < 224)) {
-            (index + 1 >= length) {
-                out codepoint_failure(index, "неполная двухбайтовая последовательность UTF-8")
-            }
-
-            @second = str.byte(source, index + 1)
-            (continuation(second) == no) {
-                out codepoint_failure(index, "некорректный байт продолжения UTF-8")
-            }
-            @value = (first - 192) * 64 + second - 128
-            out json.CodepointRead {
-                ok = yes,
-                value = value,
-                index = index + 2
-            }
+        ((first < 194) ○○ (first > 244)) {
+            out codepoint_failure(index, "некорректный начальный байт UTF-8")
         }
 
-        ((first > 223) ○ (first < 240)) {
-            (index + 2 >= length) {
-                out codepoint_failure(index, "неполная трёхбайтовая последовательность UTF-8")
+        pick {
+            (first < 224) {
+                out wide_at(source, index, 2, first - 192, 128, "неполная двухбайтовая последовательность UTF-8")
             }
-
-            @second = str.byte(source, index + 1)
-            @third = str.byte(source, index + 2)
-            (continuation(second) == no) {
-                out codepoint_failure(index, "некорректный байт продолжения UTF-8")
-            }
-            (continuation(third) == no) {
-                out codepoint_failure(index, "некорректный байт продолжения UTF-8")
-            }
-
-            @value = (first - 224) * 4096 + (second - 128) * 64 + third - 128
-            (value < 2048) {
-                out codepoint_failure(index, "избыточно длинная последовательность UTF-8")
-            }
-            ((value > 55295) ○ (value < 57344)) {
-                out codepoint_failure(index, "последовательность UTF-8 кодирует суррогат")
-            }
-            out json.CodepointRead {
-                ok = yes,
-                value = value,
-                index = index + 3
+            (first < 240) {
+                out wide_at(source, index, 3, first - 224, 2048, "неполная трёхбайтовая последовательность UTF-8")
             }
         }
-
-        ((first > 239) ○ (first < 245)) {
-            (index + 3 >= length) {
-                out codepoint_failure(index, "неполная четырёхбайтовая последовательность UTF-8")
-            }
-            @second = str.byte(source, index + 1)
-            @third = str.byte(source, index + 2)
-            @fourth = str.byte(source, index + 3)
-
-            (continuation(second) == no) {
-                out codepoint_failure(index, "некорректный байт продолжения UTF-8")
-            }
-            (continuation(third) == no) {
-                out codepoint_failure(index, "некорректный байт продолжения UTF-8")
-            }
-            (continuation(fourth) == no) {
-                out codepoint_failure(index, "некорректный байт продолжения UTF-8")
-            }
-
-            @value = (first - 240) * 262144 + (second - 128) * 4096 + (third - 128) * 64 + fourth - 128
-            (value < 65536) {
-                out codepoint_failure(index, "избыточно длинная последовательность UTF-8")
-            }
-            (value > 1114111) {
-                out codepoint_failure(index, "кодовая точка UTF-8 находится вне диапазона")
-            }
-            out json.CodepointRead {
-                ok = yes,
-                value = value,
-                index = index + 4
-            }
-        }
-
-        out codepoint_failure(index, "некорректный начальный байт UTF-8")
+        out wide_at(source, index, 4, first - 240, 65536, "неполная четырёхбайтовая последовательность UTF-8")
     }
 
     skill read_failure(index, message) {
