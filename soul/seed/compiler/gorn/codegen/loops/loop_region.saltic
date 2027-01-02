@@ -1,63 +1,24 @@
--- loops — цикл drum: счётчик, источник (число или группа), beat и регион цикла.
--- Источник в VALUE: число — столько шагов, группа — столько, сколько элементов;
--- отрицательное — ERROR_NEGATIVE_COUNT. beat — всегда номер шага (решение автора 03.11.2026,
--- сделано 28.11.2026); элемент — group.get(items, beat). light_* — без beat.
--- Регион: весь drum — один регион (REGION_MARK = HEAP_TOP на входе, метка навыка в
--- слоте $drum_mark:N). Мусор оборотов не копится до выхода из навыка: в конце
--- оборота, когда занято больше, чем живое плюс model.DRUM_SLACK_BYTES (через
--- регистр: 4096 не влезает в число RISC-V; слот $drum_limit:N), регион
--- сжимается через rt_region_exit — корень — группа значений внешних переменных,
--- которым тело присваивает (endless.pointers: не числа, не yes/no, не
--- фиксированные); живое копируется вниз, не больше двух копий на байт. out и
--- ошибка из тела — через трамплины; leave — метка конца.
--- Удар — этаж (memory/turn): вход rt_turn_open, длина списка — в слоте
--- $drum_list:N; список за удар рос — метки нового из корней опускаются, потом
--- rt_turn_end; любой выход — rt_turn_close.
--- Команды — методами billet.executor (договор backend).
+-- loop_region — регион цикла drum: память оборота живёт до его конца. Устройство — в шапке loops.
 --
--- Frame { number, counter, position, saved, beat_slot, start, end, numeric, counted,
---     count_ok } — слоты и метки цикла
--- Region { mark, limit, list, returning, failing, outer_end, outer_failure, roots }
---     — регион drum
--- frame(billet) -> Frame с новыми слотами и метками
--- region_open(billet, frame, body) -> Region; регион открыт, выходы тела подменены
+-- LoopRegion — region_open(billet, frame, body) -> Region; регион открыт, выходы тела подменены
 --     (VALUE — источник — цел); зовётся до head
--- head / tail(billet, frame) — начало (метка start) и конец (метка end, возврат beat);
---     light_head / light_tail — без beat; внутри: counted — шаги в счётчик, turn — шаг
--- region_close(billet, frame, region) — конец удара: сжатие, переход, трамплины
--- region_restore(billet, region) — выход этажа, метки достижимого из корней до
---     этажа навыка (rt_beat_lift), REGION_MARK из слота; после tail;
---     beat_end(billet, region) — конец удара: корни — rt_beat_root и ребро (rt_root_hold), разбор, rt_turn_free
--- raise_if_negative(billet, frame) — выход из навыка при VALUE < 0
+--     region_close(billet, frame, region) — конец удара: сжатие (compact), переход, трамплины
+--     region_restore(billet, region) — выход этажа, метки достижимого из корней до этажа навыка
+--         (rt_beat_lift), REGION_MARK из слота; после tail
+--     beat_end(billet, region) — корни — rt_beat_root и ребро (rt_root_hold), разбор, rt_turn_free
+--     roots(billet, body) — группа значений внешних переменных, которым тело присваивает
+-- Region { mark, limit, list, returning, failing, outer_end, outer_failure, roots }
 
 use core.str
-use core.num
 use core.group
 use compiler.contract.abi
-use compiler.nodes
 use compiler.gorn.backend
-use compiler.gorn.state
 use compiler.gorn.constants
 use compiler.gorn.memory.model
-use compiler.contract.intrinsic.contract
 use compiler.gorn.state.locals
 use compiler.gorn.codegen.endless
-use compiler.gorn.codegen.failures
 use compiler.gorn.backend.runtime.memory.walk
 use compiler.gorn.backend.cell
-
-Frame = Box {
-    number = "",
-    counter = 0,
-    position = 0,
-    saved = 0,
-    beat_slot = 0,
-    start = "",
-    end = "",
-    numeric = "",
-    counted = "",
-    count_ok = ""
-}
 
 Region = Box {
     mark = 0,
@@ -70,116 +31,11 @@ Region = Box {
     roots = []
 }
 
-Loops = Box {
+LoopRegion = Box {
     local_ops = Locals {},
-    contract_ops = Contract {},
     endless_ops = Endless {},
     constant_ops = Constants {},
-    failure_ops = Failures {},
     cell_kit = Cell {}
-
-    skill frame(billet) {
-        @drum_number = num.text(billet.current_function.next_drum)
-        billet.current_function.next_drum = billet.current_function.next_drum + 1
-        @counter = billet.slot_of("$drum:{drum_number}")
-        @position = billet.slot_of("$drum_index:{drum_number}")
-
-        @saved = billet.slot_of("$drum_saved:{drum_number}")
-        @beat_slot = billet.slot_of(nodes.DRUM_BEAT)
-        @start = billet.fresh_label("drum")
-        @end = billet.fresh_label("drum_end")
-
-        @numeric = billet.fresh_label("drum_numeric")
-        @counted = billet.fresh_label("drum_counted")
-        @count_ok = billet.fresh_label("drum_count_ok")
-        out Frame {
-            number = drum_number,
-            counter = counter, position = position, saved = saved, beat_slot = beat_slot,
-            start = start, end = end, numeric = numeric, counted = counted, count_ok = count_ok
-        }
-    }
-
-    skill counted(billet, frame) {
-        @executor = billet.executor
-        @words = billet.words
-        executor.and_immediate(backend.SCRATCH1, backend.VALUE, abi.TAG_MASK)
-        executor.load_immediate(backend.SCRATCH2, abi.TAG_GROUP)
-
-        executor.branch_not_equal(backend.SCRATCH1, backend.SCRATCH2, frame.numeric)
-        executor.and_immediate(backend.SCRATCH1, backend.VALUE, abi.PAYLOAD_MASK)
-        executor.load(backend.VALUE, backend.SCRATCH1, words.payload)
-        executor.jump(frame.counted)
-
-        executor.label(frame.numeric)
-        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
-        raise_if_negative(billet, frame)
-
-        executor.label(frame.counted)
-        executor.store(backend.VALUE, backend.FRAME, frame.counter)
-        out none
-    }
-
-    skill turn(billet, frame) {
-        @executor = billet.executor
-        executor.label(frame.start)
-        executor.load(backend.SCRATCH0, backend.FRAME, frame.counter)
-        executor.jump_if_zero(backend.SCRATCH0, frame.end)
-
-        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, -1)
-        executor.store(backend.SCRATCH0, backend.FRAME, frame.counter)
-        out none
-    }
-
-    skill light_head(billet, frame) {
-        counted(billet, frame)
-        turn(billet, frame)
-        out none
-    }
-
-    skill head(billet, frame) {
-        @executor = billet.executor
-        counted(billet, frame)
-        executor.store_zero(backend.FRAME, frame.position)
-        executor.load(backend.SCRATCH0, backend.FRAME, frame.beat_slot)
-
-        executor.store(backend.SCRATCH0, backend.FRAME, frame.saved)
-        turn(billet, frame)
-        executor.load(backend.SCRATCH1, backend.FRAME, frame.position)
-        executor.shift_left(backend.SCRATCH2, backend.SCRATCH1, abi.TAG_SHIFT)
-
-        executor.store(backend.SCRATCH2, backend.FRAME, frame.beat_slot)
-        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 1)
-        executor.store(backend.SCRATCH1, backend.FRAME, frame.position)
-        out none
-    }
-
-    skill tail(billet, frame) {
-        @executor = billet.executor
-        executor.label(frame.end)
-        executor.load(backend.SCRATCH0, backend.FRAME, frame.saved)
-        executor.store(backend.SCRATCH0, backend.FRAME, frame.beat_slot)
-
-        out none
-    }
-
-    skill light_tail(billet, frame) {
-        @executor = billet.executor
-        executor.label(frame.end)
-        out none
-    }
-
-    skill raise_if_negative(billet, frame) {
-        @executor = billet.executor
-        executor.branch_not_negative(backend.VALUE, frame.count_ok)
-
-        failure_ops.trail(billet)
-        executor.load_immediate(backend.ERROR, abi.ERROR_NEGATIVE_COUNT)
-        executor.load_immediate(backend.ARG2, constants.REGION_VALUE_SKIPPED)
-        executor.jump(billet.current_function.end)
-
-        executor.label(frame.count_ok)
-        out none
-    }
 
     skill roots(billet, body) {
         @found = []
