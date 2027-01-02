@@ -1,0 +1,111 @@
+-- path_judge — что не так с именем: длинный путь при коротком соседе, неизвестный или неоднозначный
+-- Box и часть, имя занято модулем, корнем или словом error.
+--
+-- PathJudge — long_reference(node, scope, globals) -> Diagnostic, чистый — путь годится
+--     missing_box / missing_part(name, module, globals) -> Diagnostic; ambiguous — имя ведёт в два модуля
+--     check_module_name(node, name, module, globals, diagnostics) -> список с добавкой
+
+use compiler.checker.names.paths
+use core.str
+use core.group
+use compiler.nodes
+use compiler.nodes.node_names
+use compiler.report
+use compiler.report.naming
+use compiler.checker.names
+use compiler.checker.names.name_table
+use compiler.checker.notes
+
+PathJudge = Box {
+    routes = Paths {},
+    naming_errors = Naming {},
+    node_ops = Nodes {},
+    naming = node_names.NodeNames {},
+    register = Names {},
+    tables = name_table.NameTable {},
+    journal = Notes {},
+    report_kit = report.Diagnostic {}
+
+    skill long_reference(node, scope, globals) {
+        @plain = node_ops.plain(node)
+        @count = group.count(plain)
+        (count < 4) {
+            out report_kit.clean()
+        }
+
+        @head = group.get(plain, 1)
+        (register.has_name(scope.names, head) == yes) {
+            out report_kit.clean()
+        }
+        (tables.table_has(globals, naming.qualified(scope.module, head)) == yes) {
+            out report_kit.clean()
+        }
+        @text = naming.path_text(plain)
+
+        @full = text
+        @import = tables.table_find(globals, naming.alias_key(scope.module, head))
+        (import.kind == "import") {
+            @second = group.get(plain, 2)
+            @inner = tables.table_find(globals, "{import.type}.{second}")
+            ((inner.kind == "box") ○ ((str.lower(second) == head) == no)) {
+                out report_kit.clean()
+            }
+        }
+        (import.kind == "import") {
+            full = str.concat(import.type, str.concat(".", str.join(group.slice(plain, 2, count - 1 + 1), ".")))
+        }
+
+        @segments = routes.path_from_text(full)
+        @size = group.count(segments)
+        drum (size - 2) {
+            @length = size - 1 - beat
+            (tables.table_has(globals, str.join(group.slice(segments, 1, length + 1), ".")) == yes) {
+                @module = str.join(group.slice(segments, 1, length - 1 + 1), ".")
+                @short = str.join(group.slice(segments, length - 1, size - 1 + 1), ".")
+                (short == text) {
+                    out report_kit.clean()
+                }
+                out naming_errors.long_reference(text, module, short)
+            }
+        }
+        out report_kit.clean()
+    }
+
+    skill ambiguous(name, module, globals) {
+        @part = tables.table_find(globals, naming.alias_key(module, name))
+        (part.kind == "nest") {
+            out (part.type == names.AMBIGUOUS)
+        }
+        out no
+    }
+
+    skill missing_box(name, module, globals) {
+        (ambiguous(name, module, globals) == yes) {
+            out naming_errors.ambiguous_part(name)
+        }
+        out naming_errors.unknown_box(name)
+    }
+
+    skill missing_part(name, module, globals) {
+        (ambiguous(name, module, globals) == yes) {
+            out naming_errors.ambiguous_part(name)
+        }
+        out naming_errors.unknown_namespace(name)
+    }
+
+    skill check_module_name(node, name, module, globals, diagnostics) {
+        (name == "error") {
+            out journal.add_diagnostic(diagnostics, journal.placed(node, naming_errors.name_reserved(name)))
+        }
+        @target = routes.module_alias(globals, module, name)
+        (str.bytes(target) > 0) {
+            out journal.add_diagnostic(diagnostics, journal.placed(node, naming_errors.name_taken_by_module(name, target)))
+        }
+
+        @root = tables.table_find(globals, naming.alias_key(names.ROOT_MARK, name))
+        (root.kind == "root") {
+            out journal.add_diagnostic(diagnostics, journal.placed(node, naming_errors.name_taken_by_root(name)))
+        }
+        out diagnostics
+    }
+}

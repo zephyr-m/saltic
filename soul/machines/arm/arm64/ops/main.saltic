@@ -1,0 +1,164 @@
+-- ops — операции договора над ролями на AArch64: константы, пересылки,
+-- арифметика, логика, сдвиги, сравнения в 0/1, add_checked, умножение и
+-- деление, дробные (d0, d1). Константа — movz / movn и movk по 16-битным
+-- половинам; число вне команды — через временный регистр (roles.TEMP).
+-- Логическое с непосредственным — команда с маской, если число — 2^k − 1 или
+-- −2^k (TAG_MASK и его дополнение), иначе через TEMP.
+--
+-- Слово команды и константы в регистрах — ops/numbers_on
+-- move_on / negate_on(image, to, from)
+-- add_immediate_on(image, to, from, n); binary_op(image, op, to, left, right)
+-- logical(image, op, to, from, n) — op encoder.AND / ORR / EOR; mask(n) -> [N, immr, imms]
+--     или [] (k до MASK_LIMIT: на RV32I больше 2^28 не посчитать)
+-- shift(image, op, to, from, count) — op SHIFT_LEFT / SHIFT_RIGHT / SHIFT_ARITHMETIC
+-- compare_op(image, condition, to, left, right) / compare_immediate_op(image, condition, to, from, n)
+-- checked_on(image, op) — VALUE = VALUE ± ERROR, ERROR = CALL_NO_ERROR или ERROR_NUMBER_OVERFLOW
+-- Умножение, деление и дробные — ops/products
+-- Хозяин — Ops { coder, places } (СОП, 22.11.2026): навыки ниже — его методы.
+
+use core.group
+use compiler.contract.abi
+use compiler.gorn.backend
+use machines.arm.arm64.encoder
+use machines.arm.arm64.roles
+use compiler.gorn.machine.word
+use machines.arm.arm64.ops.numbers_on
+
+MASK_BITS = 63
+MASK_LIMIT = 24
+SHIFT_LEFT = 0
+SHIFT_RIGHT = 1
+SHIFT_ARITHMETIC = 2
+
+Ops = Box {
+    coder = Encoder {},
+    places = Roles {},
+    word_kit = Word {},
+    constant_writer = numbers_on.NumbersOn {}
+
+    skill move_on(image, to, from) {
+        constant_writer.emit_on(image, coder.register_op(encoder.ORR, places.register(to), encoder.ZERO_REGISTER, places.register(from)))
+        out none
+    }
+
+    skill negate_on(image, to, from) {
+        constant_writer.emit_on(image, coder.register_op(encoder.SUB, places.register(to), encoder.ZERO_REGISTER, places.register(from)))
+        out none
+    }
+
+    skill add_immediate_on(image, to, from, value) {
+        @rd = places.register(to)
+        @rn = places.register(from)
+        ((value >= 0) ○ (value < 4096)) {
+            constant_writer.emit_on(image, coder.add_immediate_word(rd, rn, value))
+            out none
+        }
+        ((value < 0) ○ (value > -4096)) {
+            constant_writer.emit_on(image, coder.sub_immediate(rd, rn, -value))
+            out none
+        }
+
+        constant_writer.number(image, roles.TEMP, value)
+        constant_writer.emit_on(image, coder.register_op(encoder.ADD, rd, rn, roles.TEMP))
+        out none
+    }
+
+    skill binary_op(image, op, to, left, right) {
+        constant_writer.emit_on(image, coder.register_op(op, places.register(to), places.register(left), places.register(right)))
+        out none
+    }
+
+    skill mask(value) {
+        @ones = 1
+        drum (MASK_LIMIT) {
+            @power = ones + 1
+            pick {
+                (value == ones) {
+                    out [1, 0, beat]
+                }
+                (value == -power) {
+                    out [1, MASK_BITS - beat, MASK_BITS - 1 - beat]
+                }
+            }
+            ones = ones * 2 + 1
+        }
+        out []
+    }
+
+    skill logical(image, op, to, from, value) {
+        @rd = places.register(to)
+        @rn = places.register(from)
+        @fields = mask(value)
+        (group.count(fields) == 3) {
+            @immediate = encoder.AND_IMMEDIATE
+            pick {
+                (op == encoder.ORR) {
+                    immediate = encoder.ORR_IMMEDIATE
+                }
+                (op == encoder.EOR) {
+                    immediate = encoder.EOR_IMMEDIATE
+                }
+            }
+            constant_writer.emit_on(image, coder.logical_immediate(immediate, rd, rn, group.get(fields, 0), group.get(fields, 1), group.get(fields, 2)))
+            out none
+        }
+
+        constant_writer.number(image, roles.TEMP, value)
+        constant_writer.emit_on(image, coder.register_op(op, rd, rn, roles.TEMP))
+        out none
+    }
+
+    skill shift(image, op, to, from, count) {
+        @rd = places.register(to)
+        @rn = places.register(from)
+        pick {
+            (op == SHIFT_LEFT) {
+                constant_writer.emit_on(image, coder.bitfield(encoder.UBFM, rd, rn, (64 - count) % 64, MASK_BITS - count))
+                out none
+            }
+            (op == SHIFT_RIGHT) {
+                constant_writer.emit_on(image, coder.bitfield(encoder.UBFM, rd, rn, count, MASK_BITS))
+                out none
+            }
+        }
+
+        constant_writer.emit_on(image, coder.bitfield(encoder.SBFM, rd, rn, count, MASK_BITS))
+        out none
+    }
+
+    skill compare_op(image, condition, to, left, right) {
+        constant_writer.emit_on(image, coder.register_op(encoder.SUBS, encoder.ZERO_REGISTER, places.register(left), places.register(right)))
+        constant_writer.emit_on(image, coder.cset(places.register(to), condition))
+        out none
+    }
+
+    skill compare_immediate_op(image, condition, to, from, value) {
+        @fits = no
+        (value >= 0) {
+            fits = (value < 4096)
+        }
+        pick {
+            (fits == yes) {
+                constant_writer.emit_on(image, coder.compare_immediate_word(places.register(from), value))
+            }
+            {
+                constant_writer.number(image, roles.TEMP, value)
+                constant_writer.emit_on(image, coder.register_op(encoder.SUBS, encoder.ZERO_REGISTER, places.register(from), roles.TEMP))
+            }
+        }
+
+        constant_writer.emit_on(image, coder.cset(places.register(to), condition))
+        out none
+    }
+
+    skill checked_on(image, op) {
+        @value = places.register(backend.VALUE)
+        @fault = places.register(backend.ERROR)
+        constant_writer.emit_on(image, coder.register_op(op, value, value, fault))
+
+        constant_writer.number(image, roles.TEMP, abi.CALL_NO_ERROR)
+        constant_writer.number(image, roles.TEMP2, abi.ERROR_NUMBER_OVERFLOW)
+        constant_writer.emit_on(image, coder.select(encoder.CSEL, fault, roles.TEMP2, roles.TEMP, encoder.VS))
+        out none
+    }
+}

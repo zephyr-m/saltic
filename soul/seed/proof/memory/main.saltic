@@ -1,0 +1,167 @@
+-- memory test — модель памяти: мусор вызовов освобождается, результат out и
+-- записи в чужой Box переживают выход, константы живут, MemoryExhausted
+-- ловится rescue, длинные цепочки откатываются целиком.
+-- Набор на craft.mantis (Exam); гоняет tests/run.sh (test_memory).
+--
+-- Box subject.Item { name, tags, next } / subject.Holder { item, count } — образцы
+-- garbage / churn / make_item / link / next_name / next_tag / make_pair /
+--     attach / store_into / pass_down / attach_twice / read_shared / exhaust /
+--     long_chain / chain_length / abort_case — нагрузка и материал проверок
+-- reclaimed / returned_values / escaped_values / constant_values / exhausted /
+--     aborted(exam) — проверки в exam
+-- program() -> итог exam.done()
+
+use core.group
+use core.num
+use io
+use craft.mantis
+use proof.memory.burning
+use proof.memory.keeping
+use proof.memory.subject
+
+SHARED = [subject.Item {
+    name = "общий"
+}, "константа"]
+
+Memory = Box {
+    fire = Burning {},
+    keepers = Keeping {}
+
+    skill read_shared() {
+        @burn = fire.churn(10)
+        @first = group.get(SHARED, 0)
+        out first.name
+    }
+
+    skill long_chain(count) {
+        @head = keepers.link(subject.Item {
+            name = "начало"
+        }, none)
+        drum (count) {
+            head = keepers.link(subject.Item {
+                name = num.text(beat)
+            }, head)
+        }
+        out head
+    }
+
+    skill chain_length(head) {
+        @count = 0
+        @node = head
+        @active = yes
+        drum (100000) {
+            ((active == yes) ○ (node.next == none)) {
+                active = no
+            }
+            (active == yes) {
+                count = count + 1
+                node = node.next
+            }
+        }
+
+        out count
+    }
+
+    skill abort_case(count) {
+        @chain = long_chain(count)
+        @length = chain_length(chain)
+        (chain.name == num.text(count - 1)) {
+            out length
+        }
+        out -1
+    }
+
+    skill reclaimed(exam) {
+        exam.equal("регион: мусор вызовов освобождается", fire.churn(10000), "9999")
+        out none
+    }
+
+    skill returned_values(exam) {
+        @item = keepers.make_item("корень", 4)
+        exam.equal("регион: имя пережило выход", item.name, "корень")
+        exam.equal("регион: группа пережила выход", group.count(item.tags), 4)
+        exam.equal("регион: строка в группе", group.get(item.tags, 2), "корень2")
+
+        exam.equal("регион: вложенный объект", keepers.next_name(item), "корень.child")
+        @burn = fire.churn(200)
+        exam.equal("регион: копия не затёрта", keepers.next_tag(item, 3), "корень3")
+
+        @pair = keepers.make_pair()
+        @first = group.get(pair, 0)
+        first.count = 5
+
+        @second = group.get(pair, 1)
+        exam.equal("регион: общий объект остался общим", second.count, 5)
+        out none
+    }
+
+    skill escaped_values(exam) {
+        @holder = subject.Holder {}
+        keepers.attach(holder, "внешний")
+
+        @burn = fire.churn(200)
+        exam.equal("побег: поле старого объекта", holder.item.name, "внешний")
+        exam.equal("побег: группа в поле", group.get(holder.item.tags, 1), "внешний1")
+        exam.equal("побег: вложенные регионы", keepers.attach_twice(holder), 3)
+
+        keepers.pass_down(holder)
+        burn = fire.churn(200)
+        exam.equal("побег: значение старше записи", keepers.next_name(holder.item), "переданный.child")
+
+        keepers.attach(holder, "второй")
+        burn = fire.churn(200)
+        exam.equal("побег: последнее значение", keepers.next_name(holder.item), "второй.child")
+        drum (300) {
+            keepers.attach(holder, num.text(beat))
+        }
+
+        burn = fire.churn(200)
+        exam.equal("побег: много записей", holder.item.name, "299")
+        exam.equal("побег: счётчик записей", holder.count, 304)
+        out none
+    }
+
+    skill constant_values(exam) {
+        exam.equal("константа: создана внутри региона", read_shared(), "общий")
+        @burn = fire.churn(200)
+
+        @first = group.get(SHARED, 0)
+        exam.equal("константа: объект жив", first.name, "общий")
+        exam.equal("константа: строка жива", group.get(SHARED, 1), "константа")
+        out none
+    }
+
+    skill exhausted(exam) {
+        @caught = no
+        @result = fire.exhaust() rescue |err| {
+            io.show("исчерпание: {err}")
+            caught = yes
+            "пусто"
+        }
+
+        exam.confirms("исчерпание: ошибка поймана rescue", caught)
+        exam.equal("исчерпание: программа продолжает работу", result, "пусто")
+        exam.equal("исчерпание: память снова доступна", fire.churn(2000), "1999")
+        out none
+    }
+
+    skill aborted(exam) {
+        exam.equal("откат: длинная цепочка цела", abort_case(9000), 9000)
+        exam.equal("откат: память возвращена выше", fire.churn(2000), "1999")
+        out none
+    }
+}
+
+program() {
+    @trial = Memory {}
+    @exam = Mantis {}
+    trial.reclaimed(exam)
+    trial.returned_values(exam)
+
+    trial.escaped_values(exam)
+    trial.constant_values(exam)
+    trial.exhausted(exam)
+    trial.aborted(exam)
+
+    out exam.done()
+}

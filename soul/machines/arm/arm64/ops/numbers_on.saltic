@@ -1,0 +1,119 @@
+-- numbers_on — константы в регистрах AArch64: movz / movn и movk по 16-битным половинам.
+--
+-- NumbersOn — emit_on(image, encoded) — слово команды в код
+--     load_constant(image, register, halves) — [h0, h1, h2, h3] младшая первой
+--     word_halves(word) / wide_halves(wide) -> половины (слово — со знаком)
+--     number(image, register, n) — число со знаком в пределах 32 бит
+--     load_immediate_on / load_word_on / load_wide_on(image, to, …) — в роль
+
+use core.group
+use machines.arm.arm64.encoder
+use machines.arm.arm64.roles
+use compiler.gorn.machine.word
+
+HALF = 65536
+TOP_HALF = 65535
+
+NumbersOn = Box {
+    coder = Encoder {},
+    places = Roles {},
+    word_kit = Word {}
+
+    skill emit_on(image, encoded) {
+        @billet_machine = image
+        billet_machine.emit_word(encoded)
+        out none
+    }
+
+    skill word_halves(value) {
+        @fill = 0
+        (value.b3 > 127) {
+            fill = TOP_HALF
+        }
+        out [value.b0 + value.b1 * 256, value.b2 + value.b3 * 256, fill, fill]
+    }
+
+    skill wide_halves(value) {
+        @low = word_halves(value.low)
+        @high = word_halves(value.high)
+        out [group.get(low, 0), group.get(low, 1), group.get(high, 0), group.get(high, 1)]
+    }
+
+    skill load_constant(image, register, halves) {
+        @ones = 0
+        @zeros = 0
+        drum (halves) {
+            @halve = group.get(halves, beat)
+            pick {
+                (halve == TOP_HALF) {
+                    ones = ones + 1
+                }
+                (halve == 0) {
+                    zeros = zeros + 1
+                }
+            }
+        }
+
+        @fill = 0
+        (ones > zeros) {
+            fill = TOP_HALF
+        }
+
+        @started = no
+        drum (4) {
+            @half = group.get(halves, beat)
+            ((half == fill) == no) {
+                pick {
+                    (started == yes) {
+                        emit_on(image, coder.move_wide(encoder.MOVK, register, half, beat))
+                    }
+                    (fill == 0) {
+                        emit_on(image, coder.move_wide(encoder.MOVZ, register, half, beat))
+                    }
+                    {
+                        emit_on(image, coder.move_wide(encoder.MOVN, register, TOP_HALF - half, beat))
+                    }
+                }
+                started = yes
+            }
+        }
+        (started == yes) {
+            out none
+        }
+        (fill == 0) {
+            emit_on(image, coder.move_wide(encoder.MOVZ, register, 0, 0))
+            out none
+        }
+
+        emit_on(image, coder.move_wide(encoder.MOVN, register, 0, 0))
+        out none
+    }
+
+    skill number(image, register, value) {
+        ((value >= 0) ○ (value < HALF)) {
+            emit_on(image, coder.move_wide(encoder.MOVZ, register, value, 0))
+            out none
+        }
+        ((value < 0) ○ (value >= -HALF)) {
+            emit_on(image, coder.move_wide(encoder.MOVN, register, -value - 1, 0))
+            out none
+        }
+        load_constant(image, register, word_halves(word_kit.from_signed(value)))
+        out none
+    }
+
+    skill load_immediate_on(image, to, value) {
+        number(image, places.register(to), value)
+        out none
+    }
+
+    skill load_word_on(image, to, value) {
+        load_constant(image, places.register(to), word_halves(value))
+        out none
+    }
+
+    skill load_wide_on(image, to, value) {
+        load_constant(image, places.register(to), wide_halves(value))
+        out none
+    }
+}

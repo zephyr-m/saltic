@@ -1,0 +1,332 @@
+-- signals — рантайм: сбой памяти и второй хозяин (billet.signals — x86-64 Linux, вход
+-- x86_signal_entry платформы).
+--
+-- Signals — emit_runtime_begin(billet) — метка RUNTIME_BEGIN: начало кода рантайма (граница последнего навыка)
+--     emit_signals(billet) — emit_install: rt_install_signals (SIGSEGV и SIGBUS — на вход
+--     платформы, rt_sigaction); emit_crash_signal: rt_crash_signal (VALUE — адрес сбоя, ERROR —
+--     адрес команды, ARG2 — вершина стека в момент сбоя, FRAME — кадр навыка: «сбой памяти: адрес …»
+--     и «путь: …», выход SIGNAL_EXIT); emit_where: rt_where (ERROR — адрес → VALUE «навык · файл» по
+--     billet.placed: последний навык, начало которого не выше адреса; ERROR = WHERE_SKILL,
+--     WHERE_RUNTIME или WHERE_NOWHERE; цепочка сравнений — исполняется только при сбое)
+--     emit_owner_note — rt_owner_note(ARG2 — вид): «второй хозяин …: навык · файл» в поток ошибок
+--     emit_trail_oom — rt_trail_oom: навык, где кончилась память (rt_where по стеку), — в след
+--     slot_load / slot_store(billet, register, label) — ячейки сбоя
+-- Путь: место сбоя; если это рантайм — первый адрес возврата в навык на стеке от вершины до FRAME (кто
+--     позвал рантайм); дальше по кадрам x86: [FRAME] — адрес возврата, предыдущий кадр — в слоте
+--     previous_frame (не дальше SIGNAL_DEPTH звеньев)
+-- Тексты rt_*_text — у crash; rt_trail_print, rt_trail_push — строками (trail сам берёт crash)
+
+use core.group
+use core.system
+use compiler.contract.abi
+use compiler.gorn.backend
+use compiler.gorn.platform
+use compiler.gorn.constants.frame_loads
+use compiler.gorn.backend.cell
+use compiler.gorn.backend.runtime.crash
+
+STDERR = 2
+RUNTIME_BEGIN = "rt_runtime_begin"
+SIGNAL_ENTRY = "x86_signal_entry"
+SIGNAL_DEPTH = 16
+WHERE_SKILL = 0
+WHERE_RUNTIME = 2
+WHERE_NOWHERE = 1
+SIGNALS = [11, 7]
+SIGNAL_FLAGS = 67108868
+SIGNAL_EXIT = 139
+CRASH_SIGNAL = "rt_crash_signal"
+INSTALL_SIGNALS = "rt_install_signals"
+WHERE = "rt_where"
+OWNER_NOTE = "rt_owner_note"
+TRAIL_OOM = "rt_trail_oom"
+
+Signals = Box {
+    crashes = Crash {},
+    frame_slots = frame_loads.FrameLoads {},
+    cell_kit = Cell {}
+
+    skill emit_runtime_begin(billet) {
+        (billet.signals == no) {
+            out none
+        }
+        @executor = billet.executor
+        executor.label(RUNTIME_BEGIN)
+        out none
+    }
+
+    skill emit_install(billet) {
+        @executor = billet.executor
+        executor.label(INSTALL_SIGNALS)
+        executor.add_immediate(backend.STACK, backend.STACK, -48)
+        executor.store(backend.RETURN, backend.STACK, 40)
+
+        executor.load_address(backend.SCRATCH0, SIGNAL_ENTRY, 0)
+        executor.store(backend.SCRATCH0, backend.STACK, 0)
+        executor.store(backend.SCRATCH0, backend.STACK, 16)
+        executor.load_immediate(backend.SCRATCH0, SIGNAL_FLAGS)
+
+        executor.store(backend.SCRATCH0, backend.STACK, 8)
+        executor.store_zero(backend.STACK, 24)
+        drum (SIGNALS) {
+            @signal_2 = group.get(SIGNALS, beat)
+            executor.load_immediate(backend.VALUE, signal_2)
+
+            executor.move(backend.ERROR, backend.STACK)
+            executor.load_immediate(backend.ARG2, 0)
+            executor.load_immediate(backend.ARG3, 8)
+            executor.syscall(system.SYSCALL_RT_SIGACTION)
+        }
+
+        executor.load(backend.RETURN, backend.STACK, 40)
+        executor.add_immediate(backend.STACK, backend.STACK, 48)
+        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
+        executor.ret()
+
+        out none
+    }
+
+    skill slot_load(billet, register, label) {
+        @executor = billet.executor
+        cell_kit.cell_load(executor, register, backend.SCRATCH0, label)
+        out none
+    }
+
+    skill slot_store(billet, register, label) {
+        @executor = billet.executor
+        cell_kit.cell_store(executor, register, backend.SCRATCH0, label)
+        out none
+    }
+
+    skill emit_crash_signal(billet) {
+        @executor = billet.executor
+
+        @frames = billet.fresh_label("signal_frames")
+        @scan = billet.fresh_label("signal_scan")
+        @frame = billet.fresh_label("signal_frame")
+        @done = billet.fresh_label("signal_done")
+
+        executor.label(CRASH_SIGNAL)
+        slot_store(billet, backend.VALUE, crash.SIGNAL_FAULT)
+
+        slot_store(billet, backend.ERROR, crash.SIGNAL_AT)
+        slot_store(billet, backend.ARG2, crash.SIGNAL_SP)
+        slot_store(billet, backend.FRAME, crash.SIGNAL_FRAME)
+        crashes.show_text(billet, crash.SIGNAL_TEXT)
+
+        slot_load(billet, backend.VALUE, crash.SIGNAL_FAULT)
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.call("rt_show")
+        executor.call("rt_newline")
+
+        crashes.show_text(billet, crash.PATH_TEXT)
+        slot_load(billet, backend.ERROR, crash.SIGNAL_AT)
+        executor.call(WHERE)
+
+        slot_store(billet, backend.ERROR, crash.SIGNAL_FAULT)
+        executor.call("rt_show")
+
+        slot_load(billet, backend.ERROR, crash.SIGNAL_FAULT)
+        executor.load_immediate(backend.SCRATCH1, WHERE_RUNTIME)
+        executor.branch_not_equal(backend.ERROR, backend.SCRATCH1, frames)
+
+        executor.label(scan)
+        slot_load(billet, backend.SCRATCH1, crash.SIGNAL_SP)
+        slot_load(billet, backend.SCRATCH2, crash.SIGNAL_FRAME)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH1, backend.SCRATCH2, frames)
+
+        executor.load(backend.ERROR, backend.SCRATCH1, 0)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, 8)
+        slot_store(billet, backend.SCRATCH1, crash.SIGNAL_SP)
+        executor.call(WHERE)
+
+        executor.branch_nonzero(backend.ERROR, scan)
+        slot_store(billet, backend.VALUE, crash.SIGNAL_AT)
+        crashes.show_text(billet, crash.ARROW_TEXT)
+
+        slot_load(billet, backend.VALUE, crash.SIGNAL_AT)
+        executor.call("rt_show")
+
+        executor.label(frames)
+        executor.load_immediate(backend.SCRATCH1, SIGNAL_DEPTH)
+        slot_store(billet, backend.SCRATCH1, crash.SIGNAL_SP)
+
+        executor.label(frame)
+        slot_load(billet, backend.SCRATCH1, crash.SIGNAL_SP)
+        executor.branch_zero(backend.SCRATCH1, done)
+
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, -1)
+        slot_store(billet, backend.SCRATCH1, crash.SIGNAL_SP)
+        slot_load(billet, backend.SCRATCH1, crash.SIGNAL_FRAME)
+        executor.branch_zero(backend.SCRATCH1, done)
+
+        executor.load(backend.ERROR, backend.SCRATCH1, 0)
+        executor.load(backend.SCRATCH1, backend.SCRATCH1, frame_slots.previous_frame_load_offset(billet.words))
+        slot_store(billet, backend.SCRATCH1, crash.SIGNAL_FRAME)
+        executor.call(WHERE)
+
+        executor.branch_nonzero(backend.ERROR, done)
+        slot_store(billet, backend.VALUE, crash.SIGNAL_AT)
+        crashes.show_text(billet, crash.ARROW_TEXT)
+
+        slot_load(billet, backend.VALUE, crash.SIGNAL_AT)
+        executor.call("rt_show")
+        executor.jump(frame)
+
+        executor.label(done)
+        executor.call("rt_newline")
+
+        executor.load_immediate(backend.VALUE, SIGNAL_EXIT)
+        executor.jump(platform.EXIT)
+        out none
+    }
+
+    skill emit_where(billet) {
+        @executor = billet.executor
+        @found = billet.fresh_label("where_found")
+
+        executor.label(WHERE)
+        executor.load_address(backend.ARG3, crash.SIGNAL_NOWHERE_TEXT, 0)
+        executor.load_immediate(backend.SCRATCH1, WHERE_NOWHERE)
+
+        @spots = group.add(billet.placed, [RUNTIME_BEGIN, crash.SIGNAL_RUNTIME_TEXT])
+        drum (spots) {
+            @spot = group.get(spots, beat)
+            @next = billet.fresh_label("where_next")
+            executor.load_address(backend.SCRATCH0, group.get(spot, 0), 0)
+            executor.branch_greater_equal_unsigned(backend.ERROR, backend.SCRATCH0, next)
+
+            executor.jump(found)
+            executor.label(next)
+            executor.load_address(backend.ARG3, group.get(spot, 1), 0)
+
+            @kind = WHERE_SKILL
+            (group.get(spot, 0) == RUNTIME_BEGIN) {
+                kind = WHERE_RUNTIME
+            }
+            executor.load_immediate(backend.SCRATCH1, kind)
+        }
+
+        executor.label(found)
+        executor.move(backend.ERROR, backend.SCRATCH1)
+        executor.move(backend.VALUE, backend.ARG3)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
+
+        executor.ret()
+        out none
+    }
+
+    skill emit_owner_note(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        @value = billet.fresh_label("owner_value")
+        @place = billet.fresh_label("owner_place")
+
+        @scan = billet.fresh_label("owner_scan")
+        @frame = billet.fresh_label("owner_frame")
+        @where = billet.fresh_label("owner_where")
+        @show = billet.fresh_label("owner_show")
+
+        executor.label(OWNER_NOTE)
+        executor.add_immediate(backend.STACK, backend.STACK, -w * 3)
+        executor.store(backend.RETURN, backend.STACK, 0)
+
+        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH0, crash.OUT_FD)
+        executor.store(backend.SCRATCH1, backend.STACK, w * 2)
+        executor.load_immediate(backend.SCRATCH1, STDERR)
+        executor.store(backend.SCRATCH1, backend.SCRATCH0, 0)
+
+        executor.load_immediate(backend.SCRATCH1, abi.OBJECT_KIND_BOX)
+        executor.branch_not_equal(backend.ARG2, backend.SCRATCH1, value)
+        crashes.show_text(billet, crash.OWNER_BOX_TEXT)
+        executor.jump(place)
+
+        executor.label(value)
+        crashes.show_text(billet, crash.OWNER_VALUE_TEXT)
+
+        executor.label(place)
+        executor.add_immediate(backend.SCRATCH1, backend.STACK, w * 3)
+        executor.store(backend.SCRATCH1, backend.STACK, w)
+
+        executor.label(scan)
+        executor.load(backend.SCRATCH1, backend.STACK, w)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH1, backend.FRAME, frame)
+
+        executor.load(backend.ERROR, backend.SCRATCH1, 0)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, w)
+        executor.store(backend.SCRATCH1, backend.STACK, w)
+        executor.call(WHERE)
+
+        executor.branch_nonzero(backend.ERROR, scan)
+        executor.jump(show)
+
+        executor.label(frame)
+        executor.load_immediate(backend.ERROR, 0)
+        executor.branch_zero(backend.FRAME, where)
+        executor.load(backend.ERROR, backend.FRAME, 0)
+
+        executor.label(where)
+        executor.call(WHERE)
+
+        executor.label(show)
+        executor.call("rt_show")
+        executor.call("rt_newline")
+
+        executor.load(backend.SCRATCH1, backend.STACK, w * 2)
+        cell_kit.cell_store(executor, backend.SCRATCH1, backend.SCRATCH0, crash.OUT_FD)
+        executor.load(backend.RETURN, backend.STACK, 0)
+        executor.add_immediate(backend.STACK, backend.STACK, w * 3)
+
+        executor.ret()
+        out none
+    }
+
+    skill emit_trail_oom(billet) {
+        @executor = billet.executor
+        @w = billet.words.bytes
+        @scan = billet.fresh_label("trail_oom_scan")
+        @done = billet.fresh_label("trail_oom_done")
+
+        executor.label(TRAIL_OOM)
+        executor.add_immediate(backend.STACK, backend.STACK, -w * 2)
+        executor.store(backend.RETURN, backend.STACK, 0)
+
+        executor.add_immediate(backend.SCRATCH1, backend.STACK, w * 2)
+        executor.store(backend.SCRATCH1, backend.STACK, w)
+
+        executor.label(scan)
+        executor.load(backend.SCRATCH1, backend.STACK, w)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH1, backend.FRAME, done)
+
+        executor.load(backend.ERROR, backend.SCRATCH1, 0)
+        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, w)
+        executor.store(backend.SCRATCH1, backend.STACK, w)
+        executor.call(WHERE)
+
+        executor.branch_nonzero(backend.ERROR, scan)
+        executor.load_immediate(backend.ARG2, 0)
+        executor.call("rt_trail_push")
+
+        executor.label(done)
+        executor.load(backend.RETURN, backend.STACK, 0)
+        executor.add_immediate(backend.STACK, backend.STACK, w * 2)
+        executor.ret()
+
+        out none
+    }
+
+    skill emit_signals(billet) {
+        (billet.signals == no) {
+            out none
+        }
+        emit_install(billet)
+        emit_trail_oom(billet)
+        emit_crash_signal(billet)
+
+        (billet.owner_notes == yes) {
+            emit_owner_note(billet)
+        }
+        emit_where(billet)
+        out none
+    }
+}

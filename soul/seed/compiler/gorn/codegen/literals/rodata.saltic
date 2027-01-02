@@ -1,0 +1,124 @@
+-- rodata — постоянные данные образа: строки и группы из одних литералов, каждая под своей меткой.
+--
+-- Rodata — string_label(billet, text) -> метка строки, одна на каждый текст (таблица strings);
+--     string_find — есть ли она уже; static_group(items) -> yes, если группа вся из литералов;
+--     group_label(billet, items) -> метка такой группы; literal_word(node) -> её слово;
+--     load_static_group(billet, items) — адрес группы с тегом в VALUE
+
+use compiler.gorn.codegen.literals
+use core.str
+use core.group
+use compiler.contract.abi
+use compiler.nodes
+use compiler.gorn.constants
+use compiler.gorn.constants.object_bytes
+use compiler.gorn.backend
+use compiler.gorn.machine.word
+use compiler.gorn.state.symbol
+
+Rodata = Box {
+    literal_ops = Literals {},
+    node_ops = Nodes {},
+    constant_ops = Constants {},
+    object_sizes = object_bytes.ObjectBytes {},
+    word_kit = Word {}
+
+    skill string_find(billet, text) {
+        @table = billet.strings
+        out table.find_text(text)
+    }
+
+    skill string_label(billet, text) {
+        @known = string_find(billet, text)
+        (str.bytes(known.name) > 0) {
+            out known.name
+        }
+
+        @label = billet.fresh_label("string")
+        @length = str.bytes(text)
+        @payload_bytes = object_sizes.string_storage_bytes(billet.words, length)
+
+        @executor = billet.executor
+        executor.align(backend.RODATA, constants.DATA_ALIGNMENT)
+        executor.data_label(backend.RODATA, label)
+        constant_ops.emit_static_header(billet, backend.RODATA, abi.OBJECT_KIND_STRING, payload_bytes)
+
+        executor.data_word(backend.RODATA, word_kit.from_number(length))
+        executor.data_text(backend.RODATA, text)
+        executor.align(backend.RODATA, constants.DATA_ALIGNMENT)
+
+        @table = billet.strings
+        table.keep(Symbol {
+            name = label,
+            kind = "string",
+            text = text
+        })
+        out label
+    }
+
+    skill static_group(items) {
+        (group.count(items) == 0) {
+            out no
+        }
+        drum (items) {
+            @item_2 = group.get(items, beat)
+            (literal_ops.constant_literal(item_2) == no) {
+                out no
+            }
+        }
+        out yes
+    }
+
+    skill literal_word(node) {
+        @plain = node_ops.plain(node)
+        @tag = group.get(plain, 0)
+        pick {
+            (tag == "answer") {
+                (group.get(plain, 1) == "yes") {
+                    out word_kit.from_number(abi.YES)
+                }
+                out word_kit.from_number(abi.NO)
+            }
+            (tag == "none") {
+                out word_kit.from_number(abi.NONE)
+            }
+            (tag == "dead") {
+                out word_kit.from_number(abi.NONE)
+            }
+        }
+
+        @number = group.get(plain, 1)
+        (tag == "binary") {
+            number = -group.get(node_ops.plain(group.get(plain, 3)), 1)
+        }
+
+        @payload = word_kit.from_signed(number)
+        @shifted = payload.shifted(abi.TAG_SHIFT)
+        out shifted.sum_number(abi.TAG_NUMBER)
+    }
+
+    skill group_label(billet, items) {
+        @label = billet.fresh_label("group")
+        @count = group.count(items)
+        @executor = billet.executor
+        @words = billet.words
+
+        executor.align(backend.RODATA, constants.DATA_ALIGNMENT)
+        executor.data_label(backend.RODATA, label)
+        constant_ops.emit_static_header(billet, backend.RODATA, abi.OBJECT_KIND_GROUP, object_sizes.group_storage_bytes(words, count))
+        executor.data_word(backend.RODATA, word_kit.from_number(count))
+
+        drum (items) {
+            @item_2 = group.get(items, beat)
+            executor.data_word(backend.RODATA, literal_word(item_2))
+        }
+        out label
+    }
+
+    skill load_static_group(billet, items) {
+        @executor = billet.executor
+        executor.load_address(backend.VALUE, group_label(billet, items), 0)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_GROUP)
+        out none
+    }
+}

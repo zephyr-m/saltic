@@ -1,0 +1,181 @@
+-- ops — константы, арифметика и сравнения; сдвиги — shifts. Временные a14 и a15
+-- прячутся на стек, если команде не хватает поля.
+-- Хозяин — Ops { coder, places, writer, access_ops } (СОП, 22.11.2026): навыки ниже — его методы.
+
+use compiler.contract.abi
+use machines.xtensa.lx6.asm
+use machines.xtensa.lx6.encode
+use machines.xtensa.lx6.roles
+use machines.xtensa.lx6.access
+
+Ops = Box {
+    coder = Encode {},
+    places = Roles {},
+    writer = Asm {},
+    access_ops = Access {}
+
+    skill imm_reg(prog, reg, value) {
+        ((value > 2047) ○○ (value < 0 - 2048)) {
+            out writer.pool_literal(prog, reg, value)
+        }
+        out writer.emit3(prog, coder.movi(reg, value))
+    }
+
+    skill move_on(prog, dest, src) {
+        @rd = places.reg(dest)
+        @rs = places.reg(src)
+        ((rd >= 0) ○ (rs >= 0)) {
+            (rd == rs) {
+                out prog
+            }
+            out writer.emit3(prog, coder.or_word(rd, rs, rs))
+        }
+
+        prog = access_ops.spill(prog)
+        prog = access_ops.fetch(prog, src, 14)
+        out access_ops.finish(prog, dest)
+    }
+
+    skill alu(prog, kind, rd, rs, rt) {
+        pick {
+            (kind == 0) {
+                out writer.emit3(prog, coder.add_word(rd, rs, rt))
+            }
+            (kind == 1) {
+                out writer.emit3(prog, coder.sub_word(rd, rs, rt))
+            }
+            (kind == 2) {
+                out writer.emit3(prog, coder.and_word(rd, rs, rt))
+            }
+            (kind == 3) {
+                out writer.emit3(prog, coder.or_word(rd, rs, rt))
+            }
+        }
+        out writer.emit3(prog, coder.xor_word(rd, rs, rt))
+    }
+
+    skill binary_op(prog, dest, left, right, kind) {
+        @rd = places.reg(dest)
+        @rs = places.reg(left)
+        @rt = places.reg(right)
+        ((rd >= 0) ○ (rs >= 0) ○ (rt >= 0)) {
+            out alu(prog, kind, rd, rs, rt)
+        }
+
+        prog = access_ops.spill(prog)
+        prog = access_ops.fetch(prog, left, 14)
+        prog = access_ops.fetch(prog, right, 15)
+        prog = alu(prog, kind, 14, 14, 15)
+
+        out access_ops.finish(prog, dest)
+    }
+
+    skill imm_alu(prog, kind, rd, rs) {
+        pick {
+            (kind == 0) {
+                out writer.emit3(prog, coder.add_word(rd, rs, 15))
+            }
+            (kind == 2) {
+                out writer.emit3(prog, coder.and_word(rd, rs, 15))
+            }
+            (kind == 3) {
+                out writer.emit3(prog, coder.or_word(rd, rs, 15))
+            }
+        }
+        out writer.emit3(prog, coder.xor_word(rd, rs, 15))
+    }
+
+    skill binary_imm(prog, dest, src, value, kind) {
+        @rd = places.reg(dest)
+        @rs = places.reg(src)
+        ((kind == 0) ○ (rd >= 0) ○ (rs >= 0) ○ (value < 128) ○ (value > 0 - 129)) {
+            out writer.emit3(prog, coder.addi(rd, rs, value))
+        }
+
+        prog = access_ops.spill(prog)
+        prog = access_ops.fetch(prog, src, 14)
+        prog = imm_reg(prog, 15, value)
+        prog = imm_alu(prog, kind, 14, 14)
+
+        out access_ops.finish(prog, dest)
+    }
+
+    skill neg(prog, dest, src) {
+        @rd = places.reg(dest)
+        @rs = places.reg(src)
+        ((rd >= 0) ○ (rs >= 0)) {
+            out writer.emit3(prog, coder.neg_word(rd, rs))
+        }
+
+        prog = access_ops.spill(prog)
+        prog = access_ops.fetch(prog, src, 14)
+        prog = writer.emit3(prog, coder.neg_word(14, 14))
+        out access_ops.finish(prog, dest)
+    }
+
+    skill flag(prog, dest, left, right, kind) {
+        prog = access_ops.spill(prog)
+        prog = access_ops.fetch(prog, left, 14)
+        prog = access_ops.fetch(prog, right, 15)
+        pick {
+            (kind == 0) {
+                prog = writer.emit3(prog, coder.blt(14, 15, 9))
+            }
+            (kind == 1) {
+                prog = writer.emit3(prog, coder.bltu(14, 15, 9))
+            }
+        }
+
+        prog = writer.emit3(prog, coder.movi(14, 0))
+        prog = writer.emit3(prog, coder.jump_word(6))
+        prog = writer.emit3(prog, coder.movi(14, 1))
+        out access_ops.finish(prog, dest)
+    }
+
+    skill flag_zero(prog, dest, src, yes_on_zero) {
+        prog = access_ops.spill(prog)
+        prog = access_ops.fetch(prog, src, 14)
+        pick {
+            (yes_on_zero == yes) {
+                prog = writer.emit3(prog, coder.bnez(14, 9))
+            }
+            (yes_on_zero == no) {
+                prog = writer.emit3(prog, coder.beqz(14, 9))
+            }
+        }
+
+        prog = writer.emit3(prog, coder.movi(14, 1))
+        prog = writer.emit3(prog, coder.jump_word(6))
+        prog = writer.emit3(prog, coder.movi(14, 0))
+        out access_ops.finish(prog, dest)
+    }
+
+    skill checked(prog, kind) {
+        pick {
+            (kind == 0) {
+                prog = writer.emit3(prog, coder.add_word(6, 2, 3))
+            }
+            (kind == 1) {
+                prog = writer.emit3(prog, coder.sub_word(6, 2, 3))
+            }
+        }
+        prog = writer.emit3(prog, coder.xor_word(7, 2, 3))
+        pick {
+            (kind == 0) {
+                prog = writer.emit3(prog, coder.bltz(7, 9))
+            }
+            (kind == 1) {
+                prog = writer.emit3(prog, coder.bgez(7, 9))
+            }
+        }
+
+        prog = writer.emit3(prog, coder.xor_word(7, 2, 6))
+        prog = writer.emit3(prog, coder.bltz(7, 12))
+        prog = writer.emit3(prog, coder.movi(3, abi.CALL_NO_ERROR))
+
+        prog = writer.emit3(prog, coder.or_word(2, 6, 6))
+        prog = writer.emit3(prog, coder.jump_word(9))
+        prog = writer.emit3(prog, coder.or_word(2, 6, 6))
+        out writer.emit3(prog, coder.movi(3, abi.ERROR_NUMBER_OVERFLOW))
+    }
+}

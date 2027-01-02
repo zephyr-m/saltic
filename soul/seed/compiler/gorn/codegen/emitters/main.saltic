@@ -1,0 +1,201 @@
+-- emitters — мелкие кусочки кода для codegen: литералы, поля Box, сравнения,
+-- строки в rodata, локальные переменные, быстрые пути.
+-- Каждый навык берёт книжку (billet) и ничего не отдаёт; команды — методами billet.executor
+-- (договор backend); значение — в VALUE, ERROR = CALL_NO_ERROR после
+-- emit_word_result. Строки складываются в rodata один раз (string_find).
+--
+-- negative_literal / constant_literal / literal_ops.fixed_literal(node) -> yes/no — узел
+--     есть константа (число, -число, answer, none; fixed — и wide-number)
+-- immediate_operand / simple_operand / literal_ops.number_operand(billet, node) -> yes/no;
+--     number_tags(billet, left, right) — тег NUMBER у VALUE и ERROR, иначе TypeMismatch
+-- Поля Box — emitters/box_fields, переходы на ошибку и по ответу — emitters/stubs, дробные и унарный
+--     минус — emitters/fraction_code
+-- emit_word_result(billet) — ERROR = CALL_NO_ERROR; emit_answer_from_bit — бит VALUE → yes/no
+-- emit_number_less(billet, smaller, larger) / emit_word_equal(billet) — роли
+-- emit_number_not_less(billet, smaller, larger) — «не меньше» для >= и <=
+-- pack_call(billet, stored) — rt_fixed_pack фиксированного в VALUE (проверку ошибки
+--     ставит codegen)
+-- emit_equal_fast_path(billet) — равные слова без вызова, иначе rt_value_equal
+-- rodata_ops.string_find(billet, text) -> Symbol; rodata_ops.string_label(billet, text) -> метка
+-- rodata_ops.static_group(items) -> yes: непустая, вся из constant_literal; load_static_group —
+--     её адрес в VALUE, сама группа — данными в rodata (group_label -> метка)
+-- literal_ops.emit_string_join(billet) — rt_string_add для "{…}"
+-- load_number / literal_ops.load_number_into(billet, [role,] number) — число с тегом
+-- literal_ops.load_simple(billet, node, role) / literal_ops.load_fixed_literal(billet, value)
+-- store_local(billet, name, value) — запись в слот и вывод типа
+-- store_box(billet, field_ids, type_number) — rt_alloc Box из значений на стеке
+
+use core.str
+use core.group
+use compiler.contract.abi
+use compiler.gorn.constants
+use compiler.gorn.constants.object_bytes
+use compiler.gorn.constants.frame_layout
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.memory.walk.floors
+use compiler.contract.abi.fraction
+use compiler.contract.abi.fixed
+use compiler.gorn.codegen.lookup
+use compiler.gorn.codegen.literals
+use compiler.gorn.codegen.literals.rodata
+use compiler.gorn.codegen.emitters.stubs
+
+Emitters = Box {
+    fixed_table = Fixed {},
+    floor_ops = Floors {},
+    abi_ops = Abi {},
+    fraction_math = Fraction {},
+    resolver = Lookup {},
+    object_sizes = object_bytes.ObjectBytes {},
+    framing = frame_layout.FrameLayout {},
+    literal_ops = Literals {},
+    rodata_ops = Rodata {},
+    stub_ops = Stubs {}
+
+    skill number_tags(billet, left_number, right_number) {
+        ((left_number == yes) ○ (right_number == yes)) {
+            out none
+        }
+        @executor = billet.executor
+        @ok = billet.fresh_label("number_tags")
+        pick {
+            (left_number == yes) {
+                executor.and_immediate(backend.SCRATCH0, backend.ERROR, abi.TAG_MASK)
+            }
+            (right_number == yes) {
+                executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.TAG_MASK)
+            }
+            {
+                executor.or(backend.SCRATCH0, backend.VALUE, backend.ERROR)
+                executor.and_immediate(backend.SCRATCH0, backend.SCRATCH0, abi.TAG_MASK)
+            }
+        }
+
+        executor.jump_if_zero(backend.SCRATCH0, ok)
+        executor.load_immediate(backend.VALUE, 0)
+        executor.load_immediate(backend.ERROR, abi.ERROR_TYPE_MISMATCH)
+        stub_ops.fail_jump(billet)
+
+        executor.label(ok)
+        out none
+    }
+
+    skill emit_word_result(billet) {
+        @executor = billet.executor
+        executor.load_immediate(backend.ERROR, abi.CALL_NO_ERROR)
+        out none
+    }
+
+    skill emit_answer_from_bit(billet) {
+        @executor = billet.executor
+        executor.shift_left(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.add_immediate(backend.VALUE, backend.VALUE, abi.NO)
+        emit_word_result(billet)
+
+        out none
+    }
+
+    skill emit_number_less(billet, smaller, larger) {
+        @executor = billet.executor
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+        executor.set_less(backend.VALUE, smaller, larger)
+
+        emit_answer_from_bit(billet)
+        out none
+    }
+
+    skill emit_number_not_less(billet, smaller, larger) {
+        @executor = billet.executor
+        executor.shift_right_signed(backend.VALUE, backend.VALUE, abi.TAG_SHIFT)
+        executor.shift_right_signed(backend.ERROR, backend.ERROR, abi.TAG_SHIFT)
+
+        executor.set_less(backend.VALUE, smaller, larger)
+        executor.xor_immediate(backend.VALUE, backend.VALUE, 1)
+        emit_answer_from_bit(billet)
+        out none
+    }
+
+    skill pack_call(billet, stored) {
+        @executor = billet.executor
+        executor.load_immediate(backend.FIXED_SOURCE_KIND, fixed_table.kind(resolver.infer_type(billet, stored)))
+        executor.call("rt_fixed_pack")
+        out none
+    }
+
+    skill emit_word_equal(billet) {
+        @executor = billet.executor
+        executor.sub(backend.VALUE, backend.VALUE, backend.ERROR)
+        executor.set_zero(backend.VALUE, backend.VALUE)
+        emit_answer_from_bit(billet)
+
+        out none
+    }
+
+    skill emit_equal_fast_path(billet) {
+        @executor = billet.executor
+        @slow = billet.fresh_label("equal_slow")
+        @done = billet.fresh_label("equal_done")
+        executor.branch_not_equal(backend.VALUE, backend.ERROR, slow)
+
+        executor.load_immediate(backend.VALUE, abi.YES)
+        emit_word_result(billet)
+        executor.jump(done)
+
+        executor.label(slow)
+        executor.call("rt_value_equal")
+        executor.label(done)
+        out none
+    }
+
+    skill store_local(billet, name, value) {
+        @executor = billet.executor
+        @slot = billet.slot_of(name)
+        executor.store(backend.VALUE, backend.FRAME, slot)
+
+        @type = resolver.infer_type(billet, value)
+        @current = billet.current_function
+        @known = current.type_of(name)
+        ((type == "unknown") ○ (str.bytes(known.name) == 0)) {
+            current.set_type(name, type)
+        }
+
+        (type == "unknown") {
+            out none
+        }
+        current.set_type(name, type)
+        out none
+    }
+
+    skill store_box(billet, field_ids, type_number) {
+        @executor = billet.executor
+        @words = billet.words
+
+        @count = group.count(field_ids)
+        executor.load_immediate(backend.VALUE, object_sizes.box_storage_bytes(billet.words, count + 1))
+        executor.call("rt_alloc")
+
+        executor.load_immediate(backend.SCRATCH3, abi.OBJECT_KIND_BOX)
+        executor.store32(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
+        executor.load_immediate(backend.SCRATCH3, count + 1)
+        executor.store(backend.SCRATCH3, backend.VALUE, words.payload + constants.BOX_COUNT_OFFSET)
+
+        drum (count) {
+            executor.load_immediate(backend.SCRATCH0, group.get(field_ids, beat))
+            executor.store(backend.SCRATCH0, backend.VALUE, words.payload + object_sizes.box_field_id_offset(billet.words, beat))
+            executor.load(backend.SCRATCH0, backend.STACK, framing.stack_source_offset(billet.words, count, beat))
+            executor.store(backend.SCRATCH0, backend.VALUE, words.payload + object_sizes.box_field_value_offset(billet.words, beat))
+        }
+
+        executor.load_immediate(backend.SCRATCH0, constants.BOX_TYPE_FIELD_ID)
+        executor.store(backend.SCRATCH0, backend.VALUE, words.payload + object_sizes.box_field_id_offset(billet.words, count))
+        executor.load_immediate(backend.SCRATCH0, abi_ops.with_tag(type_number, abi.TAG_NUMBER))
+        executor.store(backend.SCRATCH0, backend.VALUE, words.payload + object_sizes.box_field_value_offset(billet.words, count))
+
+        (count > 0) {
+            executor.add_immediate(backend.STACK, backend.STACK, framing.stack_bytes(billet.words, count))
+        }
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_BOX)
+        out none
+    }
+}

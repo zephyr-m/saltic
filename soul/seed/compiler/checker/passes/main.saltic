@@ -8,10 +8,14 @@
 use core.str
 use core.group
 use compiler.nodes
+use compiler.nodes.node_places
+use compiler.nodes.node_names
+use compiler.nodes.node_parts
 use compiler.report
 use compiler.report.declarations
 use compiler.contract.abi.call
 use compiler.checker.names
+use compiler.checker.names.name_table
 use compiler.checker.notes
 use compiler.checker.rules.numbers
 use compiler.checker.types
@@ -22,7 +26,11 @@ Passes = Box {
     declaration_errors = Declarations {},
     report_ops = report.Diagnostic {},
     node_ops = Nodes {},
+    spot_ops = node_places.NodePlaces {},
+    naming = node_names.NodeNames {},
+    part_ops = node_parts.NodeParts {},
     register = Names {},
+    tables = name_table.NameTable {},
     journal = Notes {},
     typing = Types {}
 
@@ -47,10 +55,10 @@ Passes = Box {
                 @count = group.count(node_ops.part(member, 2))
 
                 @key = "__method__|{method}"
-                @seen = register.table_find(result.globals, key)
+                @seen = tables.table_find(result.globals, key)
                 pick {
                     (str.bytes(seen.name) == 0) {
-                        result.globals = register.table_put_node(result.globals, key, box_name, "{count}", member)
+                        result.globals = tables.table_put_node(result.globals, key, box_name, "{count}", member)
                     }
                     (seen.kind == box_name) { }
                     (("{count}" == seen.type) == no) {
@@ -69,34 +77,34 @@ Passes = Box {
             out globals
         }
 
-        @key = node_ops.alias_key(module, group.get(parts, group.count(parts) - 1))
-        @old = register.table_find(globals, key)
+        @key = naming.alias_key(module, group.get(parts, group.count(parts) - 1))
+        @old = tables.table_find(globals, key)
         (str.bytes(old.name) == 0) {
-            out register.table_put(globals, key, "nest", name)
+            out tables.table_put(globals, key, "nest", name)
         }
         (old.kind == "nest") {
-            out register.table_update(globals, key, names.AMBIGUOUS)
+            out tables.table_update(globals, key, names.AMBIGUOUS)
         }
 
         out globals
     }
 
     skill with_use(result, item, module) {
-        @target = node_ops.path_text(item)
+        @target = naming.path_text(item)
         @plain_use = node_ops.plain(item)
         @alias = group.get(plain_use, group.count(plain_use) - 1)
-        @alias_key = node_ops.alias_key(module, alias)
+        @alias_key = naming.alias_key(module, alias)
 
-        @old_alias = register.table_find(result.globals, alias_key)
+        @old_alias = tables.table_find(result.globals, alias_key)
         pick {
             (str.bytes(old_alias.name) == 0) {
-                result.globals = register.table_put(result.globals, alias_key, "import", target)
+                result.globals = tables.table_put(result.globals, alias_key, "import", target)
             }
             ((old_alias.type == target) == no) {
                 result = with_note(result, item, declaration_errors.duplicate_alias(alias))
             }
         }
-        result.globals = register.table_put(result.globals, node_ops.alias_key(names.ROOT_MARK, node_ops.name_head(target)), "root", target)
+        result.globals = tables.table_put(result.globals, naming.alias_key(names.ROOT_MARK, naming.name_head(target)), "root", target)
         out result
     }
 
@@ -106,23 +114,23 @@ Passes = Box {
     }
 
     skill with_variants(result, item, name) {
-        drum (node_ops.enum_variant_count(item)) {
-            @variant = node_ops.enum_variant(item, beat)
+        drum (part_ops.enum_variant_count(item)) {
+            @variant = part_ops.enum_variant(item, beat)
             @own_key = register.enum_variant_key(name, variant)
-            @short = register.table_find(result.globals, register.variant_key(variant))
+            @short = tables.table_find(result.globals, register.variant_key(variant))
             pick {
-                (register.table_has(result.globals, own_key) == yes) {
+                (tables.table_has(result.globals, own_key) == yes) {
                     result = with_note(result, item, declaration_errors.duplicate_enum_variant(variant))
                 }
                 (str.bytes(short.name) > 0) {
-                    result.globals = register.table_update(result.globals, short.name, names.AMBIGUOUS)
+                    result.globals = tables.table_update(result.globals, short.name, names.AMBIGUOUS)
                 }
                 {
-                    result.globals = register.table_put_node(result.globals, register.variant_key(variant), "enum-variant", "enum:{name}", item)
+                    result.globals = tables.table_put_node(result.globals, register.variant_key(variant), "enum-variant", "enum:{name}", item)
                 }
             }
 
-            result.globals = register.table_put_node(result.globals, own_key, "enum-variant", "enum:{name}", item)
+            result.globals = tables.table_put_node(result.globals, own_key, "enum-variant", "enum:{name}", item)
         }
         out result
     }
@@ -144,7 +152,7 @@ Passes = Box {
 
     skill with_declared(result, item, module, kind) {
         @short = node_ops.part(item, 1)
-        @name = node_ops.qualified(module, short)
+        @name = naming.qualified(module, short)
         (kind == "box") {
             result = method_arities(result, item, name)
         }
@@ -153,10 +161,10 @@ Passes = Box {
         }
 
         @type = item_type(result, item, module, kind)
-        (register.table_has(result.globals, name) == yes) {
+        (tables.table_has(result.globals, name) == yes) {
             out with_note(result, item, declaration_errors.duplicate_global(name))
         }
-        result.globals = register.table_put_node(result.globals, name, kind, type, item)
+        result.globals = tables.table_put_node(result.globals, name, kind, type, item)
         (kind == "enum") {
             result = with_variants(result, item, name)
         }
@@ -167,14 +175,14 @@ Passes = Box {
     skill collect(program_ast, path, wide) {
         @result = Result {}
         (wide == yes) {
-            result.globals = register.table_put(result.globals, numbers.WIDE_MARK, "flag", "yes")
+            result.globals = tables.table_put(result.globals, numbers.WIDE_MARK, "flag", "yes")
         }
 
         @program_seen = no
         drum (group.count(program_ast) - 1) {
             @item = group.get(program_ast, beat + 1)
             @tag = node_ops.tag(item)
-            @module = node_ops.module_name(item)
+            @module = spot_ops.module_name(item)
             @first = group.count(result.diagnostics)
 
             pick {

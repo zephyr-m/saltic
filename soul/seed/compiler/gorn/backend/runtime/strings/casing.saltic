@@ -1,0 +1,188 @@
+-- casing — рантайм строк: регистр, ASCII и кириллица (а…я, ё; пары байтов D0/D1 UTF-8, Q-020).
+--
+-- Casing — emit_string_lower / emit_string_case(billet) — case даёт и upper; emit_case_pair(billet,
+--     loop, single, pair) — ветка пар; within, pair_to — части
+
+use compiler.contract.abi
+use compiler.contract.intrinsic
+use compiler.gorn.backend
+use compiler.gorn.backend.runtime.tails
+use compiler.gorn.backend.runtime.memory
+
+CYRILLIC_LOW = 208
+CYRILLIC_HIGH = 209
+CASE = "rt_string_case"
+
+Casing = Box {
+    endings = Tails {},
+    labels = Intrinsic {}
+
+    skill emit_string_lower(billet) {
+        @executor = billet.executor
+        executor.label(labels.target(intrinsic.Kind.STR_LOWER))
+        executor.load_immediate(backend.ERROR, 0)
+        executor.jump(CASE)
+
+        out none
+    }
+
+    skill emit_string_case(billet) {
+        @executor = billet.executor
+        @words = billet.words
+        @loop = billet.fresh_label("case_loop")
+        @done = billet.fresh_label("case_done")
+
+        @pair = billet.fresh_label("case_pair")
+        @single = billet.fresh_label("case_single")
+        @lower = billet.fresh_label("case_lower")
+        @store = billet.fresh_label("case_store")
+
+        executor.label(labels.target(intrinsic.Kind.STR_UPPER))
+        executor.load_immediate(backend.ERROR, 1)
+
+        executor.label(CASE)
+        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * 8)
+        executor.store(backend.RETURN, backend.STACK, words.bytes * 7)
+        executor.and_immediate(backend.SCRATCH0, backend.VALUE, abi.PAYLOAD_MASK)
+
+        executor.load(backend.SCRATCH1, backend.SCRATCH0, words.payload)
+        executor.store(backend.SCRATCH0, backend.STACK, words.bytes * 6)
+        executor.store(backend.SCRATCH1, backend.STACK, words.bytes * 5)
+        executor.store(backend.ERROR, backend.STACK, words.bytes * 4)
+
+        executor.add_immediate(backend.VALUE, backend.SCRATCH1, words.string_data + 1)
+        executor.call(memory.ALLOC)
+
+        executor.load(backend.SCRATCH0, backend.STACK, words.bytes * 6)
+        executor.load(backend.SCRATCH1, backend.STACK, words.bytes * 5)
+        executor.load(backend.SCRATCH2, backend.STACK, words.bytes * 4)
+
+        executor.load_immediate(backend.SCRATCH3, abi.OBJECT_KIND_STRING)
+        executor.store32(backend.SCRATCH3, backend.VALUE, abi.OBJECT_HEADER_KIND_OFFSET)
+        executor.store(backend.SCRATCH1, backend.VALUE, words.payload)
+        executor.load_immediate(backend.SCRATCH3, 0)
+
+        executor.label(loop)
+        executor.branch_equal(backend.SCRATCH3, backend.SCRATCH1, done)
+        executor.add(backend.SCRATCH4, backend.SCRATCH0, backend.SCRATCH3)
+        executor.load_byte(backend.SCRATCH5, backend.SCRATCH4, words.payload + words.string_data)
+
+        executor.load_immediate(backend.ERROR, CYRILLIC_LOW)
+        executor.branch_equal(backend.SCRATCH5, backend.ERROR, pair)
+        executor.load_immediate(backend.ERROR, CYRILLIC_HIGH)
+        executor.branch_equal(backend.SCRATCH5, backend.ERROR, pair)
+
+        executor.label(single)
+        executor.branch_zero(backend.SCRATCH2, lower)
+        executor.load_immediate(backend.SCRATCH4, 97)
+        executor.branch_less_unsigned(backend.SCRATCH5, backend.SCRATCH4, store)
+
+        executor.load_immediate(backend.SCRATCH4, 123)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH5, backend.SCRATCH4, store)
+        executor.add_immediate(backend.SCRATCH5, backend.SCRATCH5, -32)
+        executor.jump(store)
+
+        executor.label(lower)
+        executor.load_immediate(backend.SCRATCH4, 65)
+        executor.branch_less_unsigned(backend.SCRATCH5, backend.SCRATCH4, store)
+
+        executor.load_immediate(backend.SCRATCH4, 91)
+        executor.branch_greater_equal_unsigned(backend.SCRATCH5, backend.SCRATCH4, store)
+        executor.add_immediate(backend.SCRATCH5, backend.SCRATCH5, 32)
+
+        executor.label(store)
+        executor.add(backend.SCRATCH4, backend.VALUE, backend.SCRATCH3)
+        executor.store_byte(backend.SCRATCH5, backend.SCRATCH4, words.payload + words.string_data)
+        executor.add_immediate(backend.SCRATCH3, backend.SCRATCH3, 1)
+
+        executor.jump(loop)
+        emit_case_pair(billet, loop, single, pair)
+
+        executor.label(done)
+        executor.add(backend.SCRATCH4, backend.VALUE, backend.SCRATCH1)
+        executor.store_byte_zero(backend.SCRATCH4, words.payload + words.string_data)
+        executor.or_immediate(backend.VALUE, backend.VALUE, abi.TAG_STRING)
+
+        executor.load(backend.RETURN, backend.STACK, words.bytes * 7)
+        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * 8)
+        endings.succeeded(billet)
+        out none
+    }
+
+    skill within(billet, value, low, high, miss) {
+        @executor = billet.executor
+        executor.load_immediate(backend.SCRATCH4, low)
+        executor.branch_less_unsigned(value, backend.SCRATCH4, miss)
+
+        executor.load_immediate(backend.SCRATCH4, high + 1)
+        executor.branch_greater_equal_unsigned(value, backend.SCRATCH4, miss)
+        out none
+    }
+
+    skill pair_to(billet, lead, shift, label) {
+        @executor = billet.executor
+        executor.load_immediate(backend.SCRATCH5, lead)
+        executor.add_immediate(backend.ARG2, backend.ARG2, shift)
+        executor.jump(label)
+
+        out none
+    }
+
+    skill emit_case_pair(billet, loop, single, pair) {
+        @executor = billet.executor
+        @words = billet.words
+        @store = billet.fresh_label("case_pair_store")
+        @lower = billet.fresh_label("case_pair_lower")
+
+        @upper_high = billet.fresh_label("case_upper_high")
+        @upper_yo = billet.fresh_label("case_upper_yo")
+        @lower_yo = billet.fresh_label("case_lower_yo")
+        @lower_first = billet.fresh_label("case_lower_first")
+
+        executor.label(pair)
+        executor.add_immediate(backend.ERROR, backend.SCRATCH3, 1)
+        executor.branch_greater_equal_unsigned(backend.ERROR, backend.SCRATCH1, single)
+        executor.add(backend.SCRATCH4, backend.SCRATCH0, backend.SCRATCH3)
+
+        executor.load_byte(backend.ARG2, backend.SCRATCH4, words.payload + words.string_data + 1)
+        executor.load_immediate(backend.ERROR, CYRILLIC_LOW)
+        executor.branch_zero(backend.SCRATCH2, lower)
+        executor.branch_not_equal(backend.SCRATCH5, backend.ERROR, upper_high)
+
+        within(billet, backend.ARG2, 176, 191, store)
+        pair_to(billet, CYRILLIC_LOW, -32, store)
+
+        executor.label(upper_high)
+        executor.load_immediate(backend.SCRATCH4, 145)
+        executor.branch_equal(backend.ARG2, backend.SCRATCH4, upper_yo)
+
+        within(billet, backend.ARG2, 128, 143, store)
+        pair_to(billet, CYRILLIC_LOW, 32, store)
+        executor.label(upper_yo)
+        pair_to(billet, CYRILLIC_LOW, -16, store)
+
+        executor.label(lower)
+        executor.branch_not_equal(backend.SCRATCH5, backend.ERROR, store)
+        executor.load_immediate(backend.SCRATCH4, 129)
+        executor.branch_equal(backend.ARG2, backend.SCRATCH4, lower_yo)
+
+        within(billet, backend.ARG2, 144, 175, store)
+        executor.load_immediate(backend.SCRATCH4, 160)
+        executor.branch_less_unsigned(backend.ARG2, backend.SCRATCH4, lower_first)
+        pair_to(billet, CYRILLIC_HIGH, -32, store)
+
+        executor.label(lower_first)
+        pair_to(billet, CYRILLIC_LOW, 32, store)
+        executor.label(lower_yo)
+        pair_to(billet, CYRILLIC_HIGH, 16, store)
+
+        executor.label(store)
+        executor.add(backend.SCRATCH4, backend.VALUE, backend.SCRATCH3)
+        executor.store_byte(backend.SCRATCH5, backend.SCRATCH4, words.payload + words.string_data)
+        executor.store_byte(backend.ARG2, backend.SCRATCH4, words.payload + words.string_data + 1)
+
+        executor.add_immediate(backend.SCRATCH3, backend.SCRATCH3, 2)
+        executor.jump(loop)
+        out none
+    }
+}

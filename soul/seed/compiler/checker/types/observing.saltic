@@ -1,0 +1,196 @@
+-- observing — какие типы навыки отдают и с какими их зовут: проход по проверенному дереву, итог —
+-- выведенные типы параметров и результатов в таблице имён (Q-001, Q-042).
+--
+-- Observing — observe_tree(tree, globals, strict) -> Observed { globals, calls, strict, changed }
+--     observe_node — один узел и его дети; noted_call — тип результата; passed_calls — тип аргумента
+--     вызова; merged_calls — итог по параметру: вызовы не сошлись — CALLS_DISAGREE
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.nodes.node_places
+use compiler.nodes.node_names
+use compiler.nodes.node_parts
+use compiler.checker.names
+use compiler.checker.names.name_table
+use compiler.checker.names.paths
+use compiler.checker.types
+use compiler.checker.types.shapes
+use compiler.checker.types.signatures
+
+CALLS_DISAGREE = "$calls-disagree"
+OTHER = "$other"
+
+Observing = Box {
+    signing = Signatures {},
+    node_ops = Nodes {},
+    spot_ops = node_places.NodePlaces {},
+    naming = node_names.NodeNames {},
+    part_ops = node_parts.NodeParts {},
+    register = Names {},
+    tables = name_table.NameTable {},
+    routes = Paths {},
+    forms = Shapes {},
+    typing = Types {}
+
+    Observed = Box {
+        globals = [],
+        calls = [],
+        strict = no,
+        changed = no
+    }
+
+    skill noted_call(seen, key, type, node) {
+        (forms.inferable(type) == no) {
+            out seen
+        }
+        (tables.table_has(seen.globals, key) == yes) {
+            out seen
+        }
+
+        seen.globals = tables.table_put_node(seen.globals, key, "inferred", type, node)
+        seen.changed = yes
+        out seen
+    }
+
+    skill summary_of(old, type) {
+        (str.bytes(old) == 0) {
+            out type
+        }
+        (old == type) {
+            out type
+        }
+        out CALLS_DISAGREE
+    }
+
+    skill passed_calls(seen, key, argument) {
+        @type = node_ops.type_of(argument)
+        (str.starts_with(type, signatures.PACK) == yes) {
+            type = str.slice(type, str.bytes(signatures.PACK), str.bytes(type))
+        }
+        (forms.inferable(type) == no) {
+            (seen.strict == no) {
+                out seen
+            }
+            type = OTHER
+        }
+
+        @old = tables.table_find(seen.calls, key)
+        (str.bytes(old.name) > 0) {
+            seen.calls = tables.table_update(seen.calls, key, summary_of(old.type, type))
+            out seen
+        }
+        seen.calls = tables.table_put(seen.calls, key, "call", type)
+        out seen
+    }
+
+    skill merged_calls(seen, key, type) {
+        @found = tables.table_find(seen.globals, key)
+        @old = found.type
+        @next = old
+        pick {
+            (type == OTHER) {
+                (forms.inferable(old) == yes) {
+                    next = CALLS_DISAGREE
+                }
+            }
+            (type == CALLS_DISAGREE) {
+                next = CALLS_DISAGREE
+            }
+            (str.bytes(found.name) == 0) {
+                next = type
+            }
+            ((old == type) == no) {
+                next = CALLS_DISAGREE
+            }
+        }
+
+        (next == old) {
+            out seen
+        }
+        seen.changed = yes
+        (str.bytes(found.name) > 0) {
+            seen.globals = tables.table_update(seen.globals, key, next)
+            out seen
+        }
+
+        seen.globals = tables.table_put(seen.globals, key, "inferred", next)
+        seen.changed = yes
+        out seen
+    }
+
+    skill observe_node(seen, node, owner, module) {
+        @plain = node_ops.plain(node)
+        @tag = group.get(plain, 0)
+        pick {
+            (tag == "out") {
+                (str.bytes(owner) > 0) {
+                    seen = noted_call(seen, register.result_key(owner), node_ops.type_of(group.get(plain, 1)), node)
+                }
+            }
+            (tag == "call") {
+                @module_scope = Names.Scope {
+                    module = module
+                }
+                @callee = routes.resolve_path(group.get(plain, 1), module_scope, seen.globals)
+                @global = tables.table_find(seen.globals, callee)
+
+                @method = typing.method_key(group.get(plain, 1), module_scope, seen.globals)
+                (str.bytes(method) > 0) {
+                    global = Names.Name {
+                        name = method,
+                        kind = "skill"
+                    }
+                }
+                (global.kind == "skill") {
+                    drum (part_ops.call_argument_count(node)) {
+                        seen = passed_calls(seen, register.param_key(global.name, beat), part_ops.call_argument(node, beat))
+                    }
+                }
+            }
+        }
+
+        @childs = node_ops.children(node)
+        drum (childs) {
+            @child = group.get(childs, beat)
+            seen = observe_node(seen, child, owner, module)
+        }
+        out seen
+    }
+
+    skill observe_tree(tree, globals, strict) {
+        @seen = Observed {
+            globals = tables.own_table(globals),
+            strict = strict
+        }
+        drum (group.count(tree) - 1) {
+            @item = group.get(tree, beat + 1)
+            @module = spot_ops.module_name(item)
+            @tag = node_ops.tag(item)
+            pick {
+                (tag == "skill") {
+                    seen = observe_node(seen, node_ops.part(item, 3), signing.owner_name(item, "", module), module)
+                }
+                (tag == "entry") {
+                    seen = observe_node(seen, node_ops.part(item, 2), "", module)
+                }
+                (tag == "box") {
+                    drum (group.count(node_ops.plain(item)) - 2) {
+                        @member = node_ops.part(item, beat + 2)
+                        (node_ops.tag(member) == "subject-skill") {
+                            seen = observe_node(seen, node_ops.part(member, 3), signing.owner_name(member, naming.qualified(module, node_ops.part(item, 1)), module), module)
+                        }
+                    }
+                }
+            }
+        }
+        drum (seen.calls) {
+            @entry_2s = group.get(seen.calls, beat)
+            drum (entry_2s) {
+                @entry_2 = group.get(entry_2s, beat)
+                seen = merged_calls(seen, entry_2.name, entry_2.type)
+            }
+        }
+        out seen
+    }
+}

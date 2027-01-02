@@ -17,15 +17,7 @@
 --     Linux — адрес, откуда звали, и rt_trail_oom; trail_link / trail_wide(billet, …) —
 --     звено «подпись:ARG2» / число со стека двумя звеньями по 32 бита (иначе обрезалось)
 -- emit_stack_exhausted — rt_stack_exhausted: ERROR_STACK_EXHAUSTED
--- emit_region_exit(billet) — rt_region_exit(VALUE, ERROR, ARG2 = REGION_EXIT_VALUE_SKIPPED
---     — значение не корень): копирование, перенос, сжатие
--- emit_region_forward / emit_region_relocate / emit_region_restore(billet)
---     — посетители одного указателя в ARG7; объект, переехавший в хранилище
---     (FORWARDED), копировальщик не копирует — подставляет адрес переезда;
---     указатель хранилища уходит наверх — метка не глубже текущего этажа (emit_lift)
--- Сдвиг переноса — слово walk.DELTA_LABEL в bss; нехватка места при копировании —
---     флаг walk.ABORT_LABEL, rt_region_exit откатывает (.L_region_abort)
--- emit_block_walk / emit_copies_walk / emit_slide — части выхода региона
+-- Выход региона — room/region_exit (RegionExit)
 -- append_runtime(billet) — все метки памяти, таблица классов и слова bss;
 --     append_late(billet) — удержание (hold) в самом конце кода рантайма: не
 --     раздвигает горячий код (runtime/main зовёт последним)
@@ -34,7 +26,7 @@ use core.group
 use compiler.contract.abi
 use compiler.gorn.memory.model
 use core.system
-use compiler.gorn.constants
+use compiler.gorn.constants.frame_loads
 use compiler.gorn.backend
 use compiler.gorn.machine.word
 use compiler.gorn.machine.wide
@@ -54,12 +46,10 @@ use compiler.gorn.backend.runtime.memory.stack
 use compiler.gorn.backend.runtime.memory.owner
 use compiler.gorn.backend.runtime.memory.hold
 use compiler.gorn.backend.cell
+use compiler.gorn.backend.runtime.memory.room.region_exit
 
 ALLOC = "rt_alloc"
-EXIT_FRAME_WORDS = 4
-EXIT_VALUE_WORD = 1
-EXIT_ERROR_WORD = 2
-EXIT_RETURN_WORD = 3
+
 
 Memory = Box {
     endings = Tails {},
@@ -77,10 +67,11 @@ Memory = Box {
     stacks = Stack {},
     owners = Owner {},
     holds = Hold {},
-    constant_ops = Constants {},
+    frame_slots = frame_loads.FrameLoads {},
     wide_kit = Wide {},
     word_kit = Word {},
-    cell_kit = Cell {}
+    cell_kit = Cell {},
+    region_exits = region_exit.RegionExit {}
 
     skill emit_alloc(billet) {
         @executor = billet.executor
@@ -187,9 +178,9 @@ Memory = Box {
         executor.load_immediate(backend.ARG2, model.REGION_EXIT_VALUE_SKIPPED)
         executor.call("rt_skill_leave")
 
-        executor.load(backend.RETURN, backend.FRAME, constant_ops.return_address_load_offset(billet.words))
-        executor.load(backend.REGION_MARK, backend.FRAME, constant_ops.region_mark_load_offset(billet.words))
-        executor.load(backend.SCRATCH0, backend.FRAME, constant_ops.previous_frame_load_offset(billet.words))
+        executor.load(backend.RETURN, backend.FRAME, frame_slots.return_address_load_offset(billet.words))
+        executor.load(backend.REGION_MARK, backend.FRAME, frame_slots.region_mark_load_offset(billet.words))
+        executor.load(backend.SCRATCH0, backend.FRAME, frame_slots.previous_frame_load_offset(billet.words))
 
         executor.move(backend.STACK, backend.FRAME)
         executor.move(backend.FRAME, backend.SCRATCH0)
@@ -206,218 +197,6 @@ Memory = Box {
         out none
     }
 
-    skill emit_block_walk(billet, visitor, prefix) {
-        @executor = billet.executor
-        @loop = "{prefix}_block"
-        @done = "{prefix}_block_done"
-        executor.move(backend.ARG5, backend.ARG3)
-
-        executor.label(loop)
-        executor.branch_greater_equal_unsigned(backend.ARG5, backend.ARG4, done)
-        executor.move(backend.ERROR, backend.ARG5)
-
-        walks.emit_object_walk(billet, visitor, "{prefix}_walk")
-        walks.emit_object_size(billet, backend.SCRATCH0, backend.ERROR)
-        executor.add(backend.ARG5, backend.ERROR, backend.SCRATCH0)
-        executor.jump(loop)
-
-        executor.label(done)
-        out none
-    }
-
-    skill emit_region_forward(billet) {
-        @executor = billet.executor
-        @words = billet.words
-
-        executor.label("rt_region_forward")
-        walks.emit_pointer_address(billet, ".L_region_forward_done")
-        executor.branch_less_unsigned(backend.SCRATCH2, backend.REGION_MARK, ".L_region_forward_done")
-        executor.branch_greater_equal_unsigned(backend.SCRATCH2, backend.ARG3, ".L_region_forward_lift")
-
-        executor.load(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.and_immediate(backend.SCRATCH1, backend.SCRATCH3, model.FORWARDED)
-        executor.branch_nonzero(backend.SCRATCH1, ".L_region_forward_stored")
-
-        executor.load32(backend.SCRATCH3, backend.SCRATCH2, abi.OBJECT_HEADER_KIND_OFFSET)
-        executor.set_less_unsigned_immediate(backend.SCRATCH1, backend.SCRATCH3, walk.KIND_LIMIT)
-        executor.branch_zero(backend.SCRATCH1, ".L_region_forward_moved")
-
-        walks.emit_object_size(billet, backend.SCRATCH4, backend.SCRATCH2)
-        executor.add(backend.SCRATCH5, backend.ARG4, backend.SCRATCH4)
-        executor.branch_less_unsigned(backend.STORE_BOTTOM, backend.SCRATCH5, ".L_region_forward_full")
-        executor.load_immediate(backend.SCRATCH1, 0)
-
-        executor.label(".L_region_forward_copy")
-        executor.branch_equal(backend.SCRATCH1, backend.SCRATCH4, ".L_region_forward_copied")
-        executor.add(backend.SCRATCH5, backend.SCRATCH2, backend.SCRATCH1)
-        executor.load(backend.SCRATCH5, backend.SCRATCH5, 0)
-
-        executor.add(backend.SCRATCH3, backend.ARG4, backend.SCRATCH1)
-        executor.store(backend.SCRATCH5, backend.SCRATCH3, 0)
-        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, words.bytes)
-        executor.jump(".L_region_forward_copy")
-
-        executor.label(".L_region_forward_copied")
-        executor.store32(backend.SCRATCH2, backend.ARG4, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.store32(backend.ARG4, backend.SCRATCH2, abi.OBJECT_HEADER_KIND_OFFSET)
-
-        executor.or(backend.ARG7, backend.ARG4, backend.SCRATCH0)
-        executor.add(backend.ARG4, backend.ARG4, backend.SCRATCH4)
-        executor.ret()
-
-        executor.label(".L_region_forward_moved")
-        executor.or(backend.ARG7, backend.SCRATCH3, backend.SCRATCH0)
-        executor.label(".L_region_forward_done")
-        executor.ret()
-
-        executor.label(".L_region_forward_stored")
-        executor.and_immediate(backend.SCRATCH3, backend.SCRATCH3, abi.PAYLOAD_MASK)
-        executor.or(backend.ARG7, backend.SCRATCH3, backend.SCRATCH0)
-
-        executor.label(".L_region_forward_lift")
-        walks.emit_lift(billet, backend.ARG7, ".L_region_forward")
-        executor.ret()
-
-        executor.label(".L_region_forward_full")
-        executor.load_address(backend.SCRATCH3, walk.ABORT_LABEL, 0)
-        executor.load_immediate(backend.SCRATCH5, 1)
-        executor.store(backend.SCRATCH5, backend.SCRATCH3, 0)
-
-        executor.ret()
-        out none
-    }
-
-    skill emit_region_relocate(billet) {
-        @executor = billet.executor
-        executor.label("rt_region_relocate")
-        walks.emit_pointer_address(billet, ".L_region_relocate_done")
-
-        executor.branch_less_unsigned(backend.SCRATCH2, backend.ARG3, ".L_region_relocate_done")
-        executor.branch_greater_equal_unsigned(backend.SCRATCH2, backend.ARG4, ".L_region_relocate_done")
-        cell_kit.cell_load(executor, backend.SCRATCH1, backend.SCRATCH1, walk.DELTA_LABEL)
-        executor.sub(backend.ARG7, backend.ARG7, backend.SCRATCH1)
-
-        executor.label(".L_region_relocate_done")
-        executor.ret()
-        out none
-    }
-
-    skill emit_region_restore(billet) {
-        @executor = billet.executor
-        executor.label("rt_region_restore")
-        walks.emit_pointer_address(billet, ".L_region_restore_done")
-
-        executor.branch_less_unsigned(backend.SCRATCH2, backend.ARG3, ".L_region_restore_done")
-        executor.branch_greater_equal_unsigned(backend.SCRATCH2, backend.ARG4, ".L_region_restore_done")
-        executor.load32(backend.SCRATCH2, backend.SCRATCH2, abi.OBJECT_HEADER_FLAGS_OFFSET)
-        executor.or(backend.ARG7, backend.SCRATCH2, backend.SCRATCH0)
-
-        executor.label(".L_region_restore_done")
-        executor.ret()
-        out none
-    }
-
-    skill emit_copies_walk(billet, prefix, undo) {
-        @executor = billet.executor
-        @loop = "{prefix}_copies"
-        @done = "{prefix}_copies_done"
-        executor.move(backend.ARG5, backend.ARG3)
-
-        executor.label(loop)
-        executor.branch_greater_equal_unsigned(backend.ARG5, backend.ARG4, done)
-        pick {
-            (undo == no) {
-                executor.store_zero(backend.ARG5, abi.OBJECT_HEADER_FLAGS_OFFSET)
-            }
-            (undo == yes) {
-                executor.load32(backend.SCRATCH0, backend.ARG5, abi.OBJECT_HEADER_FLAGS_OFFSET)
-                executor.load32(backend.SCRATCH1, backend.ARG5, abi.OBJECT_HEADER_KIND_OFFSET)
-                executor.store32(backend.SCRATCH1, backend.SCRATCH0, abi.OBJECT_HEADER_KIND_OFFSET)
-            }
-        }
-
-        walks.emit_object_size(billet, backend.SCRATCH0, backend.ARG5)
-        executor.add(backend.ARG5, backend.ARG5, backend.SCRATCH0)
-        executor.jump(loop)
-
-        executor.label(done)
-        out none
-    }
-
-    skill emit_slide(billet) {
-        @executor = billet.executor
-        @words = billet.words
-        executor.move(backend.SCRATCH0, backend.ARG3)
-        executor.move(backend.SCRATCH1, backend.REGION_MARK)
-
-        executor.label(".L_region_slide")
-        executor.branch_greater_equal_unsigned(backend.SCRATCH0, backend.ARG4, ".L_region_slid")
-        executor.load(backend.SCRATCH2, backend.SCRATCH0, 0)
-        executor.store(backend.SCRATCH2, backend.SCRATCH1, 0)
-
-        executor.add_immediate(backend.SCRATCH0, backend.SCRATCH0, words.bytes)
-        executor.add_immediate(backend.SCRATCH1, backend.SCRATCH1, words.bytes)
-        executor.jump(".L_region_slide")
-
-        executor.label(".L_region_slid")
-        executor.sub(backend.SCRATCH0, backend.ARG4, backend.ARG3)
-        executor.add(backend.HEAP_TOP, backend.REGION_MARK, backend.SCRATCH0)
-        out none
-    }
-
-    skill emit_region_exit(billet) {
-        @executor = billet.executor
-        @words = billet.words
-
-        executor.label("rt_region_exit")
-        executor.branch_not_equal(backend.HEAP_TOP, backend.REGION_MARK, ".L_region_exit_work")
-        executor.ret()
-
-        executor.label(".L_region_exit_work")
-        executor.add_immediate(backend.STACK, backend.STACK, -words.bytes * EXIT_FRAME_WORDS)
-
-        executor.store(backend.RETURN, backend.STACK, words.bytes * EXIT_RETURN_WORD)
-        executor.store(backend.ERROR, backend.STACK, words.bytes * EXIT_ERROR_WORD)
-        executor.store(backend.VALUE, backend.STACK, words.bytes * EXIT_VALUE_WORD)
-        executor.call("rt_stack_tick")
-
-        executor.branch_equal(backend.HEAP_TOP, backend.REGION_MARK, ".L_region_exit_sweep")
-        executor.move(backend.ARG3, backend.HEAP_TOP)
-        executor.move(backend.ARG4, backend.HEAP_TOP)
-
-        executor.load_address(backend.SCRATCH0, walk.ABORT_LABEL, 0)
-        executor.store_zero(backend.SCRATCH0, 0)
-        executor.branch_nonzero(backend.ARG2, ".L_region_exit_roots")
-        walks.emit_visit(billet, "rt_region_forward", backend.STACK, words.bytes * EXIT_VALUE_WORD)
-
-        executor.label(".L_region_exit_roots")
-        emit_block_walk(billet, "rt_region_forward", ".L_region_scan")
-        cell_kit.cell_load(executor, backend.SCRATCH0, backend.SCRATCH0, walk.ABORT_LABEL)
-        executor.branch_nonzero(backend.SCRATCH0, ".L_region_abort")
-
-        emit_copies_walk(billet, ".L_region_settle", no)
-        executor.sub(backend.SCRATCH0, backend.ARG3, backend.REGION_MARK)
-        cell_kit.cell_store(executor, backend.SCRATCH0, backend.SCRATCH1, walk.DELTA_LABEL)
-
-        walks.emit_visit(billet, "rt_region_relocate", backend.STACK, words.bytes * EXIT_VALUE_WORD)
-        emit_block_walk(billet, "rt_region_relocate", ".L_region_relocated")
-        emit_slide(billet)
-        executor.jump(".L_region_exit_sweep")
-
-        executor.label(".L_region_abort")
-        emit_copies_walk(billet, ".L_region_undo", yes)
-        walks.emit_visit(billet, "rt_region_restore", backend.STACK, words.bytes * EXIT_VALUE_WORD)
-
-        executor.label(".L_region_exit_sweep")
-        executor.load(backend.VALUE, backend.STACK, words.bytes * EXIT_VALUE_WORD)
-        executor.load(backend.ERROR, backend.STACK, words.bytes * EXIT_ERROR_WORD)
-        executor.load(backend.RETURN, backend.STACK, words.bytes * EXIT_RETURN_WORD)
-
-        executor.add_immediate(backend.STACK, backend.STACK, words.bytes * EXIT_FRAME_WORDS)
-        executor.ret()
-        out none
-    }
-
     skill append_late(billet) {
         holds.emit_hold(billet)
         out none
@@ -428,10 +207,10 @@ Memory = Box {
         emit_out_of_memory(billet)
         emit_stack_exhausted(billet)
 
-        emit_region_exit(billet)
-        emit_region_forward(billet)
-        emit_region_relocate(billet)
-        emit_region_restore(billet)
+        region_exits.emit_region_exit(billet)
+        region_exits.emit_region_forward(billet)
+        region_exits.emit_region_relocate(billet)
+        region_exits.emit_region_restore(billet)
 
         stores.emit_store_init(billet)
         stores.emit_store_pages(billet)
