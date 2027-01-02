@@ -1,0 +1,117 @@
+-- arguments — договор вызова после обхода его аргументов: сколько их, кому можно звать, какие типы
+-- ждёт операция ядра. Зовёт Calls; сами аргументы обходит он же.
+--
+-- Arguments { shared } — помощники обхода; каждый навык дописывает свои ошибки в diagnostics:
+--     contract_checked(node, callee, full, scope, globals, diagnostics) — арность и дверь модуля
+--     literal_checked(node, made, scope, globals, diagnostics) — число влезает в тип made
+--     kinds_checked(node, full, scope, globals, diagnostics) — тип каждого аргумента
+--     store_checked(node, full, scope, globals, diagnostics) — тип значения для записи по адресу
+--     shift_checked(node, full, scope, globals, diagnostics) — аргумент, чей тип задан отдельно
+
+use core.str
+use core.group
+use compiler.nodes
+use compiler.report.meaning
+use compiler.contract.intrinsic.contract
+use compiler.checker.names
+use compiler.checker.notes
+use compiler.checker.rules
+use compiler.checker.rules.numbers
+use compiler.checker.types
+use compiler.checker.types.shapes
+use compiler.checker.types.signatures
+use compiler.checker.walk.tools
+
+Arguments = Box {
+    contract_ops = Contract {},
+    meaning_errors = Meaning {},
+    node_ops = Nodes {},
+    register = Names {},
+    journal = Notes {},
+    forms = Shapes {},
+    typing = Types {},
+    signing = Signatures {},
+    arithmetic = Numbers {},
+    law = Rules {},
+    shared = Tools {}
+
+    skill contract_checked(node, callee, full, scope, globals, diagnostics) {
+        @receiver_type = "unknown"
+        (group.count(callee) == 3) {
+            @receiver_path = ["path", group.get(callee, 1)]
+            receiver_type = typing.path_type(receiver_path, scope, globals)
+        }
+
+        @signature = signing.resolve_signature(callee, scope, globals, receiver_type)
+        @arity = law.arity_rule(signature, node_ops.call_argument_count(node))
+
+        @door = law.door_rule(full, scope.module)
+        diagnostics = journal.with_problem(diagnostics, node, arity)
+        out journal.with_problem(diagnostics, node, door)
+    }
+
+    skill literal_checked(node, made, scope, globals, diagnostics) {
+        @argument = node_ops.call_argument(node, 0)
+        @text = forms.integer_text(argument)
+        @wide = register.table_has(globals, numbers.WIDE_MARK)
+        ((str.bytes(text) > 0) ○ (contract_ops.fixed_in_range(made, text, wide) == no)) {
+            @range = contract_ops.fixed_range_text(made, wide)
+            diagnostics = journal.with_problem(diagnostics, node, meaning_errors.fixed_integer_out_of_range(text, made, range))
+        }
+
+        @actual = typing.value_type(argument, scope, globals)
+        out journal.with_problem(diagnostics, node, arithmetic.fixed_argument(argument, actual))
+    }
+
+    skill kinds_checked(node, full, scope, globals, diagnostics) {
+        @kind = contract_ops.find(full)
+        drum (node_ops.call_argument_count(node)) {
+            @expected = contract_ops.argument_type(kind, beat)
+            (((expected == "unknown") ○○ (expected == shapes.MIXED)) == no) {
+                @actual = typing.value_type(node_ops.call_argument(node, beat), scope, globals)
+                diagnostics = journal.with_problem(diagnostics, node, law.argument_rule(full, beat, expected, actual))
+            }
+        }
+        out diagnostics
+    }
+
+    skill store_checked(node, full, scope, globals, diagnostics) {
+        @plain = node_ops.plain(node)
+        (group.count(plain) < 5) {
+            out diagnostics
+        }
+
+        @address = typing.value_type(group.get(plain, 2), scope, globals)
+        @expected = contract_ops.store_type(contract_ops.find(full), address)
+        ((str.bytes(expected) == 0) ○○ ((address == "address") == no)) {
+            out diagnostics
+        }
+
+        @actual = typing.value_type(group.get(plain, 4), scope, globals)
+        (actual == expected) {
+            out diagnostics
+        }
+        out journal.with_problem(diagnostics, node, meaning_errors.store_type_mismatch(full, expected, actual))
+    }
+
+    skill shift_checked(node, full, scope, globals, diagnostics) {
+        @plain = node_ops.plain(node)
+        @kind = contract_ops.find(full)
+        @index = contract_ops.checked_argument(kind)
+        ((index < 0) ○○ (index + 2 >= group.count(plain))) {
+            out diagnostics
+        }
+
+        @expected = contract_ops.checked_type(kind)
+        @actual = typing.value_type(group.get(plain, index + 2), scope, globals)
+        ((actual == expected) ○○ (str.bytes(expected) == 0)) {
+            out diagnostics
+        }
+
+        @shown = expected
+        (expected == "u8") {
+            shown = "сдвиг {expected}"
+        }
+        out journal.with_problem(diagnostics, node, meaning_errors.fixed_argument_type_mismatch(full, shown, actual))
+    }
+}

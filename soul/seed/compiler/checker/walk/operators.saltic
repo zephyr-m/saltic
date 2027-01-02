@@ -8,16 +8,11 @@ use compiler.report
 use compiler.report.laws
 use compiler.report.meaning
 use compiler.contract.intrinsic.contract
-use compiler.checker.names
-use compiler.checker.names.paths
 use compiler.checker.notes
-use compiler.checker.rules.cycles
-use compiler.checker.rules
 use compiler.checker.rules.numbers
 use compiler.checker.types
 use compiler.checker.types.shapes
-use compiler.checker.types.signatures
-use compiler.checker.walk
+use compiler.checker.walk.tools
 
 NUMERIC_OPERATORS = ["+", "-", "*", "/", "%", ">", "<", ">=", "<="]
 
@@ -26,15 +21,11 @@ Operators = Box {
     law_errors = Laws {},
     meaning_errors = Meaning {},
     node_ops = Nodes {},
-    register = Names {},
-    routes = Paths {},
     journal = Notes {},
     forms = Shapes {},
     typing = Types {},
-    signing = Signatures {},
     arithmetic = Numbers {},
-    law = Rules {},
-    knots = Cycles {},
+    shared = Tools {},
     report_kit = report.Diagnostic {}
 
     skill walk_node(tag, node, plain, scope, globals, diagnostics) {
@@ -44,105 +35,71 @@ Operators = Box {
         out none
     }
 
-    skill walk_binary(node, plain, scope, globals, diagnostics) {
-        @walker = walking()
-        @left_node = group.get(plain, 2)
-        @right_node = group.get(plain, 3)
-
-        @left_walked = walker.check_expression(left_node, scope, globals, diagnostics)
-        @right_walked = walker.check_expression(right_node, scope, globals, left_walked.diagnostics)
-        diagnostics = right_walked.diagnostics
-
-        @left_type = typing.value_type(left_node, scope, globals)
-        @current = node_ops.with_part(node_ops.with_part(node, 2, node_ops.typed(left_type, left_walked.node)), 3, forms.fraction_marked(typing.value_type(right_node, scope, globals), right_walked.node))
-
-        @operator = group.get(plain, 1)
-        @numeric = group.contains(NUMERIC_OPERATORS, operator)
-        @partner = arithmetic.fixed_partner(operator, left_type, typing.value_type(right_node, scope, globals))
-        (partner.is_ok() == no) {
-            diagnostics = journal.add_diagnostic(diagnostics, journal.placed(node, partner))
+    skill fixed_problem(operator, left_type, right_type) {
+        @problem = report_kit.clean()
+        ((left_type == "address") ○○ (right_type == "address")) {
+            problem = meaning_errors.address_arithmetic()
+        }
+        ((left_type == "bits32") ○○ (right_type == "bits32")) {
+            problem = meaning_errors.bits32_operator(operator)
+        }
+        (operator == "%") {
+            problem = meaning_errors.fixed_remainder(left_type)
         }
 
-        @fraction = arithmetic.fraction_partner(operator, left_type, typing.value_type(right_node, scope, globals))
-        (fraction.is_ok() == no) {
-            diagnostics = journal.add_diagnostic(diagnostics, journal.placed(node, fraction))
+        (problem.is_ok() == no) {
+            out problem
         }
-        (numeric == yes) {
-            @right_type = typing.value_type(right_node, scope, globals)
-            @known_types = yes
-            ((left_type == "unknown") ○○ (left_type == shapes.MIXED)) {
-                known_types = no
-            }
-
-            ((right_type == "unknown") ○○ (right_type == shapes.MIXED)) {
-                known_types = no
-            }
-            (known_types == yes) {
-                @both_numbers = arithmetic.plain_numbers(left_type, right_type)
-                @fixed = no
-                (contract_ops.is_fixed_type(left_type) == yes) {
-                    fixed = yes
-                }
-                (contract_ops.is_fixed_type(right_type) == yes) {
-                    fixed = yes
-                }
-
-                (fixed == yes) {
-                    both_numbers = yes
-                    @problem = report_kit.clean()
-                    (left_type == "address") {
-                        problem = meaning_errors.address_arithmetic()
-                    }
-                    (right_type == "address") {
-                        problem = meaning_errors.address_arithmetic()
-                    }
-
-                    (left_type == "bits32") {
-                        problem = meaning_errors.bits32_operator(operator)
-                    }
-                    (right_type == "bits32") {
-                        problem = meaning_errors.bits32_operator(operator)
-                    }
-                    (operator == "%") {
-                        problem = meaning_errors.fixed_remainder(left_type)
-                    }
-
-                    (problem.is_ok() == yes) {
-                        (left_type == "number") {
-                            problem = law_errors.operator_mixes_number(operator, right_type)
-                        }
-                        (right_type == "number") {
-                            problem = law_errors.operator_mixes_number(operator, left_type)
-                        }
-                        ((problem.is_ok() == yes) ○ ((left_type == right_type) == no)) {
-                            problem = law_errors.operator_mixes_fixed(operator, left_type, right_type)
-                        }
-                    }
-                    (problem.is_ok() == no) {
-                        diagnostics = journal.add_diagnostic(diagnostics, journal.placed(node, problem))
-                    }
-                }
-                (both_numbers == no) {
-                    @left_name = forms.type_text(left_type)
-                    @right_name = forms.type_text(right_type)
-                    diagnostics = journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.operator_expects_numbers(operator, left_name, right_name)))
-                }
-            }
+        (right_type == "number") {
+            out law_errors.operator_mixes_number(operator, left_type)
         }
-        out journal.walked(current, diagnostics)
+        (left_type == "number") {
+            out law_errors.operator_mixes_number(operator, right_type)
+        }
+        ((left_type == right_type) == no) {
+            out law_errors.operator_mixes_fixed(operator, left_type, right_type)
+        }
+
+        out problem
     }
 
-    skill walking() {
-        out Walk {
-            register = register,
-            routes = routes,
-            journal = journal,
-            forms = forms,
-            typing = typing,
-            signing = signing,
-            arithmetic = arithmetic,
-            law = law,
-            knots = knots
+    skill numbers_problem(operator, left_type, right_type) {
+        ((left_type == "unknown") ○○ (left_type == shapes.MIXED) ○○ (right_type == "unknown") ○○ (right_type == shapes.MIXED)) {
+            out report_kit.clean()
         }
+        ((contract_ops.is_fixed_type(left_type) == yes) ○○ (contract_ops.is_fixed_type(right_type) == yes)) {
+            out fixed_problem(operator, left_type, right_type)
+        }
+        (arithmetic.plain_numbers(left_type, right_type) == yes) {
+            out report_kit.clean()
+        }
+
+        @left_name = forms.type_text(left_type)
+        @right_name = forms.type_text(right_type)
+        out meaning_errors.operator_expects_numbers(operator, left_name, right_name)
+    }
+
+    skill walk_binary(node, plain, scope, globals, diagnostics) {
+        @walker = shared.walker(shared)
+
+        @left_node = group.get(plain, 2)
+        @right_node = group.get(plain, 3)
+        @left_walked = walker.check_expression(left_node, scope, globals, diagnostics)
+        @right_walked = walker.check_expression(right_node, scope, globals, left_walked.diagnostics)
+
+        diagnostics = right_walked.diagnostics
+        @left_type = typing.value_type(left_node, scope, globals)
+        @right_type = typing.value_type(right_node, scope, globals)
+        @current = node_ops.with_part(node, 2, node_ops.typed(left_type, left_walked.node))
+
+        current = node_ops.with_part(current, 3, forms.fraction_marked(right_type, right_walked.node))
+        @operator = group.get(plain, 1)
+        diagnostics = journal.with_problem(diagnostics, node, arithmetic.fixed_partner(operator, left_type, right_type))
+        diagnostics = journal.with_problem(diagnostics, node, arithmetic.fraction_partner(operator, left_type, right_type))
+
+        (group.contains(NUMERIC_OPERATORS, operator) == yes) {
+            diagnostics = journal.with_problem(diagnostics, node, numbers_problem(operator, left_type, right_type))
+        }
+        out journal.walked(current, diagnostics)
     }
 }

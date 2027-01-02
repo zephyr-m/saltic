@@ -11,14 +11,11 @@ use compiler.contract.intrinsic.contract
 use compiler.checker.names
 use compiler.checker.names.paths
 use compiler.checker.notes
-use compiler.checker.rules.cycles
-use compiler.checker.rules
 use compiler.checker.rules.numbers
 use compiler.checker.rules.rooms
 use compiler.checker.types
 use compiler.checker.types.shapes
-use compiler.checker.types.signatures
-use compiler.checker.walk
+use compiler.checker.walk.tools
 
 Values = Box {
     contract_ops = Contract {},
@@ -27,13 +24,11 @@ Values = Box {
     register = Names {},
     routes = Paths {},
     journal = Notes {},
-    room_rules = Rooms {},
     forms = Shapes {},
     typing = Types {},
-    signing = Signatures {},
     arithmetic = Numbers {},
-    law = Rules {},
-    knots = Cycles {}
+    shared = Tools {},
+    room_rules = Rooms {}
 
     skill walk_node(tag, node, plain, scope, globals, diagnostics) {
         pick {
@@ -63,25 +58,25 @@ Values = Box {
         (register.table_has(globals, "core.fraction.text") == yes) {
             out diagnostics
         }
-        out journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.fraction_text_module()))
+        out journal.with_problem(diagnostics, node, meaning_errors.fraction_text_module())
     }
 
     skill walk_fraction_number(node, globals, diagnostics) {
         (register.table_has(globals, numbers.WIDE_MARK) == yes) {
             out journal.walked(node, diagnostics)
         }
-        out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.fraction_not_supported())))
+        out journal.walked(node, journal.with_problem(diagnostics, node, meaning_errors.fraction_not_supported()))
     }
 
     skill walk_wide_number(node, plain, globals, diagnostics) {
         ((register.table_has(globals, numbers.WIDE_MARK) == yes) ○ (arithmetic.fits_wide(group.get(plain, 1)) == yes)) {
             out journal.walked(node, diagnostics)
         }
-        out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.number_out_of_range())))
+        out journal.walked(node, journal.with_problem(diagnostics, node, meaning_errors.number_out_of_range()))
     }
 
     skill walk_template(node, plain, scope, globals, diagnostics) {
-        @walker = walking()
+        @walker = shared.walker(shared)
         @current = node
         drum ((group.count(plain) - 2) / 2) {
             @placeholder = group.get(plain, beat * 2 + 2)
@@ -98,7 +93,7 @@ Values = Box {
     }
 
     skill walk_enum_value(node, plain, diagnostics) {
-        out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.short_enum_outside_match(group.get(plain, 1)))))
+        out journal.walked(node, journal.with_problem(diagnostics, node, meaning_errors.short_enum_outside_match(group.get(plain, 1))))
     }
 
     skill walk_path(node, scope, globals, diagnostics) {
@@ -106,7 +101,7 @@ Values = Box {
     }
 
     skill walk_negate(node, plain, scope, globals, diagnostics) {
-        @walker = walking()
+        @walker = shared.walker(shared)
         @operand_walked = walker.check_expression(group.get(plain, 1), scope, globals, diagnostics)
         @operand_type = typing.value_type(group.get(plain, 1), scope, globals)
         (arithmetic.negatable(operand_type) == no) {
@@ -116,89 +111,44 @@ Values = Box {
         out journal.walked(node_ops.with_part(node, 1, node_ops.typed(operand_type, operand_walked.node)), operand_walked.diagnostics)
     }
 
-    skill check_path(node, scope, globals, diagnostics) {
+    skill name_checked(node, name, scope, globals, diagnostics) {
+        @known = register.has_name(scope.names, name)
+        (known == no) {
+            known = routes.visible(globals, scope.module, name)
+        }
+
+        ((name == "error") ○ (register.has_name(scope.names, name) == no)) {
+            out journal.walked(node, journal.with_problem(diagnostics, node, meaning_errors.bare_error()))
+        }
+        (known == no) {
+            out journal.walked(node, journal.with_problem(diagnostics, node, meaning_errors.unknown_name(name)))
+        }
+        out journal.walked(node, diagnostics)
+    }
+
+    skill fields_walked(node, type, globals, diagnostics) {
         @parts = node_ops.plain(node)
-        @name = group.get(parts, 1)
-        @count = group.count(parts)
-
-        @long = routes.long_reference(node, scope, globals)
-        (long.is_ok() == no) {
-            out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, long)))
-        }
-        @resolved = routes.resolve_path(node, scope, globals)
-        (str.bytes(resolved) > 0) {
-            out journal.walked(node_ops.rebuild(node, routes.path_from_text(resolved)), diagnostics)
-        }
-
-        (count == 2) {
-            @known = register.has_name(scope.names, name)
-            (known == no) {
-                known = routes.visible(globals, scope.module, name)
-            }
-
-            ((name == "error") ○ (register.has_name(scope.names, name) == no)) {
-                out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.bare_error())))
-            }
-            (known == no) {
-                out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.unknown_name(name))))
-            }
-            out journal.walked(node, diagnostics)
-        }
-        (name == "error") {
-            out journal.walked(node, diagnostics)
-        }
-
-        @enum_name = routes.resolve_name(node_ops.path_prefix(node), scope.module, globals)
-        @enum_model = register.table_find(globals, enum_name)
-        (enum_model.kind == "enum") {
-            @variant = group.get(parts, count - 1)
-            (typing.enum_has(globals, enum_name, variant) == no) {
-                out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.enum_lacks_variant(enum_name, variant))))
-            }
-            @full_variant = routes.path_from_text(enum_name)
-            out journal.walked(node_ops.rebuild(node, group.add(full_variant, variant)), diagnostics)
-        }
-
-        @import = register.table_find(globals, node_ops.alias_key(scope.module, name))
-        ((import.kind == "import") ○ (register.has_name(scope.names, name) == no)) {
-            @full = node_ops.path_text(node)
-            out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.unknown_name(full))))
-        }
-
-        @global = routes.find_visible(globals, scope.module, name)
-        @base = register.find_name(scope.names, name)
-        (str.bytes(base.name) == 0) {
-            base = global
-        }
-        (str.bytes(base.name) == 0) {
-            out journal.walked(node, journal.add_diagnostic(diagnostics, journal.placed(node, routes.missing_part(name, scope.module, globals))))
-        }
-
-        @type = base.type
-        ((type == "error") ○ (count == 3) ○ (group.get(parts, 2) == "where")) {
-            out journal.walked(node, diagnostics)
-        }
-        drum (count - 2) {
+        drum (group.count(parts) - 2) {
             @field_name = group.get(parts, beat + 2)
             pick {
                 ((type == "unknown") ○○ (type == shapes.MIXED)) {
                     leave
                 }
                 (type == "none") {
-                    diagnostics = journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.maybe_none(str.join(group.slice(parts, 1, beat + 2), "."))))
+                    diagnostics = journal.with_problem(diagnostics, node, meaning_errors.maybe_none(str.join(group.slice(parts, 1, beat + 2), ".")))
                     leave
                 }
             }
 
             (forms.is_box_type(type) == no) {
                 @type_name = forms.type_text(type)
-                diagnostics = journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.field_on_non_box(field_name, type_name)))
+                diagnostics = journal.with_problem(diagnostics, node, meaning_errors.field_on_non_box(field_name, type_name))
                 leave
             }
             @box_name = forms.box_name(type)
             @field = typing.box_field(globals, box_name, field_name)
             (str.bytes(field.name) == 0) {
-                diagnostics = journal.add_diagnostic(diagnostics, journal.placed(node, meaning_errors.unknown_field(box_name, field_name)))
+                diagnostics = journal.with_problem(diagnostics, node, meaning_errors.unknown_field(box_name, field_name))
                 leave
             }
 
@@ -209,17 +159,57 @@ Values = Box {
         out journal.walked(node, diagnostics)
     }
 
-    skill walking() {
-        out Walk {
-            register = register,
-            routes = routes,
-            journal = journal,
-            forms = forms,
-            typing = typing,
-            signing = signing,
-            arithmetic = arithmetic,
-            law = law,
-            knots = knots
+    skill check_path(node, scope, globals, diagnostics) {
+        @parts = node_ops.plain(node)
+        @name = group.get(parts, 1)
+        @count = group.count(parts)
+
+        @long = routes.long_reference(node, scope, globals)
+        (long.is_ok() == no) {
+            out journal.walked(node, journal.with_problem(diagnostics, node, long))
         }
+        @resolved = routes.resolve_path(node, scope, globals)
+        (str.bytes(resolved) > 0) {
+            out journal.walked(node_ops.rebuild(node, routes.path_from_text(resolved)), diagnostics)
+        }
+
+        (count == 2) {
+            out name_checked(node, name, scope, globals, diagnostics)
+        }
+        (name == "error") {
+            out journal.walked(node, diagnostics)
+        }
+
+        @enum_name = routes.resolve_name(node_ops.path_prefix(node), scope.module, globals)
+        @enum_model = register.table_find(globals, enum_name)
+        (enum_model.kind == "enum") {
+            @variant = group.get(parts, count - 1)
+            (typing.enum_has(globals, enum_name, variant) == no) {
+                out journal.walked(node, journal.with_problem(diagnostics, node, meaning_errors.enum_lacks_variant(enum_name, variant)))
+            }
+            @full_variant = routes.path_from_text(enum_name)
+            out journal.walked(node_ops.rebuild(node, group.add(full_variant, variant)), diagnostics)
+        }
+
+        @import = register.table_find(globals, node_ops.alias_key(scope.module, name))
+        ((import.kind == "import") ○ (register.has_name(scope.names, name) == no)) {
+            @full = node_ops.path_text(node)
+            out journal.walked(node, journal.with_problem(diagnostics, node, meaning_errors.unknown_name(full)))
+        }
+
+        @global = routes.find_visible(globals, scope.module, name)
+        @base = register.find_name(scope.names, name)
+        (str.bytes(base.name) == 0) {
+            base = global
+        }
+        (str.bytes(base.name) == 0) {
+            out journal.walked(node, journal.with_problem(diagnostics, node, routes.missing_part(name, scope.module, globals)))
+        }
+
+        @type = base.type
+        ((type == "error") ○ (count == 3) ○ (group.get(parts, 2) == "where")) {
+            out journal.walked(node, diagnostics)
+        }
+        out fields_walked(node, type, globals, diagnostics)
     }
 }
