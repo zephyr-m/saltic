@@ -8,6 +8,8 @@
 --     FractionOutsideRange — порядок за пределами double
 -- Внутри: big_digits(digits) — большое натуральное из цифр, счёт — у core.fraction.big;
 --     bits_bytes(bits) — 64 бита (старший первым) в 8 байт, младший байт первым
+--     Ratio — дробь top / bottom, порядок и биты мантиссы: ratio_of(text), normalized — в 1…2,
+--     rounded — биты с округлением (raised — единица в последний); zero_word() — слово нуля
 
 use core.str
 use core.num
@@ -22,6 +24,13 @@ EXPONENT_LIMIT = 2047
 
 Fraction = Box {
     wide_kit = Wide {}
+
+    Ratio = Box {
+        top = [0],
+        bottom = [1],
+        power = 0,
+        bits = []
+    }
 
     skill big_digits(digits) {
         @total = [0]
@@ -44,35 +53,27 @@ Fraction = Box {
         out bytes
     }
 
-    skill word_of(text) {
-        @negative = str.starts_with(text, "-")
-        @body = text
-        (negative == yes) {
-            body = str.slice(text, 1, str.bytes(text))
-        }
-
-        @parts = str.split(body, ".")
+    skill ratio_of(text) {
+        @parts = str.split(text, ".")
         @whole = group.get(parts, 0)
         @tail = ""
         (group.count(parts) > 1) {
             tail = group.get(parts, 1)
         }
 
-        @top = big_digits(str.concat(whole, tail))
         @bottom = [1]
         drum (str.bytes(tail)) {
             bottom = big.times(bottom, 10)
         }
-
-        @bits = []
-        drum (64) {
-            bits = group.add(bits, 0)
+        out Ratio {
+            top = big_digits(str.concat(whole, tail)),
+            bottom = bottom
         }
-        (big.compare(top, [0]) == 0) {
-            bits = group.tree_replaced(bits, 62, 1)
-            out wide_kit.from_byte_list(bits_bytes(bits))
-        }
+    }
 
+    skill normalized(ratio) {
+        @top = ratio.top
+        @bottom = ratio.bottom
         @power = 0
         drum (4000) {
             (big.compare(top, bottom) >= 0) {
@@ -81,6 +82,7 @@ Fraction = Box {
             top = big.times(top, 2)
             power = power - 1
         }
+
         drum (4000) {
             (big.compare(top, big.times(bottom, 2)) < 0) {
                 leave
@@ -88,45 +90,77 @@ Fraction = Box {
             bottom = big.times(bottom, 2)
             power = power + 1
         }
+        out Ratio {
+            top = top,
+            bottom = bottom,
+            power = power
+        }
+    }
 
+    skill rounded(ratio) {
+        @top = ratio.top
         @significand = []
         drum (SIGNIFICANT) {
             @bit = 0
-            (big.compare(top, bottom) >= 0) {
-                top = big.minus(top, bottom)
+            (big.compare(top, ratio.bottom) >= 0) {
+                top = big.minus(top, ratio.bottom)
                 bit = 1
             }
             significand = group.add(significand, bit)
             top = big.times(top, 2)
         }
 
-        @half = big.compare(top, bottom)
-        @round_up = (half > 0)
-        (half == 0) {
-            round_up = (group.get(significand, SIGNIFICANT - 1) == 1)
-        }
-        (round_up == yes) {
-            @index = SIGNIFICANT - 1
-            drum (SIGNIFICANT) {
-                (group.get(significand, index) == 0) {
-                    significand = group.tree_replaced(significand, index, 1)
-                    leave
-                }
-                significand = group.tree_replaced(significand, index, 0)
-                (index == 0) {
-                    significand = group.tree_replaced(significand, 0, 1)
-                    power = power + 1
-                    leave
-                }
-                index = index - 1
-            }
+        @half = big.compare(top, ratio.bottom)
+        @last = group.get(significand, SIGNIFICANT - 1)
+        ratio.bits = significand
+        ((half > 0) ○○ ((half == 0) ○ (last == 1))) {
+            out raised(ratio)
         }
 
-        @biased = power + EXPONENT_BIAS
-        (biased < 1) {
-            out error.FractionOutsideRange
+        out ratio
+    }
+
+    skill raised(ratio) {
+        @significand = ratio.bits
+        drum (SIGNIFICANT) {
+            @index = SIGNIFICANT - 1 - beat
+            (group.get(significand, index) == 0) {
+                ratio.bits = group.tree_replaced(significand, index, 1)
+                out ratio
+            }
+            significand = group.tree_replaced(significand, index, 0)
         }
-        (biased >= EXPONENT_LIMIT) {
+
+        ratio.bits = group.tree_replaced(significand, 0, 1)
+        ratio.power = ratio.power + 1
+        out ratio
+    }
+
+    skill zero_word() {
+        @bits = []
+        drum (64) {
+            bits = group.add(bits, 0)
+        }
+        bits = group.tree_replaced(bits, 62, 1)
+        out wide_kit.from_byte_list(bits_bytes(bits))
+    }
+
+    skill word_of(text) {
+        @sign = [0]
+        @body = text
+        (str.starts_with(text, "-") == yes) {
+            sign = [1]
+            body = str.slice(text, 1, str.bytes(text))
+        }
+
+        @ratio = ratio_of(body)
+        (big.compare(ratio.top, [0]) == 0) {
+            out zero_word()
+        }
+        ratio = rounded(normalized(ratio))
+
+        @biased = ratio.power + EXPONENT_BIAS
+        ((biased < 1) ○○ (biased >= EXPONENT_LIMIT)) {
             out error.FractionOutsideRange
         }
 
@@ -137,12 +171,7 @@ Fraction = Box {
             rest = rest / 2
         }
 
-        @sign = [0]
-        (negative == yes) {
-            sign = [1]
-        }
-
-        @all = group.concat(group.concat(sign, exponent), group.slice(significand, 1, SIGNIFICANT))
+        @all = group.concat(group.concat(sign, exponent), group.slice(ratio.bits, 1, SIGNIFICANT))
         all = group.concat(all, [0, 1, 0])
         out wide_kit.from_byte_list(bits_bytes(all))
     }

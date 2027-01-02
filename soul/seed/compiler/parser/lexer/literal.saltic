@@ -1,0 +1,237 @@
+-- literal — тело строки "…" и блока #…#: экранирования, переносы, {имя}.
+-- Текст не склеивается посимвольно: run — начало нетронутого отрезка исходника,
+-- он берётся одним срезом; после экранирования срез и расшифровка копятся в piece и
+-- по TEXT_PIECE байт уходят в value (collected их сводит).
+--
+-- Literal — Box: source; rows — Text того же исходника (отступы и ошибки); stop — где текст кончается, margin — отступ строк блока,
+--     quoted — yes у "…"; line, col — место начала; index, at_line, at_col — где чтение сейчас
+--     read_text() -> Lexer.Lexeme — весь текст; шаги: plain_end(from) — конец знаков без особого
+--     смысла, take_escape / take_line / take_name() -> Lexeme, с диагностикой — если ошибка
+--     closed() -> Token STRING или TEMPLATE; decoded(escape) — знак или "", если такого нет
+--     Placeholder — Box { name, next, found } — {имя}: placeholder(start)
+-- ESCAPES — ровно \n \t \" \\ \{ \} и \r (байт 13, str.from_byte: полка ещё не знает \r), другое —
+--     ошибка unknown_escape (решение автора 04.12.2026: было «\r» → «r» молча)
+
+use core.str
+use core.group
+use compiler.report.writing
+use compiler.parser.token
+use compiler.parser.lexer
+use compiler.parser.lexer.text
+
+ESCAPE = "\\"
+ESCAPE_RETURN = "r"
+ESCAPES = ["n", "t", "\"", "\\", "\{", "\}"]
+ESCAPED = ["\n", "\t", "\"", "\\", "\{", "\}"]
+SPECIAL = "\"\\\n\{\}"
+TEXT_PIECE = 4096
+
+Literal = Box {
+    writing_errors = Writing {},
+    source = "",
+    rows = Text {},
+    stop = 0,
+    margin = "",
+    quoted = no,
+    line = 1,
+    col = 1,
+    index = 0,
+    at_line = 1,
+    at_col = 1,
+    run = 0,
+    piece = "",
+    value = "",
+    parts = []
+
+    Placeholder = Box {
+        name = "",
+        next = 0,
+        found = no
+    }
+
+    skill read_text() {
+        drum (stop - index + 1) {
+            @end = plain_end(index)
+            at_col = at_col + end - index
+            index = end
+            (index == stop) {
+                (quoted == yes) {
+                    out rows.failed(line, col, writing_errors.unterminated_string())
+                }
+                out Lexer.Lexeme {
+                    token = closed()
+                }
+            }
+
+            @ch = str.get(source, index)
+            @step = Lexer.Lexeme {}
+            pick {
+                ((ch == text.QUOTE) ○ (quoted == yes)) {
+                    out Lexer.Lexeme {
+                        token = closed(),
+                        next = index + 1,
+                        line = at_line,
+                        col = at_col + 1
+                    }
+                }
+                (ch == text.QUOTE) {
+                    index = index + 1
+                    at_col = at_col + 1
+                }
+                (ch == ESCAPE) {
+                    step = take_escape()
+                }
+                (ch == lexer.NEWLINE) {
+                    step = take_line()
+                }
+                (ch == "\{") {
+                    step = take_name()
+                }
+                {
+                    step = rows.failed(at_line, at_col, writing_errors.lone_closing_brace())
+                }
+            }
+            (group.count(step.diagnostics) > 0) {
+                out step
+            }
+        }
+        out rows.failed(line, col, writing_errors.unterminated_string())
+    }
+
+    skill plain_end(from) {
+        @end = from
+        drum (stop - from) {
+            (str.contains(SPECIAL, str.get(source, end)) == yes) {
+                leave
+            }
+            end = end + 1
+        }
+        out end
+    }
+
+    skill decoded(escape) {
+        drum (ESCAPES) {
+            (group.get(ESCAPES, beat) == escape) {
+                out group.get(ESCAPED, beat)
+            }
+        }
+        (escape == ESCAPE_RETURN) {
+            out str.from_byte(13)
+        }
+        out ""
+    }
+
+    skill take_escape() {
+        @escape = lexer.NEWLINE
+        (index + 1 < stop) {
+            escape = str.get(source, index + 1)
+        }
+        (escape == lexer.NEWLINE) {
+            out rows.failed(at_line, at_col, writing_errors.unterminated_escape())
+        }
+
+        @sign = decoded(escape)
+        (sign == "") {
+            out rows.failed(at_line, at_col, writing_errors.unknown_escape(escape))
+        }
+        piece = str.concat(str.concat(piece, str.slice(source, run, index)), sign)
+        (str.bytes(piece) > TEXT_PIECE) {
+            value = str.concat(value, piece)
+            piece = ""
+        }
+
+        index = index + 2
+        run = index
+        at_col = at_col + 2
+        out Lexer.Lexeme {}
+    }
+
+    skill take_line() {
+        (quoted == yes) {
+            out rows.failed(line, col, writing_errors.unterminated_string())
+        }
+        @skip = rows.indented(index + 1, margin)
+        (skip < 0) {
+            out rows.failed(at_line + 1, 1, writing_errors.text_left_of_close())
+        }
+
+        piece = str.concat(piece, str.slice(source, run, index + 1))
+        at_line = at_line + 1
+
+        at_col = skip - index
+        index = skip
+        run = index
+        out Lexer.Lexeme {}
+    }
+
+    skill take_name() {
+        @found = placeholder(index)
+        (found.found == no) {
+            out rows.failed(at_line, at_col, writing_errors.template_expects_name())
+        }
+        parts = group.add(group.add(parts, collected(index)), found.name)
+
+        value = ""
+        piece = ""
+
+        at_col = at_col + found.next - index
+        index = found.next
+        run = index
+        out Lexer.Lexeme {}
+    }
+
+    skill collected(end) {
+        out str.concat(str.concat(value, piece), str.slice(source, run, end))
+    }
+
+    skill closed() {
+        @rest = collected(index)
+        (group.count(parts) > 0) {
+            out Token {
+                kind = Token.Kind.TEMPLATE,
+                value = rest,
+                parts = group.add(parts, rest),
+                line = line,
+                col = col
+            }
+        }
+        out Token {
+            kind = Token.Kind.STRING,
+            value = rest,
+            line = line,
+            col = col
+        }
+    }
+
+    skill placeholder(start) {
+        @reading = Lexer {
+            source = source
+        }
+        @end = start + 1
+        drum (str.bytes(source) - end) {
+            @ch = str.get(source, end)
+            pick {
+                (ch == "\}") {
+                    (end == start + 1) {
+                        out Placeholder {}
+                    }
+                    out Placeholder {
+                        name = str.slice(source, start + 1, end),
+                        next = end + 1,
+                        found = yes
+                    }
+                }
+                (ch == ".") {
+                    end = end + 1
+                }
+                (reading.ident_part(ch) == yes) {
+                    end = end + 1
+                }
+                {
+                    out Placeholder {}
+                }
+            }
+        }
+        out Placeholder {}
+    }
+}
