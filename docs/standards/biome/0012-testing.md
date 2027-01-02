@@ -4,8 +4,6 @@
 
 <!-- прежнее имя: Тестирование -->
 
-Черновик. Принципы утверждает автор.
-
 ## Принципы
 
 1. **Концентрат.** Тест проверяет одно поведение одной проверкой. Сто
@@ -40,9 +38,11 @@
 - `fixed-types` — `u8…usize`, `bits32`, `address` и их ошибки чекера;
 - `fraction`, `wide` — дробные и канон 64 бит `soul/canonical/wide/main.saltic`
   на x86-64, rv64 и arm64;
+- `links` — звенья `○` и `○○` (`soul/seed/proof/links.saltic`);
 - `modules` — вложенные модули и ошибки загрузчика;
 - `json-rpc` — `craft.protocols.data.json` и `json_rpc`;
 - `diagnostics` — форма диагностик лексера, парсера, загрузчика и чекера;
+- `laws` — каждый закон архитектора пойман и назван (`tests/laws/`);
 - `groups` — группа-дерево на 40, 1 000 и 50 000 элементов;
 - `bytes` — `core.bytes`: края, ошибки по имени, миллион байтов;
 - `dict` — `core.dict` под rv32i и x86_64;
@@ -74,26 +74,26 @@
   переменные, поля Box, `out`, ошибки и вложенный `always`; под rv32i и x86_64;
 - `seed-contract` — контракт ядра (`soul/seed/proof/contract/`, вход `main.saltic`, дети-субъекты по темам);
 - `machine` — машинный слой RV32I и провал экзамена `craft.mantis`;
+- `mantis` — сам экзамен `craft.mantis`: сданный, проваленный, пустой;
+- `profile` — профилировщик (`SALTIC_PROFILE=1`): горячий навык виден в отчёте;
 - `abi` — теги значений, пространство ошибок, упаковка;
 - `memory` — модель памяти и `MemoryExhausted`; пытки памяти
   (`tests/memory/*`: forever, depth, width, fragment, tangle, breaks, quota,
-  impostor, cycles) — отдельный набор `memory`, в `all` не входят;
+  impostor, cycles, rooms, floors, owner, edges, stack, reads) — отдельный набор `memory`, в `all` не входят;
 - `native` — канон, память, переполнение стека, нажатия, импорт и большие
   числа на родном x86-64;
 `os` — модули ОС, не язык; в `just global-check` (под x86_64):
 
-- `jtml`, `tasks` — `registry.libraries.uiengine.jtml` и `soft.work.todo`;
-- `ttf` — шрифты TTF (`fonts.ttf`, `fonts.raster` — библиотека реестра) на Inter;
-- `events` — ядро событий и жесты (`input.events`, `input.gestures` — библиотека реестра);
-- `panels`, `mrpc` — системная панель и mRPC агента (`mrpc` — всегда под
-  x86_64: модули ОС UEFI — 61-битный мир).
+- `mrpc` — mRPC (всегда под x86_64: модули ОС UEFI — 61-битный мир).
+
+`jtml`, `ttf` и `events` с 06.12.2026 — проверки своих пакетов в реестре.
 
 `platforms` — в `just global-check` (вливание в master — только `uefi`, остальные два про RISC-V, ZEP-472):
 
-- `qemu-virt` — ОС с графикой собирается и стартует в QEMU;
+- `qemu-virt` — дымовая проверка: программа собирается и стартует в QEMU;
 - `uefi` — образ UEFI собирается и грузится под OVMF;
 - `closure` — канон родным компилятором с полки в ELF rv32i и запуск в QEMU.
 
 `platforms` в `global-check` с 08.11.2026 — принцип 5 соблюдён. Решение
-автора 03.11.2026 — папка `tests/` переезжает в канон (чек-лист
-[PLAN.md](../../plan/PLAN.md), «Надёжность»); этот список уйдёт вместе с ней.
+автора 03.11.2026 — папка `tests/` переезжает в канон (часть
+переехала 28.11.2026); этот список уйдёт вместе с ней.

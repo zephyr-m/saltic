@@ -51,7 +51,7 @@ Saltic делается одним автором для себя и своих 
   esp32, qemu_virt, wasm), `soul/formats/` — файлы на выходе (ELF и `.so`,
   PE, APK, образ ESP…); `soul/toolchains/<цель>/` — сборщики целей: машина +
   платформа + формат → горну (`saltic` — полка);
-  `soul/canonical/` — эталон языка; `soul/craft/` — инструменты языка (testing,
+  `soul/canonical/` — эталон языка; `soul/craft/` — инструменты языка (mantis,
   protocols, text).
 - Программы — в репозитории `saltic-soft` (`soft/<категория>/<программа>/`);
   язык в программы не смотрит, проверяет себя своими дымовыми программами
@@ -60,7 +60,7 @@ Saltic делается одним автором для себя и своих 
   UEFI, окно Wayland…) — в реестре `saltic-registry`; программы берут их через
   tarantul (`use tarantul.<пакет>.…`), привезённое — в `tarantul/` (не в git).
   Реестр в репозиторий Saltic не смотрит.
-- `workbench/` — инструменты разработки (проверки, lens, Acer, tarantul),
+- `workbench/` — инструменты разработки (проверки, lens, tarantul),
   `tests/` — проверки, `bootstrap/` — полка компиляторов, `docs/` — законы,
   язык, планы.
 - Все входы проекта проверяет `just entries` (lens без сборки).

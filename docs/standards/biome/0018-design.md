@@ -171,15 +171,15 @@
 Уже перенесено (17.11.2026): тёмная тема UIEngine (`themes/soft.saltic`) сверена с языком
 (цвета смысла одной светлоты, `panel` `#111723`, `raise` `#18202c`), а рисовальщик сам кладёт рамку
 панели `rim`, свет сверху и сетку точек — у палитры с `lit`
-(`registry/libraries/uiengine/draw/atoms.saltic` в репозитории реестра
+(`registry/libraries/graphics/draw/uiengine/draw/atoms/` в репозитории реестра
 `saltic-registry`, в Saltic — пакет `tarantul.uiengine`; `shapes.sheen`, `shapes.dots`).
 Жителей для этого трогать не надо: панель — это `box` с `fill: panel`.
-Темы — по файлу в `registry/libraries/uiengine/themes/`, программа выбирает
-одну словом: `themes.named("soft" | "light" | "site" | "alchemy" | "armor" | "forest" | "cream" | "cocoa", screen)`.
+Темы — по файлу в `registry/libraries/graphics/draw/uiengine/themes/`, программа выбирает
+одну словом: `themes.named("soft" | "light" | "site" | "alchemy" | "armor" | "forest" | "cream" | "cocoa" | "lab" | "mocha" | "latte" | "onedark" | "githubdark" | "githublight", screen)`.
 
 Чтобы наследовалось автоматически, нужны три шага:
 
-1. **Один файл токенов** (`registry/libraries/uiengine/draw/tokens.saltic`) —
+1. **Один файл токенов** (`registry/libraries/graphics/draw/uiengine/draw/tokens.saltic`) —
    всё из раздела 1 по ролям; палитры UIEngine собираются из него, и из него
    же пишется `tokens.css` для сайта.
 2. **Жители по ролям, а не числам:** размер — «подпись», «значение»,
